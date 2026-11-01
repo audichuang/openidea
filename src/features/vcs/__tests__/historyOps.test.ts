@@ -68,6 +68,8 @@ describe("Git Log commit actions", () => {
     expect(menuOrder(items)).toEqual([
       "vcs.log.copyRevision",
       "vcs.log.maximizeCommitMessage",
+      "clip.copyCommitFiles",
+      "clip.copyCommits",
       "vcs.log.createPatch",
       "vcs.log.cherryPick",
       "-",
@@ -226,6 +228,8 @@ describe("Git Log commit actions", () => {
     expect(enabled).toEqual([
       "vcs.log.copyRevision",
       "vcs.log.maximizeCommitMessage",
+      "clip.copyCommitFiles",
+      "clip.copyCommits",
       "vcs.log.createPatch",
       "vcs.log.cherryPick",
       "vcs.log.compareVersions",
