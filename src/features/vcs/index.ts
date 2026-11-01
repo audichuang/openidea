@@ -23,6 +23,7 @@ import { lazyComponent } from "@/ui";
 import { commitWindowFocused, registerVcsActions } from "./actions";
 import { installChangelists } from "./changelists";
 import { registerHistoryActions, trackOperationContext } from "./historyActions";
+import { registerClipActions } from "./clip";
 import { registerLogPaneActions } from "./logPaneActions";
 import {
   BRANCH_COMPARISON_KIND,
@@ -386,6 +387,7 @@ export function activate(): () => void {
       (signOff) => useCommit.setState({ signOff }),
     ),
     registerVcsActions(),
+    registerClipActions(),
     activateSettingsPages(),
     registerLocalHistoryActions(),
     installChangelists(),
