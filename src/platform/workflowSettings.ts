@@ -95,7 +95,31 @@ export interface CommitSettingsValid {
   agentButton: boolean;
 }
 
+export interface ClipFilterRuleValid {
+  type: "PATH" | "PATTERN";
+  action: "INCLUDE" | "EXCLUDE";
+  value: string;
+  enabled: boolean;
+}
+
+/** Version Control › ClipCode (the ClipCode plugins' settings, same keys and defaults). */
+export interface ClipCodeSettingsValid {
+  headerFormat: string;
+  preText: string;
+  postText: string;
+  addExtraLineBetweenFiles: boolean;
+  setMaxFileCount: boolean;
+  fileCountLimit: number;
+  maxFileSizeKB: number;
+  showCopyNotification: boolean;
+  useFilters: boolean;
+  useIncludeFilters: boolean;
+  useExcludeFilters: boolean;
+  filterRules: ClipFilterRuleValid[];
+}
+
 export interface VcsSettingsValid {
+  clipCode: ClipCodeSettingsValid;
   showDirtyDirectories: boolean;
   createChangelistsAutomatically: boolean;
   /** Off: diffs the user opens show in a separate window. */
@@ -269,6 +293,8 @@ export interface WorkflowSettings extends RemoteSettings {
 }
 
 export const WORKFLOW_LIMITS = {
+  clipFileCount: { min: 1, max: 100_000 },
+  clipFileSizeKb: { min: 1, max: 32_768 },
   historyLimit: { min: 10, max: 100_000 },
   messageLimit: { min: 20, max: 500 },
   largeFileMb: { min: 1, max: 100_000 },
@@ -284,6 +310,34 @@ export const WORKFLOW_LIMITS = {
   agentChatFontSize: { min: 6, max: 72 },
   agentCodeFontSize: { min: 6, max: 72 },
 } as const;
+
+function clipCode(c: Record<string, unknown>, d: ClipCodeSettingsValid): ClipCodeSettingsValid {
+  const L = WORKFLOW_LIMITS;
+  return {
+    headerFormat: text(c.headerFormat, d.headerFormat),
+    preText: text(c.preText, d.preText),
+    postText: text(c.postText, d.postText),
+    addExtraLineBetweenFiles: bool(c.addExtraLineBetweenFiles, d.addExtraLineBetweenFiles),
+    setMaxFileCount: bool(c.setMaxFileCount, d.setMaxFileCount),
+    fileCountLimit: num(c.fileCountLimit, d.fileCountLimit, L.clipFileCount, true),
+    maxFileSizeKB: num(c.maxFileSizeKB, d.maxFileSizeKB, L.clipFileSizeKb, true),
+    showCopyNotification: bool(c.showCopyNotification, d.showCopyNotification),
+    useFilters: bool(c.useFilters, d.useFilters),
+    useIncludeFilters: bool(c.useIncludeFilters, d.useIncludeFilters),
+    useExcludeFilters: bool(c.useExcludeFilters, d.useExcludeFilters),
+    filterRules: Array.isArray(c.filterRules)
+      ? c.filterRules
+          .map((x) => obj(x))
+          .map((x) => ({
+            type: oneOf(x.type, ["PATH", "PATTERN"] as const, "PATH"),
+            action: oneOf(x.action, ["INCLUDE", "EXCLUDE"] as const, "EXCLUDE"),
+            value: text(x.value, ""),
+            enabled: bool(x.enabled, true),
+          }))
+          .filter((x) => x.value.trim())
+      : [],
+  };
+}
 
 export const DEFAULT_EXTERNAL_TOOL: ExternalToolValid = {
   id: "",
@@ -371,6 +425,20 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       onPatchCreated: "ask",
     },
     shelf: { removeApplied: false },
+    clipCode: {
+      headerFormat: "// file: $FILE_PATH",
+      preText: "",
+      postText: "",
+      addExtraLineBetweenFiles: true,
+      setMaxFileCount: true,
+      fileCountLimit: 30,
+      maxFileSizeKB: 500,
+      showCopyNotification: true,
+      useFilters: false,
+      useIncludeFilters: true,
+      useExcludeFilters: true,
+      filterRules: [],
+    },
     issueNavigation: [],
     mappings: { excluded: [], added: [] },
   },
@@ -490,6 +558,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
   const L = WORKFLOW_LIMITS;
   const confirm = ["ask", "silently", "never"] as const;
   return {
+    clipCode: clipCode(obj(v.clipCode), d.clipCode),
     showDirtyDirectories: bool(v.showDirtyDirectories, d.showDirtyDirectories),
     createChangelistsAutomatically: bool(v.createChangelistsAutomatically, d.createChangelistsAutomatically),
     diffAsEditorTab: bool(v.diffAsEditorTab, d.diffAsEditorTab),
