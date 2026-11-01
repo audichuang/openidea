@@ -55,7 +55,7 @@ import {
 } from "../logChanges";
 import { LogIdContext } from "../logContext";
 import { logOptions, useLogOptions } from "../logOptions";
-import { openLogTab, updateLogOptions, useGitLog } from "../logStore";
+import { openLogTab, selectedCommits, updateLogOptions, useGitLog } from "../logStore";
 import { KIND_COLOR, dirName, fileCount, renameFrom, type EffectiveKind } from "../model";
 import { commitKey, commitRepo } from "../multiRoot";
 import { currentRepo, repoName, useVcsKind } from "../store";
@@ -619,6 +619,13 @@ export function changesMenu(changes: LogChange[], source?: { commit: Commit; tot
       action: "vcs.log.changes.copyPatch",
       arg: changes,
       disabled: !canCreatePatchFromLogChanges(changes),
+    },
+    { kind: "separator" },
+    {
+      kind: "action",
+      action: "clip.copyLogChanges",
+      arg: { commits: selectedCommits(), changes },
+      label: "ClipCode: Copy Full Source",
     },
     { kind: "separator" },
     {
