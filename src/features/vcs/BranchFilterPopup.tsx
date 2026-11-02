@@ -6,6 +6,7 @@ import { useRowHeight } from "@/ui/density";
 import { tx } from "@/platform/i18n";
 import { favoritesInAny, isFavoriteBranch, sortLocal, sortRemote } from "./branches";
 import { useFavoriteBranchesOf } from "./branchOps";
+import { isImeKey } from "@/platform/ime";
 import styles from "./GitLog.module.css";
 
 type Group = "local" | "remote";
@@ -129,6 +130,7 @@ export function BranchFilterPopup({
   };
   const onKeyDown = (e: KeyboardEvent) => {
     const row = rows[activeIndex];
+    if (isImeKey(e.nativeEvent)) return;
     if (e.key === "Enter") {
       e.preventDefault();
       activate(row);
