@@ -377,6 +377,12 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             windows::flush_auxiliary_geometry(app);
             let restart = app.try_state::<WindowsState>().is_some_and(|w| w.restart_requested());
+            // Quitting from the Dock or the system terminates without `app_quit`, which otherwise
+            // saved these before closing any window.
+            #[cfg(target_os = "macos")]
+            if app.try_state::<WindowsState>().is_some_and(|w| !w.quitting()) {
+                window_groups::save_before_quit(app);
+            }
             if let Some(state) = app.try_state::<AppState>() {
                 let reason = if restart {
                     ide_agent::AgentShutdownReason::Restart
