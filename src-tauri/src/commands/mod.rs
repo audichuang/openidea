@@ -17,6 +17,7 @@ pub mod debug;
 pub mod doc;
 pub mod file_dialog;
 pub mod fonts;
+pub mod fork_graph;
 pub mod fs;
 pub mod hotkeys;
 pub mod http;
