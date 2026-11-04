@@ -14,6 +14,7 @@ pub mod history;
 mod pac;
 pub mod parse;
 pub mod tunnel;
+pub mod system_proxy;
 
 pub use env::Environments;
 pub use exec::{HttpResponse, PreparedRequest};
