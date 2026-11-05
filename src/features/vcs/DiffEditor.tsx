@@ -42,7 +42,7 @@ import { getContext, setContext } from "@/platform/context";
 import { editorPrefs } from "@/platform/editorSettings";
 import { call, commands } from "@/platform/ipc";
 import { reducedMotion } from "@/platform/motion";
-import { bindingsFor, normalizeBinding, registerKeyClaim, shortcutLabel, strokeOf } from "@/platform/keymap";
+import { bindingsFor, normalizeBinding, shortcutLabel, strokeOf } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -135,8 +135,7 @@ import {
 } from "./stagedDocument";
 import { baseName, effectiveKind, stripSlash } from "./model";
 import { errorMessage, logConsole, readWorkingText, runOp, saveAll } from "./ops";
-import { annotateLabel, refreshNow, repoOf, useVcs } from "./store";
-import { hasIndex } from "./staging";
+import { refreshNow, repoOf, useVcs } from "./store";
 import styles from "./DiffEditor.module.css";
 
 /** Commands of the focused diff viewer (diff.* actions, vcs.nextChange / prevChange). */
@@ -404,6 +403,7 @@ export interface DiffEditorProps {
    * this, so the block comes back where it was left when scrolled away and back.
    */
   onFirstChangeShown?: () => void;
+  allowSourceNavigation?: boolean;
 }
 
 export function DiffEditor(props: DiffEditorProps) {
@@ -485,6 +485,7 @@ function TwoPaneDiff({
   fit = false,
   viewState,
   onFirstChangeShown,
+  allowSourceNavigation = true,
   gitModes,
   metadataLoading,
 }: DiffEditorProps & { gitModes?: [string | null, string | null]; metadataLoading: boolean }) {
@@ -693,20 +694,20 @@ function TwoPaneDiff({
   }, []);
 
   // A HEAD ↔ working file diff of a tracked change: blocks can be left out of the commit.
+  const trackedChange = useVcs((s) => {
+    const fs = s.status.find((f) => stripSlash(f.path) === path);
+    return !!fs && groupOf(fs) === "changes" && effectiveKind(fs) === "modified";
+  });
   const includable =
-    useVcs((s) => {
-      const fs = s.status.find((f) => stripSlash(f.path) === path);
-      return !!fs && groupOf(fs) === "changes" && effectiveKind(fs) === "modified";
-    }) &&
-    left.type === "rev" &&
-    left.rev === "HEAD" &&
-    !left.path &&
-    isWorktree(right);
-  const editableA = !binary && (indexSide === "a" ? indexReady : attached?.a ? !readOnlyA : isEditableText(left));
-  const editableB = !binary && (indexSide === "b" ? indexReady : attached?.b ? !readOnlyB : isEditableText(right));
+    !data.readOnly && trackedChange && left.type === "rev" && left.rev === "HEAD" && !left.path && isWorktree(right);
+  const editableA =
+    !data.readOnly && !binary && (indexSide === "a" ? indexReady : attached?.a ? !readOnlyA : isEditableText(left));
+  const editableB =
+    !data.readOnly && !binary && (indexSide === "b" ? indexReady : attached?.b ? !readOnlyB : isEditableText(right));
   const unifiedOnLeft = viewMode === "unified" && indexSide === "a" && editableA && !editableB;
-  const canStageIndex = indexReady && !binary && indexSide === "a" && !!attached?.b;
-  const canUnstage = indexReady && !binary && indexSide === "b" && left.type === "rev" && left.rev === "HEAD";
+  const canStageIndex = !data.readOnly && indexReady && !binary && indexSide === "a" && !!attached?.b;
+  const canUnstage =
+    !data.readOnly && indexReady && !binary && indexSide === "b" && left.type === "rev" && left.rev === "HEAD";
   const canReplaceA = !indexSide && editableA;
   const canRevert = editableB && (indexSide ? canStageIndex : true);
   const ready = !!attached && !!statics && lang !== null && binary !== null;
@@ -1401,6 +1402,7 @@ function TwoPaneDiff({
 
   const jumpToSource = useCallback(() => {
     if (gitlink || metadataLoading) return;
+    if (!allowSourceNavigation) return;
     const views = viewsRef.current;
     const fileA = sideFile(left, path);
     const fileB = sideFile(right, path);
@@ -1431,7 +1433,7 @@ function TwoPaneDiff({
       const line = mapLine(Chunk.build(from, to), at.number - 1, from, to);
       open(line, to.line(line + 1).text === at.text ? head - at.from : 0);
     });
-  }, [left, right, path, worktreeSource, onJumpToSource, indexDoc, gitlink, metadataLoading]);
+  }, [allowSourceNavigation, left, right, path, worktreeSource, onJumpToSource, indexDoc, gitlink, metadataLoading]);
 
   const currentChunk = (useFocusedPane = false, fallback = true): { chunk: Chunk; index: number } | undefined => {
     const views = viewsRef.current;
@@ -1612,17 +1614,6 @@ function TwoPaneDiff({
     e.stopPropagation();
   };
 
-  // In the diff dialog the global Find would open the bar of the editor tab behind it: keep the keys here.
-  useEffect(() => {
-    if (!data.embedded) return;
-    return registerKeyClaim((e, stroke) => {
-      if (!(e.target instanceof Node) || !rootRef.current?.contains(e.target)) return false;
-      return ["find.inFile", "find.replaceInFile", "find.next", "find.previous"].some((id) =>
-        bindingsFor(id).some((b) => normalizeBinding(b) === stroke),
-      );
-    });
-  }, [data.embedded]);
-
   /** ⌃⌘→ / ⌃⌘←: the change at the caret applied toward the other, editable side. */
   const applyChange = (source: "a" | "b") => {
     const views = viewsRef.current;
@@ -1739,7 +1730,7 @@ function TwoPaneDiff({
     const text = target.revision ? view.state.doc.toString() : undefined;
     return [
       {
-        label: annotationsShown(view) ? "Close Annotations" : annotateLabel(target.path),
+        label: annotationsShown(view) ? "Close Annotations" : "Annotate with Git Blame",
         run: () => void toggleAnnotations(view, target.path, text, target.revision),
       },
     ];
@@ -1856,9 +1847,8 @@ function TwoPaneDiff({
       : null;
   const canStage = indexSide
     ? canStageIndex
-    : // Git's index: a working copy of another system has none.
-      editableB && isWorktree(right) && left.type === "rev" && !!useVcs.getState().root && hasIndex(path);
-  const hasSource = !!source;
+    : editableB && isWorktree(right) && left.type === "rev" && !!useVcs.getState().root;
+  const hasSource = allowSourceNavigation && !!source;
 
   const paneTitle = (s: DiffSide): PaneTitle => {
     if (s.type === "worktree" || s.type === "text") return { label: sideLabel(s), detail: s.labelDetail };
