@@ -27,6 +27,7 @@ import { lazyComponent } from "@/ui";
 import { commitWindowFocused, registerVcsActions } from "./actions";
 import { installChangelists } from "./changelists";
 import { registerHistoryActions, trackOperationContext } from "./historyActions";
+import { trackStagingContext } from "./staging";
 import { registerClipActions } from "./clip";
 import { registerLogPaneActions } from "./logPaneActions";
 import {
@@ -440,6 +441,7 @@ export function activate(): () => void {
     installChangelists(),
     installBackendChangelists(),
     trackOperationContext(),
+    trackStagingContext(),
     registerCompareActions(),
     registerMergeActions(),
     registerOverlay({ id: "vcs.dialogs", component: VcsDialogHost }),
