@@ -69,10 +69,11 @@ export function Scrollbar({
     const sync = () => {
       geometry.current = layout(el, track.current, thumb.current, horizontal);
     };
+    // A scroll only moves the thumb: re-measuring the track on every scroll event cost Git Log frames.
     const onScroll = () => {
       const moved = el.scrollLeft !== lastLeft;
       lastLeft = el.scrollLeft;
-      sync();
+      positionThumb(thumb.current, geometry.current, horizontal ? el.scrollLeft : el.scrollTop, horizontal);
       if (horizontal && moved && geometry.current) {
         track.current?.setAttribute("data-active", "");
         scheduleHide();
@@ -166,16 +167,18 @@ function layout(
 
   const size = Math.max(MIN_THUMB, (page * page) / total);
   const range = page - size;
-  const offset = horizontal ? el.scrollLeft : el.scrollTop;
+  if (horizontal) th.style.width = `${size}px`;
+  else th.style.height = `${size}px`;
+  const geometry = { range, max, page };
+  positionThumb(th, geometry, horizontal ? el.scrollLeft : el.scrollTop, horizontal);
+  return range > 0 ? geometry : null;
+}
+
+function positionThumb(thumb: HTMLElement | null, geometry: Geometry | null, offset: number, horizontal: boolean) {
+  if (!thumb || !geometry) return;
+  const { range, max } = geometry;
   const start = (Math.min(max, Math.max(0, offset)) / max) * range;
-  if (horizontal) {
-    th.style.width = `${size}px`;
-    th.style.transform = `translateX(${start}px)`;
-  } else {
-    th.style.height = `${size}px`;
-    th.style.transform = `translateY(${start}px)`;
-  }
-  return range > 0 ? { range, max, page } : null;
+  thumb.style.transform = horizontal ? `translateX(${start}px)` : `translateY(${start}px)`;
 }
 
 /**
