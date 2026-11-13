@@ -684,7 +684,7 @@ fn capture_with_stdout(
             StdoutSink::Lines(_) => stderr_max,
         };
         let stdout = scope.spawn(move || {
-            let _closed_tx = out_closed;
+            let closed_tx = out_closed;
             match stdout_sink {
                 StdoutSink::Buffer { max } => {
                     let mut pipe = stdout_pipe;
@@ -692,6 +692,8 @@ fn capture_with_stdout(
                     (&mut pipe).take(max.saturating_add(1) as u64).read_to_end(&mut bytes)?;
                     if bytes.len() > max {
                         out_overflow.store(true, std::sync::atomic::Ordering::Release);
+                        // Wakes the wait at once; the sender itself goes when the reader ends.
+                        let _ = closed_tx.send(());
                         std::io::copy(&mut pipe, &mut std::io::sink())?;
                     }
                     Ok::<_, std::io::Error>(bytes)
@@ -734,12 +736,13 @@ fn capture_with_stdout(
         });
         let err_overflow = overflow.clone();
         let stderr = scope.spawn(move || {
-            let _closed_tx = closed_tx;
+            let closed_tx = closed_tx;
             let mut bytes = Vec::new();
             (&mut stderr_pipe).take(stderr_max.saturating_add(1) as u64).read_to_end(&mut bytes)?;
             if bytes.len() > stderr_max {
                 if fail_on_stderr_overflow {
                     err_overflow.store(true, std::sync::atomic::Ordering::Release);
+                    let _ = closed_tx.send(());
                 } else {
                     bytes.truncate(stderr_max);
                 }
@@ -1107,6 +1110,25 @@ fn spawn_reader(
         flush(&mut pending);
         let _ = tx.send(Event::Closed);
     })
+}
+
+#[cfg(test)]
+mod fork_capture_tests {
+    use super::*;
+    use ide_core::error::ErrorKind;
+
+    #[test]
+    fn bounded_capture_rejects_overflow_and_retains_complete_output_at_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let cancel = CancellationToken::new();
+        let args = ["--version"];
+        let complete = run_cancellable(root.path(), &args, &cancel).unwrap();
+        let size = complete.stdout.len();
+        let exact = run_bounded(root.path(), &args, &cancel, size).unwrap();
+        assert_eq!(exact.stdout, complete.stdout);
+        let error = run_bounded(root.path(), &args, &cancel, size - 1).err().unwrap();
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+    }
 }
 
 #[cfg(test)]
