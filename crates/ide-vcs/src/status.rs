@@ -21,16 +21,15 @@ pub(crate) fn status(r: &Repo) -> IdeResult<Vec<FileStatus>> {
     // gitoxide stops at the first IO error (a directory it may not read), where git warns
     // and lists the rest: git answers then.
     // The user's "detect changes with git" option, or a repository gitoxide cannot read fully.
-    let (map, conflicts) = if r.cli_status.load(std::sync::atomic::Ordering::Acquire)
-        || r.gix().is_ok_and(|repo| needs_git_cli(&repo))
-    {
-        cli_status(r, &ignored)?
-    } else {
-        gix_status(r, &ignored).or_else(|e| {
-            tracing::debug!("status via gitoxide failed, asking git: {}", e.message);
-            cli_status(r, &ignored)
-        })?
-    };
+    let (map, conflicts) =
+        if r.cli_status.load(std::sync::atomic::Ordering::Acquire) || r.gix().is_ok_and(|repo| needs_git_cli(&repo)) {
+            cli_status(r, &ignored)?
+        } else {
+            gix_status(r, &ignored).or_else(|e| {
+                tracing::debug!("status via gitoxide failed, asking git: {}", e.message);
+                cli_status(r, &ignored)
+            })?
+        };
     Ok(collect(r, &ignored, map, conflicts))
 }
 
@@ -366,13 +365,27 @@ fn cli_status_paths(r: &Repo, ignored: &IgnoredNames, paths: &[String]) -> IdeRe
     let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
     let network = network_args(r);
     args.extend(network.iter().map(String::as_str));
-    args.extend(["--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all"]);
+    // The same rules as the full read: no index lock, and no rename detection or lazy fetch
+    // in a partial clone (a watcher-driven refresh must never use the network).
+    args.extend([
+        "--no-optional-locks",
+        "--literal-pathspecs",
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--untracked-files=all",
+    ]);
+    if is_partial_clone_per_git(r) {
+        args.push("--no-renames");
+    }
     if !crate::execution_allowed() {
         args.push("--ignore-submodules=dirty");
     }
     args.push("--");
     args.extend(paths.iter().map(String::as_str));
-    let out = crate::cli::run_env(r.root(), &args, None, &read_only())?;
+    let [no_locks] = read_only();
+    let out =
+        crate::cli::run_env(r.root(), &args, None, &[no_locks, ("GIT_NO_LAZY_FETCH", std::ffi::OsStr::new("1"))])?;
     Ok(parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), ignored))
 }
 
