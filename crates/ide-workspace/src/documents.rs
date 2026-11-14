@@ -29,14 +29,10 @@ pub struct DocumentInfo {
     /// (archive entries, JDT sources with an editable attachment encoding,
     /// Git revisions); false for server-generated content (decompiled code).
     pub can_reload_encoding: bool,
-    /// Marks files above the editor's code insight size limit for reduced editor
+    /// Marks files above `ide_vfs::LARGE_FILE_THRESHOLD` for reduced editor
     /// features such as disabling language servers and folding.
     #[specta(optional)]
     pub large: bool,
-    /// File exceeds the hard editing limit independently of the code insight preference.
-    #[serde(default)]
-    #[specta(optional)]
-    pub too_large: bool,
     /// Effective `.editorconfig` properties, when any section applies.
     #[specta(optional)]
     pub editorconfig: Option<EditorConfigProps>,
@@ -163,9 +159,7 @@ struct DocState {
     has_bom: bool,
     native_to_ascii: bool,
     read_only: bool,
-    /// Analysis observers register when the document opens, so this stays fixed until close.
     large: bool,
-    too_large: bool,
     editorconfig: Option<EditorConfigProps>,
     /// Observers were told about this document (not binary / too large).
     observed: bool,
@@ -179,51 +173,65 @@ struct DocState {
     /// Disk state we last loaded or wrote; changes matching it are our own.
     disk_mtime: f64,
     disk_len: u64,
-    /// The file changed on disk while this buffer had unsaved changes; autosave leaves it
-    /// alone until the user saves explicitly or the buffer is reloaded.
-    disk_conflict: bool,
-    /// External changes seen while the buffer had unsaved changes (each `disk_conflict`), so an
-    /// undo of a refactoring can tell a write by another program from the IDE's own saves.
-    external_writes: u64,
-    /// Text as of that disk state: an edit that returns to it (undo) leaves the document clean.
-    /// `None` above the fixed snapshot budget, for virtual documents, and once a pending encoding,
-    /// line-ending or BOM change makes the buffer differ from the file whatever the text.
+    /// Hash of the bytes the file held then; `None` when it could not be read.
+    disk_hash: Option<blake3::Hash>,
+    /// Text as of that disk state: an edit that returns to it (undo) leaves the
+    /// document clean. `None` once a pending encoding / line-ending / BOM change
+    /// makes the buffer differ from the file whatever the text, and for large files.
     clean_text: Option<Document>,
+    /// External disk state already reported as conflicting with unsaved changes.
+    conflict: Option<DiskStamp>,
     closed: bool,
     /// URI of a virtual document (no file behind it).
     uri: Option<String>,
 }
 
-impl DocState {
-    /// The buffer matches the file on disk again, read or written at `mtime`.
-    fn synced(&mut self, mtime: f64, source_bytes: u64) {
-        self.disk_mtime = mtime;
-        self.disk_len = source_bytes;
-        self.disk_conflict = false;
-        self.clean_text = clean_snapshot(&self.doc, source_bytes);
-    }
+/// A file's state on disk: modification time, length and a hash of its bytes
+/// (`None`: missing or unreadable).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DiskStamp {
+    mtime: f64,
+    len: u64,
+    hash: Option<blake3::Hash>,
+}
 
-    /// The file changed on disk under unsaved changes: autosave leaves it alone, and the text read
-    /// before no longer matches the file, so undoing back to it is not clean.
-    fn mark_disk_conflict(&mut self, mtime: f64, len: u64) {
-        self.disk_mtime = mtime;
-        self.disk_len = len;
-        self.disk_conflict = true;
-        self.clean_text = None;
-    }
-
-    /// Disk state (mtime, length) of a file that changed since we last read or wrote it.
-    fn changed_on_disk(&self) -> Option<(f64, u64)> {
-        let meta = std::fs::metadata(&self.path).ok()?;
-        let stamp = (ide_vfs::mtime_ms(&meta), meta.len());
-        (stamp != (self.disk_mtime, self.disk_len)).then_some(stamp)
+impl DiskStamp {
+    fn read(path: &Path) -> Self {
+        match std::fs::metadata(path) {
+            Ok(meta) => Self { mtime: ide_vfs::mtime_ms(&meta), len: meta.len(), hash: file_hash(path) },
+            Err(_) => Self { mtime: 0.0, len: 0, hash: None },
+        }
     }
 }
 
-const CLEAN_SNAPSHOT_LIMIT: u64 = 5 * 1024 * 1024;
+fn file_hash(path: &Path) -> Option<blake3::Hash> {
+    std::fs::read(path).ok().map(|bytes| blake3::hash(&bytes))
+}
 
-fn clean_snapshot(doc: &Document, source_bytes: u64) -> Option<Document> {
-    (source_bytes <= CLEAN_SNAPSHOT_LIMIT).then(|| doc.clone())
+impl DocState {
+    /// The buffer matches the file on disk again, read or written at `mtime`.
+    fn synced(&mut self, mtime: f64) {
+        self.disk_mtime = mtime;
+        self.disk_len = disk_len(&self.path);
+        self.disk_hash = file_hash(&self.path);
+        self.conflict = None;
+        self.clean_text = (!self.large).then(|| self.doc.clone());
+    }
+
+    /// Disk state of a file whose bytes changed since we last read or wrote it. The
+    /// bytes decide, not the stamp: a same-length write can restore the mtime, and a
+    /// touch or stash pop rewrites identical bytes. A missing or unreadable file
+    /// counts as changed. Identical bytes adopt the new stamp.
+    fn changed_on_disk(&mut self) -> Option<DiskStamp> {
+        let current = DiskStamp::read(&self.path);
+        if current.hash.is_none() || current.hash != self.disk_hash {
+            return Some(current);
+        }
+        self.disk_mtime = current.mtime;
+        self.disk_len = current.len;
+        self.conflict = None;
+        None
+    }
 }
 
 fn keys_for(path: &Path) -> Vec<PathBuf> {
@@ -336,15 +344,14 @@ impl Documents {
     pub fn reload_properties(&self) {
         for id in self.open_documents() {
             let result = self.with_doc(id, |st| {
-                let defaults = self.file_defaults();
-                let enabled = defaults.native_to_ascii_for(&st.path);
+                let enabled = self.file_defaults().native_to_ascii_for(&st.path);
                 if st.dirty || st.uri.is_some() || st.binary || enabled == st.native_to_ascii {
                     return Ok(());
                 }
                 let loaded = Self::load_as(&st.path, &st.encoding, enabled)?;
                 self.replace_locked(id, st, &loaded.text)?;
                 st.native_to_ascii = enabled;
-                st.synced(loaded.mtime_ms, loaded.source_bytes);
+                st.synced(loaded.mtime_ms);
                 Ok(())
             });
             if let Err(e) = result {
@@ -427,13 +434,11 @@ impl Documents {
         if !loaded.binary && defaults.native_to_ascii_for(path) {
             loaded.text = ide_vfs::decode_properties_escapes(&loaded.text);
         }
-        Ok(loaded.with_code_insight_limit(defaults.max_code_insight_bytes))
+        Ok(loaded)
     }
 
     pub fn load_file_as(&self, path: &Path, encoding: &str) -> IdeResult<ide_vfs::LoadedText> {
-        let defaults = self.file_defaults();
-        Self::load_as(path, encoding, defaults.native_to_ascii_for(path))
-            .map(|loaded| loaded.with_code_insight_limit(defaults.max_code_insight_bytes))
+        Self::load_as(path, encoding, self.native_to_ascii_for(path))
     }
 
     /// Loads `path` as the settings say. `true`: decoded in the encoding chosen for this
@@ -446,8 +451,7 @@ impl Documents {
         let path_abs = absolute(path);
         let configured = defaults.configured_encoding_for(&path_abs);
         if configured.source == EncodingSource::File {
-            let loaded = Self::load_as(path, configured.label, defaults.native_to_ascii_for(path))?
-                .with_code_insight_limit(defaults.max_code_insight_bytes);
+            let loaded = Self::load_as(path, configured.label, defaults.native_to_ascii_for(path))?;
             // The bytes are not text in that encoding (the file changed outside the IDE):
             // open it as if nothing was chosen, rather than show and save broken characters.
             // A single-byte encoding decodes any bytes, so this only catches the others.
@@ -460,16 +464,11 @@ impl Documents {
         if !loaded.binary && defaults.native_to_ascii_for(path) {
             loaded.text = ide_vfs::decode_properties_escapes(&loaded.text);
         }
-        Ok((loaded.with_code_insight_limit(defaults.max_code_insight_bytes), false))
+        Ok((loaded, false))
     }
 
     pub fn file_defaults(&self) -> FileDefaults {
         self.defaults.read().clone()
-    }
-
-    /// Maximum source bytes for analysis of a disk file or an in-memory snapshot.
-    pub fn max_code_insight_bytes(&self) -> u64 {
-        self.defaults.read().max_code_insight_bytes
     }
 
     pub fn add_observer(&self, observer: std::sync::Arc<dyn DocumentObserver>) {
@@ -523,7 +522,6 @@ impl Documents {
             dirty: st.dirty,
             can_reload_encoding: st.can_reload_encoding,
             large: st.large,
-            too_large: st.too_large,
             editorconfig: st.editorconfig.clone(),
             uri: st.uri.clone(),
             ui_mode: st.ui_mode.clone(),
@@ -587,7 +585,6 @@ impl Documents {
         // The loaded text doubles as the IPC copy when normalization had nothing
         // to do, so a huge file is held at most twice (rope + response).
         let ipc_text = (!loaded.text.contains('\r')).then_some(loaded.text);
-        let clean_text = clean_snapshot(&doc, loaded.source_bytes);
         let state = DocState {
             path: path.to_path_buf(),
             doc,
@@ -598,7 +595,6 @@ impl Documents {
             native_to_ascii: !loaded.binary && defaults.native_to_ascii_for(path),
             read_only: !observed || !writable,
             large: loaded.large,
-            too_large: loaded.too_large,
             editorconfig,
             observed,
             binary: loaded.binary,
@@ -607,13 +603,15 @@ impl Documents {
             encoding_chosen,
             encoding_unsaved: false,
             disk_mtime: loaded.mtime_ms,
-            disk_len: loaded.source_bytes,
-            disk_conflict: false,
-            external_writes: 0,
-            clean_text,
+            disk_len: disk_len(path),
+            disk_hash: file_hash(path),
+            clean_text: None,
+            conflict: None,
             closed: false,
             uri: None,
         };
+        let mut state = state;
+        state.clean_text = (!state.large).then(|| state.doc.clone());
         let slot: Slot = Arc::new(Mutex::new(state));
         let st = slot.lock();
         let id = {
@@ -664,7 +662,7 @@ impl Documents {
         if let Some(info) = self.reopen(&key) {
             return Ok(info);
         }
-        let max_code_insight_bytes = self.max_code_insight_bytes();
+        let large = text.len() as u64 > ide_vfs::LARGE_FILE_THRESHOLD;
         let state = DocState {
             path: key.clone(),
             doc: Document::new(text),
@@ -674,8 +672,7 @@ impl Documents {
             has_bom,
             native_to_ascii: false,
             read_only: true,
-            large: text.len() as u64 > max_code_insight_bytes,
-            too_large: false,
+            large,
             editorconfig: None,
             observed: true,
             binary: false,
@@ -685,9 +682,9 @@ impl Documents {
             encoding_unsaved: false,
             disk_mtime: 0.0,
             disk_len: 0,
-            disk_conflict: false,
-            external_writes: 0,
+            disk_hash: None,
             clean_text: None,
+            conflict: None,
             closed: false,
             uri: Some(uri.to_owned()),
         };
@@ -738,7 +735,6 @@ impl Documents {
             native_to_ascii: false,
             read_only: false,
             large: false,
-            too_large: false,
             editorconfig: None,
             observed: true,
             binary: false,
@@ -748,11 +744,11 @@ impl Documents {
             encoding_unsaved: false,
             disk_mtime: 0.0,
             disk_len: 0,
-            disk_conflict: false,
-            external_writes: 0,
-            clean_text: None,
             closed: false,
             uri: Some(key.to_string_lossy().into_owned()),
+            disk_hash: None,
+            clean_text: None,
+            conflict: None,
         };
         let slot: Slot = Arc::new(Mutex::new(state));
         let st = slot.lock();
@@ -895,10 +891,20 @@ impl Documents {
                     tracing::warn!("edit of {} rejected: {e}", st.path.display());
                 }
             })?;
-            let dirty = !st.clean_text.as_ref().is_some_and(|clean| clean.same_text(&st.doc));
-            self.set_dirty(doc, st, dirty);
+            let clean = st.clean_text.as_ref().is_some_and(|clean| clean.same_text(&st.doc));
+            // Back to the text of a file that changed on disk meanwhile (its watcher event was
+            // spent warning about the unsaved changes): show what the file holds now.
+            let reload = clean && st.uri.is_none() && st.changed_on_disk().is_some();
+            self.set_dirty(doc, st, !clean || reload);
             self.notify_changed(doc, st, &applied, &edits);
-            Ok(st.doc.version())
+            let version = st.doc.version();
+            if reload {
+                match self.reload_locked(doc, st, false) {
+                    Ok(()) => self.set_dirty(doc, st, false),
+                    Err(e) => tracing::warn!("reload {}: {e}", st.path.display()),
+                }
+            }
+            Ok(version)
         })
     }
 
@@ -1015,62 +1021,7 @@ impl Documents {
     /// Writes the document with its original encoding, BOM and line ending.
     /// A clean document is not rewritten.
     pub fn save(&self, doc: DocId) -> IdeResult<()> {
-        self.with_doc(doc, |st| self.write(doc, st))
-    }
-
-    /// An automatic save (switching tabs, the window losing focus): `false` when the file changed
-    /// on disk after this buffer was edited, which only an explicit save may overwrite. Checks the
-    /// disk too, since no watcher event may have reported the change; warns once.
-    pub fn autosave(&self, doc: DocId) -> IdeResult<bool> {
         self.with_doc(doc, |st| {
-            if st.dirty
-                && !st.disk_conflict
-                && st.uri.is_none()
-                && let Some((mtime, len)) = st.changed_on_disk()
-            {
-                // As if the watcher had reported it: its later event for this change is a no-op.
-                st.mark_disk_conflict(mtime, len);
-                self.warn_changed_on_disk(doc, st);
-            }
-            if st.dirty && st.disk_conflict {
-                return Ok(false);
-            }
-            self.write(doc, st).map(|()| true)
-        })
-    }
-
-    /// An unsaved buffer whose file another program wrote or deleted: the watcher event may not
-    /// have arrived yet, so check the file now. A deletion is only noticed here (the watcher
-    /// passes documents created and modified paths only), and must not be recreated by autosave.
-    fn check_disk_conflict(&self, doc: DocId, st: &mut DocState) {
-        if st.dirty && !st.disk_conflict && st.uri.is_none() {
-            match std::fs::metadata(&st.path) {
-                Ok(meta) if st.changed_on_disk(&meta) => self.disk_conflict(doc, st, Some(&meta)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.disk_conflict(doc, st, None),
-                _ => {}
-            }
-        }
-    }
-
-    /// `meta`: the file's new state, `None` when it no longer exists.
-    fn disk_conflict(&self, doc: DocId, st: &mut DocState, meta: Option<&std::fs::Metadata>) {
-        if let Some(meta) = meta {
-            st.disk_mtime = ide_vfs::mtime_ms(meta);
-            st.disk_len = meta.len();
-        }
-        st.disk_conflict = true;
-        st.external_writes += 1;
-        // The text read before no longer matches the file: undoing back to it is not clean.
-        st.clean_text = None;
-        self.sink.emit(IdeEvent::DocDiskConflict {
-            doc,
-            path: st.path.to_string_lossy().into_owned(),
-            deleted: meta.is_none(),
-        });
-    }
-
-    fn write(&self, doc: DocId, st: &mut DocState) -> IdeResult<()> {
-        {
             if !st.dirty || st.uri.is_some() {
                 return Ok(());
             }
@@ -1080,7 +1031,7 @@ impl Documents {
             } else {
                 ide_vfs::save_text(&st.path, &text, &st.encoding, st.has_bom)?
             };
-            st.synced(mtime, disk_len(&st.path));
+            st.synced(mtime);
             self.set_dirty(doc, st, false);
             if st.observed {
                 let text = st.doc.text();
@@ -1089,7 +1040,7 @@ impl Documents {
                 }
             }
             Ok(())
-        }
+        })
     }
 
     /// Writes the current buffer with its encoding, BOM, line ending and file-type conversion.
@@ -1163,7 +1114,8 @@ impl Documents {
             st.ui_mode = ui_mode;
             st.editorconfig = if defaults.editorconfig { self.editorconfig.resolve(&st.path) } else { None };
             st.native_to_ascii = defaults.native_to_ascii_for(&st.path);
-            st.synced(mtime, disk_len(&st.path));
+            st.disk_mtime = mtime;
+            st.disk_len = disk_len(&st.path);
             self.set_dirty(doc, st, false);
             let info = Self::info(doc, st);
             if st.observed {
@@ -1216,6 +1168,29 @@ impl Documents {
 
     pub fn has_unsaved_changes(&self) -> bool {
         self.registry.lock().docs.values().any(|entry| entry.slot.lock().dirty)
+    }
+
+    /// [`save`](Self::save) for an implicit save (focus loss, tab switch): refuses
+    /// to overwrite a file that changed on disk since the buffer last matched it,
+    /// even when no watcher event reported the change, and warns once per disk
+    /// state instead. `Ok(false)`: not saved; the document stays dirty until an
+    /// explicit save overwrites the file or Reload from Disk discards the buffer.
+    pub fn autosave(&self, doc: DocId) -> IdeResult<bool> {
+        let refused = self.with_doc(doc, |st| {
+            if !st.dirty || st.uri.is_some() {
+                return Ok(false);
+            }
+            let Some(stamp) = st.changed_on_disk() else { return Ok(false) };
+            if st.conflict != Some(stamp) {
+                st.conflict = Some(stamp);
+                self.warn_changed_on_disk(doc, st);
+            }
+            Ok(true)
+        })?;
+        if refused {
+            return Ok(false);
+        }
+        self.save(doc).map(|()| true)
     }
 
     /// Reported once per disk state; the editor offers to load the file or keep the buffer.
@@ -1389,15 +1364,14 @@ impl Documents {
                 if st.dirty {
                     return Err(IdeError::invalid("save or revert the unsaved changes before reloading"));
                 }
-                let defaults = self.file_defaults();
-                let enabled = defaults.native_to_ascii_for(&st.path);
+                let enabled = self.file_defaults().native_to_ascii_for(&st.path);
                 let loaded = Self::load_as(&st.path, encoding, enabled)?;
                 st.native_to_ascii = enabled;
                 st.encoding = loaded.encoding.clone();
                 st.encoding_chosen = true;
                 st.has_bom = loaded.has_bom;
                 self.replace_locked(doc, st, &loaded.text)?;
-                st.synced(loaded.mtime_ms, loaded.source_bytes);
+                st.synced(loaded.mtime_ms);
                 // Reloading is not an edit: the buffer matches the file again.
                 self.set_dirty(doc, st, false);
                 return Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom });
@@ -1474,7 +1448,7 @@ impl Documents {
             st.has_bom = loaded.has_bom;
             st.encoding_unsaved = false;
             self.replace_locked(doc, st, &loaded.text)?;
-            st.synced(loaded.mtime_ms, loaded.source_bytes);
+            st.synced(loaded.mtime_ms);
             self.set_dirty(doc, st, false);
             self.announce_encoding(doc, st, before);
             Ok(())
@@ -1542,6 +1516,7 @@ impl Documents {
             self.replace_locked(doc, st, text)?;
             st.encoding = encoding.to_owned();
             st.has_bom = has_bom;
+            st.large = text.len() as u64 > ide_vfs::LARGE_FILE_THRESHOLD;
             // Reloading is not an edit: the buffer matches its source again.
             self.set_dirty(doc, st, false);
             Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom })
@@ -1612,7 +1587,7 @@ impl Documents {
         if loaded.binary || st.binary {
             st.disk_mtime = loaded.mtime_ms;
             st.disk_len = disk_len(&st.path);
-            st.disk_conflict = false;
+            st.disk_hash = file_hash(&st.path);
             return Ok(());
         }
         st.encoding = loaded.encoding;
@@ -1668,30 +1643,33 @@ impl Documents {
                 // echo our own saves: a clean document whose stamp matches is re-checked by
                 // bytes — an external write that preserved both length and mtime differs
                 // from what saving this buffer would write, our own save's echo does not.
-                // Native-to-ascii properties documents and dirty documents keep the stamp
-                // dedup: the former's disk bytes legitimately differ from the buffer text,
-                // the latter, and a reported conflict, warn once per disk state.
+                // Native-to-ascii properties documents keep the stamp dedup: their disk bytes
+                // legitimately differ from the buffer text. Dirty documents compare the file's
+                // bytes with the ones they are based on, and warn once per disk state.
                 if unchanged
-                    && (st.disk_conflict
-                        || ((!force_clean || st.dirty)
-                            && (dedup
-                                || st.dirty
-                                || st.native_to_ascii
-                                || ide_vfs::encode(&st.doc.text_for_save(), &st.encoding, st.has_bom)
-                                    .map(|bytes| bytes == std::fs::read(&st.path).unwrap_or_default())
-                                    .unwrap_or(true))))
+                    && (!force_clean || st.dirty)
+                    && (dedup
+                        || st.native_to_ascii
+                        || ide_vfs::encode(&st.doc.text_for_save(), &st.encoding, st.has_bom)
+                            .map(|bytes| bytes == std::fs::read(&st.path).unwrap_or_default())
+                            .unwrap_or(true))
                 {
                     return Ok(());
                 }
                 if st.dirty {
-                    st.mark_disk_conflict(mtime, meta.len());
-                    self.warn_changed_on_disk(id, st);
+                    // The disk state the buffer is based on stays: autosave must not overwrite this.
+                    if let Some(stamp) = st.changed_on_disk()
+                        && st.conflict != Some(stamp)
+                    {
+                        st.conflict = Some(stamp);
+                        self.warn_changed_on_disk(id, st);
+                    }
                     return Ok(());
                 }
-                let defaults = self.file_defaults();
                 let loaded = if force_clean {
                     Self::load_as(&st.path, &st.encoding, st.native_to_ascii)?
                 } else {
+                    let defaults = self.file_defaults();
                     let native_to_ascii = defaults.native_to_ascii_for(&st.path);
                     let loaded = if st.encoding_chosen {
                         Self::load_as(&st.path, &st.encoding, native_to_ascii)?
@@ -1715,10 +1693,11 @@ impl Documents {
                 let before = Self::encoding_state(st);
                 st.encoding = loaded.encoding;
                 st.has_bom = loaded.has_bom;
+                st.large = loaded.large;
                 let ec_eol = st.editorconfig.as_ref().and_then(|ec| ec.end_of_line);
                 st.doc.set_line_ending(ec_eol.unwrap_or_else(|| LineEnding::detect(&loaded.text)));
                 self.replace_locked(id, st, &loaded.text)?;
-                st.synced(loaded.mtime_ms, loaded.source_bytes);
+                st.synced(loaded.mtime_ms);
                 self.announce_encoding(id, st, before);
                 Ok(())
             });
