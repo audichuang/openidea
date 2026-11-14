@@ -88,6 +88,8 @@ export interface CloseInput {
 export interface CloseDeps {
   ask: Ask;
   saveAll: () => Promise<void>;
+  /** Documents still unsaved after `saveAll`: their files changed on disk and were kept. */
+  unsavedAfterSave?: () => number;
   disableConfirmExit: () => Promise<void>;
   disableConfirmTerminate: () => Promise<void>;
   disableConfirmTerminateAgents?: () => Promise<void>;
@@ -189,8 +191,15 @@ export async function decideClose(input: CloseInput, deps: CloseDeps): Promise<b
         ],
         icon: "warning",
       });
-      if (r.button === "save") await deps.saveAll();
-      else if (r.button === "discard") {
+      if (r.button === "save") {
+        await deps.saveAll();
+        if ((deps.unsavedAfterSave?.() ?? 0) > 0)
+          throw new Error(
+            tx(
+              "Some files changed on disk and were not saved. Save them from their editors or reload them, then close again.",
+            ),
+          );
+      } else if (r.button === "discard") {
         await session?.discard();
         await deps.discardChanges?.();
       } else return false;
@@ -217,6 +226,7 @@ const defaultDeps: CloseDeps = {
   saveAll: async () => {
     await maybeEditorService()?.saveAll();
   },
+  unsavedAfterSave: () => maybeEditorService()?.dirtyDocumentIds?.().length ?? 0,
   prepareClose: async () => maybeEditorService()?.prepareClose?.(),
   reveal: async () => {
     const { tabs } = useWindowGroup.getState();
