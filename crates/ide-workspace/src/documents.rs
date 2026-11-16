@@ -1058,7 +1058,7 @@ impl Documents {
     }
 
     /// Writes the current buffer with its encoding, BOM, line ending and file-type conversion.
-    fn write_to(st: &DocState, target: &Path) -> IdeResult<f64> {
+    fn write_to(st: &DocState, target: &Path) -> IdeResult<(f64, blake3::Hash)> {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -1066,7 +1066,8 @@ impl Documents {
         if st.native_to_ascii {
             ide_vfs::save_properties_text(target, &text)
         } else {
-            ide_vfs::save_text(target, &text, &st.encoding, st.has_bom)
+            let bytes = ide_vfs::encode(&text, &st.encoding, st.has_bom)?;
+            Ok((ide_vfs::write_atomic(target, &bytes)?, blake3::hash(&bytes)))
         }
     }
 
@@ -1095,7 +1096,7 @@ impl Documents {
             if st.uri.is_none() || !is_untitled(&st.path) {
                 return Err(IdeError::invalid("only an untitled document can be saved to a new path"));
             }
-            let mtime = Self::write_to(st, &target)?;
+            let (mtime, hash) = Self::write_to(st, &target)?;
             // Re-key the registry before anyone opens the new path in parallel.
             let keys = keys_for(&target);
             {
@@ -1128,8 +1129,7 @@ impl Documents {
             st.ui_mode = ui_mode;
             st.editorconfig = if defaults.editorconfig { self.editorconfig.resolve(&st.path) } else { None };
             st.native_to_ascii = defaults.native_to_ascii_for(&st.path);
-            st.disk_mtime = mtime;
-            st.disk_len = disk_len(&st.path);
+            st.synced(mtime, Some(hash));
             self.set_dirty(doc, st, false);
             let info = Self::info(doc, st);
             if st.observed {
