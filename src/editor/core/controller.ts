@@ -138,6 +138,7 @@ import type { Scheduler } from "./sync/DocSync";
 import { selectedLineContext, selectedLines } from "./selectedLines";
 import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
 import { isMaximizedInSplit, toggleMaximizedInSplit } from "./splitSizes";
+import { forkDiskConflict } from "./forkDiskConflict";
 
 export const fileKey = (path: string) => `file:${path}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
@@ -2116,23 +2117,25 @@ export class EditorController implements SlotHost {
         : tx(
             "The file was replaced outside the IDE with content that can't be shown as text. Saving keeps the editor's version and overwrites the file.",
           ),
-      actions: [
-        {
-          label: tx("Load Changes from Disk"),
-          run: () => {
-            const doc = this.manager.get(path)?.getMeta().doc;
-            if (doc === undefined || !this.manager.backend.reloadDiscarding) return;
-            this.manager.backend.reloadDiscarding(doc).catch((e: unknown) =>
-              notifications().notify({
-                level: "error",
-                title: tx("Cannot reload from disk"),
-                body: e instanceof Error ? e.message : String(e),
-              }),
-            );
-          },
-        },
-        { label: tx("Keep Editor Changes"), run: () => {} },
-      ],
+      actions: forkDiskConflict.upstream
+        ? [
+            {
+              label: tx("Load Changes from Disk"),
+              run: () => {
+                const doc = this.manager.get(path)?.getMeta().doc;
+                if (doc === undefined || !this.manager.backend.reloadDiscarding) return;
+                this.manager.backend.reloadDiscarding(doc).catch((e: unknown) =>
+                  notifications().notify({
+                    level: "error",
+                    title: tx("Cannot reload from disk"),
+                    body: e instanceof Error ? e.message : String(e),
+                  }),
+                );
+              },
+            },
+            { label: tx("Keep Editor Changes"), run: () => {} },
+          ]
+        : undefined,
     });
   }
   async reloadFromDisk(paths: string[]) {
