@@ -4694,5 +4694,7 @@
   "Storage options": "Storage options",
   "Access method": "Access method",
   "Partitioning": "Partitioning",
-  "fillfactor=70, autovacuum_enabled=false": "fillfactor=70, autovacuum_enabled=false"
+  "fillfactor=70, autovacuum_enabled=false": "fillfactor=70, autovacuum_enabled=false",
+  "Find in build output": "Find in build output",
+  "Find in Build Output": "Find in Build Output"
 }
