@@ -5442,5 +5442,7 @@
   "Official Anthropic Claude plugins marketplace": "Official Anthropic Claude plugins marketplace",
   "Set AutoTest Delay": "Set AutoTest Delay",
   "1 second": "1 second",
-  "{seconds} seconds": "{seconds} seconds"
+  "{seconds} seconds": "{seconds} seconds",
+  "Find in build output": "Find in build output",
+  "Find in Build Output": "Find in Build Output"
 }
