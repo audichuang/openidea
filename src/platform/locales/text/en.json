@@ -5127,5 +5127,6 @@
   "Background build for code insight failed": "Background build for code insight failed",
   "Code insight reads what it built. Run shows the whole build log.": "Code insight reads what it built. Run shows the whole build log.",
   "Find in build output": "Find in build output",
-  "Find in Build Output": "Find in Build Output"
+  "Find in Build Output": "Find in Build Output",
+  "{count} earlier lines were discarded": "{count} earlier lines were discarded"
 }
