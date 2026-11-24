@@ -98,7 +98,7 @@ describe("the repository checkboxes of the staging area", () => {
       selection: [],
       message: "feat: x",
       amend: false,
-      checkProblems: [],
+      checkResult: null,
       tab: "changes",
       commitDiffPreview: false,
     });
