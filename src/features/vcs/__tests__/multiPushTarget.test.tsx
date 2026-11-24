@@ -121,6 +121,7 @@ import { registerVcsActions } from "../actions";
 import { commonBranchMenu } from "../branchMenu";
 import { VcsDialogHost } from "../dialogs";
 import { showPushDialog } from "../remoteUi";
+import { forkPushChecked } from "../forkPushChecked";
 import { useVcs } from "../store";
 
 type Note = { title: string; body?: string };
@@ -152,6 +153,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forkPushChecked.upstream = false;
   for (const cancel of screen.queryAllByRole("button", { name: "Cancel" })) fireEvent.click(cancel);
 });
 
@@ -597,6 +599,7 @@ it("does not take the earlier app-wide silenced targets for this project", async
 });
 
 it("preselects the repositories that were committed before opening Push", async () => {
+  forkPushChecked.upstream = true; // upstream preselection (fork default: nothing checked, #224)
   render(<VcsDialogHost />);
   await act(() => showPushDialog({ selected: ["/p/b"] }));
   expect(await screen.findByRole("checkbox", { name: "b" })).toBeChecked();
@@ -607,6 +610,7 @@ it("preselects the repositories that were committed before opening Push", async 
 });
 
 it("publishes a selected detached repository from the multi-repository dialog", async () => {
+  forkPushChecked.upstream = true; // upstream preselection (fork default: nothing checked, #224)
   const revision = "a".repeat(40);
   mocks.detached.set("/p/b", revision);
   render(<VcsDialogHost />);
