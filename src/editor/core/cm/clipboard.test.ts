@@ -30,6 +30,8 @@ beforeEach(() => {
   clearClipboardHistory();
   vi.stubGlobal("__TAURI_INTERNALS__", {});
   usePlatform.setState({ os: "windows" }); // the WebView menu path; macOS reads natively
+  // The webview reads the text, as on Windows; `readClipboardPlainText` covers the native read.
+  vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: null });
   Object.defineProperty(document, "execCommand", { configurable: true, value: vi.fn(() => false) });
   Object.defineProperty(document, "queryCommandSupported", { configurable: true, value: vi.fn(() => false) });
 });
