@@ -264,10 +264,11 @@ export function CombinedDiffView({
   const keys = useMemo(() => entries.map((e) => e.key), [entries]);
   // Each diff's own key, hashing its texts: worked out once, not on every scroll frame.
   const diffKeys = useMemo(() => items.map((item) => diffInput(item).key), [items]);
+  /** Blocks mounted at the last render (fork: see `pinned`). */
+  const mountedRef = useRef<readonly number[]>([]);
 
   // Blocks that stay mounted when scrolled away: the one holding the keyboard focus, so typing still
   // reaches it, and with autosave off those with unsaved staged edits, which unmounting would save.
-  // fork: also those with unsaved working-tree edits, whose undo history goes with the editor.
   const rangeExtractor = useCallback(
     (range: Range) => {
       const shown = new Set(defaultRangeExtractor(range));
@@ -277,12 +278,6 @@ export function CombinedDiffView({
       if (useProject.getState().settings?.files?.autoSave === false)
         diffKeys.forEach((key, index) => {
           if (ownedStagedDocument(combinedDiffDocumentOwner(tabKey, key))?.dirty) shown.add(index);
-        });
-      const dirtyDocs = new Set(maybeEditorService()?.dirtyDocumentIds?.() ?? []);
-      if (dirtyDocs.size)
-        items.forEach((item, index) => {
-          const files = [sideFile(item.left, item.path), sideFile(item.right, item.path)];
-          if (files.some((file) => !!file && editorsFor(file).some((e) => dirtyDocs.has(e.ctx.doc)))) shown.add(index);
         });
       return [...shown].sort((a, b) => a - b);
     },
@@ -356,11 +351,44 @@ export function CombinedDiffView({
   );
   const allCollapsed = items.length > 0 && keys.every((key) => collapsed.has(key));
 
+  // fork: a block this view has mounted stays mounted while it holds unsaved working-tree edits (its
+  // editor carries their undo history) or what `rangeExtractor` keeps. A hidden scroller (a maximized
+  // tool window) measures 0 high, and virtual-core then mounts nothing without asking
+  // `rangeExtractor`: unmounting would save staged edits to the index.
+  const virtualItems = virtualizer.getVirtualItems();
+  const inView = new Set(virtualItems.map((row) => row.index));
+  const dirtyDocs = new Set(maybeEditorService()?.dirtyDocumentIds?.() ?? []);
+  const autoSaveOff = useProject.getState().settings?.files?.autoSave === false;
+  const active = document.activeElement;
+  const focusedSlot = scrollRef.current?.contains(active) ? active?.closest<HTMLElement>("[data-index]") : null;
+  const pinned = mountedRef.current.filter((index) => {
+    const item = items[index];
+    if (!item || inView.has(index)) return false;
+    if (focusedSlot && Number(focusedSlot.dataset.index) === index) return true;
+    if (autoSaveOff && ownedStagedDocument(combinedDiffDocumentOwner(tabKey, keys[index]!))?.dirty) return true;
+    return [sideFile(item.left, item.path), sideFile(item.right, item.path)].some(
+      (file) => !!file && editorsFor(file).some((e) => dirtyDocs.has(e.ctx.doc)),
+    );
+  });
+  const rows = pinned.length
+    ? [
+        ...virtualItems,
+        ...pinned.map((index) => ({
+          index,
+          key: keys[index]!,
+          start: virtualizer.measurementsCache[index]?.start ?? index * ESTIMATE,
+        })),
+      ].sort((a, b) => a.index - b.index)
+    : virtualItems;
+  useLayoutEffect(() => {
+    mountedRef.current = rows.map((row) => row.index);
+  });
+
   const scroller = (
     <div ref={scrollRef} className={styles.scroll} data-combined-scroll>
       {items.length ? (
         <div className={styles.blocks} style={{ height: virtualizer.getTotalSize() }}>
-          {virtualizer.getVirtualItems().map(({ index, key, start }) => (
+          {rows.map(({ index, key, start }) => (
             <div
               // Keyed by diff alone: switching the layout keeps each block's diff and its documents.
               key={key}
