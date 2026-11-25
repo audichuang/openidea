@@ -336,6 +336,8 @@ interface Row<T> {
 
 const NO_ROOTS: readonly never[] = [];
 const NO_ROWS: readonly Row<never>[] = [];
+/** Rows have one height, so a model's index is a key as good as any (and costs no lookup per row). */
+const indexItemKey = (i: number) => i;
 
 /** What the tree reads of a row, whether it flattened `roots` or got the row from a model. */
 type VisibleRow<T> = Omit<Row<T>, "parent"> & Partial<Pick<TreeModelRow<T>, "posInSet" | "setSize">>;
@@ -504,8 +506,8 @@ export function Tree<T>(props: TreeProps<T>) {
   const themedRowHeight = useIconRowHeight();
   const defaultRowHeight = useRowHeight();
   const rowHeight = fixedRowHeight ?? themedRowHeight ?? defaultRowHeight;
-  // Rows have one height, so a model's index is a key as good as any (and costs no lookup per row).
-  const getItemKey = useCallback((i: number) => (shown ? shown[i]!.key : i), [shown]);
+  // A new `getItemKey` makes the virtualizer remeasure every row, so it changes only with the rows.
+  const getItemKey = useMemo(() => (shown ? (i: number) => shown[i]!.key : indexItemKey), [shown]);
   // Tree.border top/bottom 4 (2 in compact); padding the virtual list keeps scrollToIndex exact.
   const padY = useCompactMode() ? 2 : 4;
   const virtualizer = useVirtualizer({
