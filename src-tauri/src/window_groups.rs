@@ -6,7 +6,7 @@ use crate::{
 use ide_core::{IdeError, IdeEvent, IdeResult};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -82,35 +82,6 @@ fn changed(app: &AppHandle) {
     app.state::<AppState>().sink.emit(IdeEvent::WindowGroupsChanged);
 }
 
-/// macOS, main thread, `label` focused: when AppKit showed its tab without `select` (the Window
-/// menu), the group's selection follows, as it is saved and decides which tab a close hides.
-#[cfg(target_os = "macos")]
-pub fn focused(app: &AppHandle, label: &str) {
-    let state = app.state::<WindowsState>();
-    if state.quitting() {
-        return;
-    }
-    // Held from reading the members to the update, so a merge cannot change the group in between.
-    let mut groups = state.groups.lock();
-    let Some(members) = groups.group(label).map(|g| g.members.clone()) else { return };
-    let members: Vec<_> = members.iter().filter_map(|m| app.get_webview_window(m)).collect();
-    // A late focus of a tab `select` has already left is not the shown one; during a merge or
-    // join the native group does not hold every member yet, and `select` still has to anchor it.
-    if !app.get_webview_window(label).is_some_and(|w| crate::macos::shown_tab(&w, &members)) {
-        return;
-    }
-    let shown = groups.shown(label);
-    drop(groups);
-    if shown {
-        changed(app);
-        app.state::<AppState>().sink.emit(IdeEvent::WindowFullscreenChanged);
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = persist(&app).await;
-        });
-    }
-}
-
 /// A presented group window moved or resized. Native tabs (macOS) share one frame already.
 pub fn frame_changed(app: &AppHandle, label: &str) {
     #[cfg(not(target_os = "macos"))]
@@ -169,52 +140,17 @@ pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
     select(app, anchor, new_window)
 }
 
-pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
+pub fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
     let all_windows = windows::project_window_labels(app);
     let members =
         ide_workspace::window_groups::merge_candidates(&all_windows, caller, |label| is_project_window(app, label));
     if members.len() < 2 || !members.iter().any(|label| label == caller) {
         return Err(IdeError::invalid("Open at least two project windows to create a window group"));
     }
-    // Windows in full screen, or already leaving it (another Merge All, the user): an `entered`
-    // left over from a failed entry is neither, so it cannot hold Merge All up.
-    #[cfg(target_os = "macos")]
-    let leaving: Vec<_> = {
-        let windows: Vec<_> = members.iter().filter_map(|label| app.get_webview_window(label)).collect();
-        let states = crate::titlebar::fullscreen_states(&windows).map_err(|e| IdeError::internal(e.to_string()))?;
-        windows
-            .into_iter()
-            .zip(states)
-            .filter(|(w, (_, leaving))| *leaving || w.is_fullscreen().unwrap_or(false))
-            .map(|(w, _)| w)
-            .collect()
-    };
     // Native fullscreen puts each window in a separate Space; leave it before grouping.
     for label in &members {
         if let Some(window) = app.get_webview_window(label) {
             window.set_fullscreen(false).map_err(|e| IdeError::internal(e.to_string()))?;
-        }
-    }
-    // Leaving full screen animates after `set_fullscreen` returns, and moving tabs into a window
-    // still leaving it raises an Objective-C exception that aborts the app.
-    #[cfg(target_os = "macos")]
-    if !leaving.is_empty() {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while crate::titlebar::fullscreen_states(&leaving)
-            .map_err(|e| IdeError::internal(e.to_string()))?
-            .iter()
-            .any(|(entered, _)| *entered)
-        {
-            if std::time::Instant::now() >= deadline {
-                return Err(IdeError::invalid("Project windows are still leaving full screen"));
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        // Project windows may have opened or closed while waiting.
-        let now = windows::project_window_labels(app);
-        let now = ide_workspace::window_groups::merge_candidates(&now, caller, |label| is_project_window(app, label));
-        if now.iter().collect::<HashSet<_>>() != members.iter().collect::<HashSet<_>>() {
-            return Err(IdeError::invalid("Project windows changed while leaving full screen"));
         }
     }
     // If a member is currently grouped with a window outside `members` (e.g. a non-project
@@ -301,59 +237,35 @@ pub fn detach(app: &AppHandle, caller: &str) -> IdeResult<()> {
 pub fn destroyed(app: &AppHandle, caller: &str) {
     let Some(state) = app.try_state::<WindowsState>() else { return };
     let next = state.groups.lock().detach(caller);
-    let batch_done_keep = {
-        let mut batch = state.tab_closes.lock();
-        if let Some(b) = batch.as_mut()
-            && b.pending.remove(caller)
-            && b.pending.is_empty()
-        {
-            Some(batch.take().unwrap().keep)
-        } else {
-            None
-        }
-    };
-    let next_closing = next.as_deref().is_some_and(|label| state.is_closing(label));
-    let more_closing = state.has_other_pending_closes(caller);
     if !state.quitting() {
-        if let Some(keep) = batch_done_keep {
-            if let Some(window) = app.get_webview_window(&keep)
-                && !window.is_focused().unwrap_or(false)
-            {
-                windows::focus(&window);
-            }
-        } else if !next_closing && let Some(window) = next.as_deref().and_then(|label| app.get_webview_window(label)) {
+        if let Some(window) = next.and_then(|label| app.get_webview_window(&label)) {
             windows::focus(&window);
         }
-        if !more_closing {
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let _ = persist(&app).await;
-            });
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = persist(&app).await;
+        });
+    }
+    changed(app);
+    let advance = state.tab_closes.lock().as_mut().is_some_and(|batch| {
+        let closing = batch.pending.front().is_some_and(|l| l == caller);
+        if closing {
+            batch.pending.pop_front();
         }
-    }
-    if !next_closing || !more_closing {
-        changed(app);
+        closing
+    });
+    if advance {
+        close_next(app);
     }
 }
 
-/// Tabs closing together in a batch (Close Other / Left / Right Tabs), keeping `keep`.
+/// Tabs left to close; the first one is closing now.
 pub struct TabCloses {
-    pub(crate) keep: String,
-    pub(crate) pending: HashSet<String>,
+    keep: String,
+    pending: VecDeque<String>,
 }
 
-impl TabCloses {
-    pub(crate) fn contains(&self, label: &str) -> bool {
-        self.pending.contains(label)
-    }
-
-    pub(crate) fn has_other(&self, exclude: &str) -> bool {
-        self.pending.iter().any(|l| l != exclude)
-    }
-}
-
-/// Closes `labels` in parallel without flipping tabs; any tab that needs a confirmation prompt
-/// acquires the prompt turn and raises itself, and `keep` stays selected when the batch finishes.
+/// Closes `labels` one at a time so each project's unsaved-changes prompt is shown in turn, then selects `keep`.
 pub fn close_tabs(app: &AppHandle, caller: &str, keep: &str, labels: Vec<String>) -> IdeResult<()> {
     let state = app.state::<WindowsState>();
     let members = state
@@ -365,225 +277,52 @@ pub fn close_tabs(app: &AppHandle, caller: &str, keep: &str, labels: Vec<String>
     if !members.iter().any(|m| m == keep) {
         return Err(IdeError::invalid("The window is not in this group"));
     }
-    let targets: Vec<String> = members.into_iter().filter(|m| m != keep && labels.contains(m)).collect();
-    if targets.is_empty() {
-        return Ok(());
-    }
-    let pending: HashSet<String> = targets.iter().cloned().collect();
+    let pending = members.into_iter().filter(|m| m != keep && labels.contains(m)).collect();
     *state.tab_closes.lock() = Some(TabCloses { keep: keep.to_owned(), pending });
-    // Pre-register every target before invoking `close()` so early responders see the full cohort.
-    for label in &targets {
-        state.close_requested(label);
-    }
-    let mut any_sent = false;
-    for label in targets {
-        if let Some(window) = app.get_webview_window(&label)
-            && window.close().is_ok()
-        {
-            any_sent = true;
-            continue;
-        }
-        if let Some(b) = state.tab_closes.lock().as_mut() {
-            b.pending.remove(&label);
-        }
-        state.close_settled(&label);
-    }
-    if !any_sent {
-        *state.tab_closes.lock() = None;
-        if let Some(window) = app.get_webview_window(keep) {
-            windows::focus(&window);
-        }
-    }
+    close_next(app);
     Ok(())
 }
 
-/// The closing tab stayed open (either its prompt was cancelled or it returned to Welcome).
+/// The closing tab's project vetoed (its unsaved-changes prompt was cancelled): leave the rest open.
 pub fn cancel_close(app: &AppHandle, caller: &str) {
     let state = app.state::<WindowsState>();
-    let cancelled_batch = {
-        let mut batch = state.tab_closes.lock();
-        if batch.as_ref().is_some_and(|b| b.pending.contains(caller)) { batch.take() } else { None }
-    };
-    if let Some(batch) = cancelled_batch {
-        // A vetoed Close Other/Left/Right Tabs leaves the remaining tabs open too.
-        state.abort_batch(batch.pending.into_iter().filter(|l| l != caller));
-        state.close_settled(caller);
-        return;
-    }
     state.close_settled(caller);
-    if !state.has_other_pending_closes(caller) && !state.quitting() {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = persist(&app).await;
-        });
+    let mut batch = state.tab_closes.lock();
+    if batch.as_ref().is_some_and(|b| b.pending.front().is_some_and(|l| l == caller)) {
+        *batch = None;
     }
 }
 
-/// Waits for the caller's interactive prompt turn in a parallel batch close and brings it forward.
-/// Returns `false` if the batch was cancelled while waiting (the caller should stay open quietly).
-pub async fn begin_prompt(app: &AppHandle, window: &WebviewWindow) -> bool {
-    let label = window.label();
+fn close_next(app: &AppHandle) {
     let state = app.state::<WindowsState>();
     loop {
-        let notified = state.close_notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-
-        match state.try_acquire_prompt(label) {
-            Ok(true) => {
-                windows::focus(window);
-                return true;
+        let next = {
+            let mut batch = state.tab_closes.lock();
+            let Some(b) = batch.as_mut() else { return };
+            match b.pending.front() {
+                Some(label) => Ok(label.clone()),
+                None => Err(batch.take().unwrap().keep),
             }
-            Ok(false) => {
-                notified.await;
-            }
-            Err(()) => {
-                state.take_aborted(label);
-                return false;
-            }
-        }
-    }
-}
-
-pub fn end_prompt(app: &AppHandle, caller: &str) {
-    app.state::<WindowsState>().release_prompt(caller);
-}
-
-/// Coordinates the final hide/destroy step across windows closing together.
-/// Returns `false` if the batch was cancelled while waiting (the caller must stay open).
-pub async fn ready_to_close(app: &AppHandle, window: &WebviewWindow) -> bool {
-    let label = window.label();
-    let state = app.state::<WindowsState>();
-    if !state.mark_ready(label) {
-        return false;
-    }
-
-    const BARRIER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-    const POLL_STEP: std::time::Duration = std::time::Duration::from_millis(250);
-    let mut waited_idle = std::time::Duration::ZERO;
-    let mut last_tick = std::time::Instant::now();
-
-    loop {
-        let notified = state.close_notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-
-        if state.take_aborted(label) {
-            return false;
-        }
-
-        let (cohort, keep_label) = close_cohort(app, &state, label);
-        let any_undecided =
-            cohort.iter().any(|peer| peer != label && app.get_webview_window(peer).is_some() && !state.is_ready(peer));
-
-        if !any_undecided {
-            finish_cohort_visuals(app, &state, label, &cohort, keep_label.as_deref());
-            state.close_notify.notify_waiters();
-            return true;
-        }
-
-        match tokio::time::timeout(POLL_STEP, notified).await {
-            Ok(()) => {
-                waited_idle = std::time::Duration::ZERO;
-                last_tick = std::time::Instant::now();
-            }
-            Err(_) => {
-                // Never time out while another tab is waiting on the user's answer to a dialog.
-                if state.has_prompt_holder() {
-                    waited_idle = std::time::Duration::ZERO;
-                } else {
-                    waited_idle += last_tick.elapsed();
-                    if waited_idle >= BARRIER_TIMEOUT {
-                        let single = vec![label.to_owned()];
-                        if !state.claim_hide(&single).is_empty() && state.groups.lock().group(label).is_none() {
-                            windows::hide_windows(vec![window.clone()]);
-                        }
-                        return true;
+        };
+        match next {
+            Ok(label) => {
+                if let Some(window) = app.get_webview_window(&label) {
+                    windows::focus(&window);
+                    if window.close().is_ok() {
+                        return;
                     }
                 }
-                last_tick = std::time::Instant::now();
+                if let Some(b) = state.tab_closes.lock().as_mut() {
+                    b.pending.pop_front();
+                }
+            }
+            Err(keep) => {
+                if let Some(window) = app.get_webview_window(&keep) {
+                    windows::focus(&window);
+                }
+                return;
             }
         }
-    }
-}
-
-fn close_cohort(app: &AppHandle, state: &WindowsState, label: &str) -> (Vec<String>, Option<String>) {
-    if state.quitting() {
-        let pending = state.pending_closes();
-        let mut cohort: Vec<String> = windows::project_window_labels(app)
-            .into_iter()
-            .filter(|l| l == label || pending.iter().any(|p| p == l))
-            .collect();
-        if !cohort.iter().any(|l| l == label) {
-            cohort.push(label.to_owned());
-        }
-        return (cohort, None);
-    }
-    if let Some((keep, pending)) = state
-        .tab_closes
-        .lock()
-        .as_ref()
-        .filter(|b| b.pending.contains(label))
-        .map(|b| (b.keep.clone(), b.pending.iter().cloned().collect::<Vec<_>>()))
-    {
-        return (pending, Some(keep));
-    }
-    let pending = state.pending_closes();
-    let group_members = state.groups.lock().group(label).map(|g| g.members.clone());
-    if let Some(members) = group_members {
-        let mut cohort: Vec<String> =
-            members.into_iter().filter(|m| m == label || pending.iter().any(|p| p == m)).collect();
-        if !cohort.iter().any(|l| l == label) {
-            cohort.push(label.to_owned());
-        }
-        return (cohort, None);
-    }
-    (vec![label.to_owned()], None)
-}
-
-/// Applies the visual transition once every peer in `cohort` is ready to close:
-/// - Whole closing window or whole closing tab group (or quit): hide all of them in a single frame.
-/// - Partial tab group close (Close Other Tabs, single tab close, or keeper returning to Welcome):
-///   ensure a surviving tab is selected so the closing tabs tear down invisibly behind it.
-fn finish_cohort_visuals(
-    app: &AppHandle,
-    state: &WindowsState,
-    label: &str,
-    cohort: &[String],
-    keep_label: Option<&str>,
-) {
-    if state.quitting() {
-        let to_hide = state.claim_hide(cohort);
-        let windows: Vec<_> = to_hide.into_iter().filter_map(|l| app.get_webview_window(&l)).collect();
-        windows::hide_windows(windows);
-        return;
-    }
-    let group_snapshot = state.groups.lock().group(label).cloned();
-    if let Some(group) = group_snapshot {
-        let cohort_set: HashSet<&str> = cohort.iter().map(String::as_str).collect();
-        let all_closing = group.members.iter().all(|m| cohort_set.contains(m.as_str()));
-        if all_closing {
-            let to_hide = state.claim_hide(&group.members);
-            let windows: Vec<_> = to_hide.into_iter().filter_map(|l| app.get_webview_window(&l)).collect();
-            windows::hide_windows(windows);
-        } else {
-            let survivor = keep_label
-                .filter(|k| !cohort_set.contains(*k))
-                .map(str::to_owned)
-                .or_else(|| group.members.iter().find(|m| !cohort_set.contains(m.as_str())).cloned());
-            // Only switch tabs if the currently visible tab is one of the closing ones.
-            if cohort_set.contains(group.selected.as_str())
-                && let Some(survivor) = survivor
-                && !state.claim_hide(cohort).is_empty()
-                && let Some(window) = app.get_webview_window(&survivor)
-            {
-                windows::focus(&window);
-            }
-        }
-    } else {
-        let to_hide = state.claim_hide(cohort);
-        let windows: Vec<_> = to_hide.into_iter().filter_map(|l| app.get_webview_window(&l)).collect();
-        windows::hide_windows(windows);
     }
 }
 
