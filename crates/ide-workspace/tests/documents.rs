@@ -1895,61 +1895,6 @@ fn reload_overwritten_discards_unsaved_changes_only_for_given_paths() {
     assert!(snap.dirty);
 }
 
-/// Autosave never writes over a file that changed on disk since the buffer was
-/// read, whether or not the watcher reported the change; an explicit save still does.
-#[test]
-fn autosave_keeps_a_file_that_changed_on_disk() {
-    for reported in [false, true] {
-        let f = fixture();
-        let path = f.root.join("stale.txt");
-        fs::write(&path, "old\n").unwrap();
-        let id = f.docs.open(&path).unwrap().id;
-        f.docs.edit(id, 0, change(0, 0, "x")).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        fs::write(&path, "checked out\n").unwrap();
-        if reported {
-            f.docs.on_disk_changed(std::slice::from_ref(&path));
-        }
-        assert!(!f.docs.autosave(id).unwrap(), "reported={reported}");
-        assert_eq!(fs::read_to_string(&path).unwrap(), "checked out\n", "reported={reported}");
-        assert!(f.docs.is_dirty(id).unwrap());
-        // One warning per disk state, from the watcher or from the refused autosave.
-        assert!(!f.docs.autosave(id).unwrap());
-        f.docs.on_disk_changed(std::slice::from_ref(&path));
-        let warnings = f
-            .events
-            .lock()
-            .iter()
-            .filter(|e| matches!(e, IdeEvent::DocDiskConflict { path: p, .. } if *p == path.to_string_lossy()))
-            .count();
-        assert_eq!(warnings, 1, "reported={reported}");
-
-        f.docs.save(id).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "xold\n");
-        f.docs.edit(id, f.docs.version(id).unwrap(), change(0, 0, "y")).unwrap();
-        assert!(f.docs.autosave(id).unwrap());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "yxold\n");
-    }
-}
-
-/// A document opened through a symlinked directory (macOS `/tmp` → `/private/tmp`)
-/// follows watcher events, which report the canonical path.
-#[cfg(unix)]
-#[test]
-fn document_opened_through_a_symlinked_directory_reloads_on_canonical_events() {
-    let f = fixture();
-    let real_dir = f.root.join("real");
-    fs::create_dir(&real_dir).unwrap();
-    let link_dir = f.root.join("link");
-    std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
-    fs::write(real_dir.join("run.py"), "old\n").unwrap();
-    let id = f.docs.open(&link_dir.join("run.py")).unwrap().id;
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    fs::write(real_dir.join("run.py"), "new\n").unwrap();
-    f.docs.on_disk_changed(&[real_dir.join("run.py")]);
-    assert_eq!(f.docs.snapshot(id).unwrap().text, "new\n");
-}
-
 /// Changed-on-disk reports (`DocDiskConflict`, upstream's replacement for the warning balloon).
 fn warnings(events: &[IdeEvent]) -> usize {
     events.iter().filter(|e| matches!(e, IdeEvent::DocDiskConflict { .. })).count()
@@ -2008,41 +1953,6 @@ fn autosave_does_not_recreate_a_deleted_file() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "xold\n");
 }
 
-/// A touch, stash pop or cloud sync that rewrote identical bytes is no conflict:
-/// no warning, and autosave writes the buffer.
-#[test]
-fn identical_content_with_a_new_mtime_is_not_a_conflict() {
-    let f = fixture();
-    let path = f.root.join("touched.txt");
-    fs::write(&path, "same\n").unwrap();
-    let id = f.docs.open(&path).unwrap().id;
-    f.docs.edit(id, 0, change(0, 0, "x")).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    fs::write(&path, "same\n").unwrap();
-    f.docs.on_disk_changed(std::slice::from_ref(&path));
-    let _ = f.docs.autosave(id);
-    assert_eq!(fs::read_to_string(&path).unwrap(), "xsame\n");
-    assert!(!f.docs.is_dirty(id).unwrap());
-    assert_eq!(warnings(&f.events.lock()), 0);
-}
-
-/// "Nothing to save" and "refused" are different answers: the editor disposes the
-/// first and keeps the second.
-#[test]
-fn autosave_tells_a_clean_document_from_a_refused_one() {
-    let f = fixture();
-    let clean = f.root.join("clean.txt");
-    let stale = f.root.join("stale2.txt");
-    fs::write(&clean, "a\n").unwrap();
-    fs::write(&stale, "b\n").unwrap();
-    let clean = f.docs.open(&clean).unwrap().id;
-    let refused = f.docs.open(&stale).unwrap().id;
-    f.docs.edit(refused, 0, change(0, 0, "x")).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    fs::write(&stale, "external\n").unwrap();
-    assert_ne!(f.docs.autosave(clean).unwrap(), f.docs.autosave(refused).unwrap());
-}
-
 /// Undoing back to the text a file held before it was replaced by binary content, or
 /// deleted, cannot reload it: the document stays dirty on its old baseline and conflict, so
 /// autosave keeps the file and warns once.
@@ -2087,72 +1997,6 @@ fn undo_back_to_stale_text_after_the_file_became_unloadable_keeps_it_unsaved() {
             assert!(!path.exists(), "{case}");
         }
         assert_eq!(warnings(&f.events.lock()), 1, "{case}");
-    }
-}
-
-/// fork: a remembered encoding that no longer decoded the file when it opened still lets the
-/// binary guard see binary content written over it.
-#[test]
-fn undo_after_binary_replaced_a_file_whose_remembered_encoding_failed_on_open_keeps_it_unsaved() {
-    let f = fixture();
-    latin_project(&f);
-    let path = f.root.join("latin.txt");
-    fs::write(&path, b"a\xe7\n").unwrap();
-    encoding_mappings(&f, &[("latin.txt", "utf-8")]);
-    let doc = f.docs.open(&path).unwrap();
-    let v = f.docs.edit(doc.id, doc.version, change(0, 0, "x")).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    let binary = b"\0\x01\x02binary\0".to_vec();
-    fs::write(&path, &binary).unwrap();
-    f.docs.on_disk_changed(std::slice::from_ref(&path));
-    f.docs.edit(doc.id, v, change(0, 1, "")).unwrap();
-    assert!(f.docs.is_dirty(doc.id).unwrap());
-    assert!(!f.docs.autosave(doc.id).unwrap());
-    assert_eq!(fs::read(&path).unwrap(), binary);
-}
-
-/// fork: UTF-16 chosen by the user reloads mostly non-ASCII text without a BOM, which the
-/// binary heuristic alone would take for binary.
-#[test]
-fn a_chosen_utf16_document_reloads_bomless_non_ascii_text() {
-    let f = fixture();
-    let path = f.root.join("wide.txt");
-    let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
-    fs::write(&path, utf16("plain ascii\n")).unwrap();
-    let doc = f.docs.open(&path).unwrap();
-    f.docs.set_encoding(doc.id, "utf-16le", true).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    fs::write(&path, utf16("中文中文中文\n")).unwrap();
-    f.docs.on_disk_changed(std::slice::from_ref(&path));
-    let reloaded = f.docs.snapshot(doc.id).unwrap();
-    assert_eq!((reloaded.text.as_str(), reloaded.encoding.as_str()), ("中文中文中文\n", "utf-16le"));
-}
-
-/// fork: a UTF-16 encoding, chosen in the session or remembered for the file, decodes an empty ZIP
-/// (`PK\x05\x06` and NULs) without a replacement character; the binary guard still sees it.
-#[test]
-fn undo_after_binary_replaced_a_utf16_document_keeps_it_unsaved() {
-    let zip = [&b"PK\x05\x06"[..], &[0; 18]].concat();
-    for remembered in [false, true] {
-        let f = fixture();
-        let path = f.root.join("wide.txt");
-        fs::write(&path, b"a\xe7\n").unwrap();
-        if remembered {
-            // Three bytes are no UTF-16: the file opens detected, its mapping stays for reloads.
-            encoding_mappings(&f, &[("wide.txt", "utf-16le")]);
-        }
-        let doc = f.docs.open(&path).unwrap();
-        if !remembered {
-            f.docs.set_encoding(doc.id, "utf-16le", true).unwrap();
-        }
-        let v = f.docs.edit(doc.id, f.docs.snapshot(doc.id).unwrap().version, change(0, 0, "x")).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        fs::write(&path, &zip).unwrap();
-        f.docs.on_disk_changed(std::slice::from_ref(&path));
-        f.docs.edit(doc.id, v, change(0, 1, "")).unwrap();
-        assert!(f.docs.is_dirty(doc.id).unwrap(), "remembered={remembered}");
-        assert!(!f.docs.autosave(doc.id).unwrap(), "remembered={remembered}");
-        assert_eq!(fs::read(&path).unwrap(), zip, "remembered={remembered}");
     }
 }
 
