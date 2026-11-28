@@ -15,22 +15,13 @@ import clsx from "clsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { useConsoleFont } from "@/platform/consoleFont";
-import { fontsLoaded, monoStack } from "@/platform/fonts";
 import { Icon, showContextMenu } from "@/ui";
-import { spanStyle, type Span } from "@/ui/ansi";
+import { spanStyle } from "@/ui/ansi";
 import { logLineColor } from "@/ui/logColors";
 import { compileConsoleRules, matchConsoleRules, styleSpans, type ConsoleRuleMatch } from "@/ui/consoleRules";
 import { useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
 import type { ConsoleLine, ConsoleModel } from "./console";
-import {
-  findOutputLinks,
-  horizontalColumnWindow,
-  measureMonoCharWidth,
-  sliceRangesInWindow,
-  visibleCharWindow,
-  type OutputLink,
-  type TextWindow,
-} from "./links";
+import { findOutputLinks, type OutputLink } from "./links";
 import { debugConsoleUrl, openTarget, openUrl } from "./navigate";
 import { segmentLine, type SegmentMark } from "./segments";
 import styles from "./Run.module.css";
@@ -42,51 +33,12 @@ import { WidestColumns } from "@/platform/consoleColumns";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
-import {
-  DEFAULT_FIND_OPTIONS,
-  MAX_MATCHES,
-  findInLines,
-  marksByRow,
-  type ConsoleMatch,
-  type FindOptions,
-  type FindResult,
-} from "@/ui/consoleFind";
+import { DEFAULT_FIND_OPTIONS, findInCutLines, marksByRow, type FindOptions } from "@/ui/consoleFind";
 
 /** A row cut at MAX_LINE_LENGTH: the next row continues its line. */
 const cut = (line: ConsoleLine) => !!line.continues;
 const MARK_COLOR = "var(--bg-search-match)";
 const CURRENT_MARK_COLOR = "var(--bg-search-match-current)";
-const EMPTY_FIND: FindResult = { matches: [], overflow: false, invalid: false };
-/**
- * Row index of each line, built on first use: Find and Up / Down the Stack Trace read it, plain
- * output streaming in does not pay for it on every append.
- */
-function rowsByLine(rows: readonly { kind: string; index?: number }[]) {
-  let map: Map<number, number> | undefined;
-  const build = () => {
-    if (map) return map;
-    map = new Map();
-    rows.forEach((row, i) => {
-      if (row.kind === "line" && row.index !== undefined) map!.set(row.index, i);
-    });
-    return map;
-  };
-  return { get: (line: number) => build().get(line), has: (line: number) => build().has(line) };
-}
-const isCurrentMark = (m: SegmentMark) => !!m.current;
-/** Matches `.line { padding: 0 12px }` in `Run.module.css`. */
-const LINE_PADDING_LEFT_PX = 12;
-
-function sameMarks(a: readonly SegmentMark[] | undefined, b: readonly SegmentMark[] | undefined): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i]!;
-    const y = b[i]!;
-    if (x.start !== y.start || x.end !== y.end || !!x.current !== !!y.current) return false;
-  }
-  return true;
-}
 
 const Line = memo(
   function Line({
@@ -97,14 +49,11 @@ const Line = memo(
     module,
     container,
     currentLink,
-    colStart,
-    colEnd,
   }: {
     line: ConsoleLine;
     marks?: readonly SegmentMark[];
     rules?: ConsoleRuleMatch;
-    text: string;
-    spans: readonly Span[];
+    length: number;
     cwd: string;
     /** The run's owning module, which picks between same-named files of a multi-module build. */
     module?: string | null;
@@ -112,20 +61,10 @@ const Line = memo(
     container?: string | null;
     /** Start of the link Previous / Next Occurrence stepped to on this line. */
     currentLink?: number;
-    colStart?: number;
-    colEnd?: number;
   }) {
-    // Not memoised: the open (last) line mutates in place; `memo` below snapshots text/spans to catch \r overwrites.
+    // Not memoised: the open (last) line mutates in place; `memo` below re-renders on length changes only.
     const spans = rules ? styleSpans(line.spans, rules) : line.spans;
-    const rawLinks = line.kind === "system" ? [] : findOutputLinks(line.text);
-    let links: readonly OutputLink[] = rawLinks;
-    let visibleMarks: readonly SegmentMark[] | undefined = marks;
-    if (colStart !== undefined && colEnd !== undefined && (colStart > 0 || line.text.length > colEnd)) {
-      const win = visibleCharWindow(line.text, colStart, colEnd);
-      links = sliceRangesInWindow(rawLinks, win.start, win.end);
-      if (marks) visibleMarks = sliceRangesInWindow(marks, win.start, win.end, isCurrentMark);
-    }
-    const segments = segmentLine(spans, links, visibleMarks);
+    const segments = segmentLine(spans, line.kind === "system" ? [] : findOutputLinks(line.text), marks);
     const activate = (e: MouseEvent, link: OutputLink) => {
       e.preventDefault();
       if (window.getSelection()?.toString()) return;
@@ -177,15 +116,13 @@ const Line = memo(
   },
   (a, b) =>
     a.line === b.line &&
-    a.text === b.text &&
-    a.spans === b.spans &&
+    a.length === b.length &&
     a.cwd === b.cwd &&
     a.module === b.module &&
+    a.container === b.container &&
+    a.marks === b.marks &&
     a.rules === b.rules &&
-    a.currentLink === b.currentLink &&
-    a.colStart === b.colStart &&
-    a.colEnd === b.colEnd &&
-    sameMarks(a.marks, b.marks),
+    a.currentLink === b.currentLink,
 );
 
 /** A file link in the output, by its line's id (stable across trimming). */
@@ -200,12 +137,12 @@ export interface FileLink extends LinkPosition {
   link: OutputLink & { kind: "file" };
 }
 
+/** The file links on the `shown` lines (a collapsed fold hides its links), in output order. */
 /** A copy of a line the model may still append to (the open last line). */
 function copyLine(line: ConsoleLine): ConsoleLine {
   return { ...line, spans: line.spans.map((span) => ({ ...span })) };
 }
 
-/** The file links on the `shown` lines (a collapsed fold hides its links), in output order. */
 export function fileLinks(lines: readonly ConsoleLine[], shown: (index: number) => boolean): FileLink[] {
   const links: FileLink[] = [];
   lines.forEach((line, i) => {
@@ -248,22 +185,6 @@ export interface Fold {
  */
 export type DisplayRow = { kind: "line"; index: number; fold?: Fold } | { kind: "fold"; fold: Fold };
 
-const foldMatchCache = new WeakMap<readonly string[], WeakMap<ConsoleLine, { text: string; matched: boolean }>>();
-
-function lineMatchesFold(line: ConsoleLine, patterns: readonly string[]): boolean {
-  if (line.kind === "system" || patterns.length === 0) return false;
-  let perPattern = foldMatchCache.get(patterns);
-  if (!perPattern) {
-    perPattern = new WeakMap();
-    foldMatchCache.set(patterns, perPattern);
-  }
-  const cached = perPattern.get(line);
-  if (cached && cached.text === line.text) return cached.matched;
-  const matched = patterns.some((p) => line.text.includes(p));
-  perPattern.set(line, { text: line.text, matched });
-  return matched;
-}
-
 /**
  * IDEA's Fold Lines Like This: the selection when it stays on one line, else the clicked line;
  * trimmed, and `null` when that leaves nothing to fold on.
@@ -283,14 +204,11 @@ export function foldRows(
   expanded: ReadonlySet<number>,
 ): DisplayRow[] {
   const rows: DisplayRow[] = [];
-  if (patterns.length === 0) {
-    for (let i = 0; i < lines.length; i++) rows.push({ kind: "line", index: i });
-    return rows;
-  }
+  const matches = (l: ConsoleLine) => l.kind !== "system" && patterns.some((p) => l.text.includes(p));
   for (let i = 0; i < lines.length;) {
-    if (lineMatchesFold(lines[i]!, patterns)) {
+    if (patterns.length && matches(lines[i]!)) {
       let j = i + 1;
-      while (j < lines.length && lineMatchesFold(lines[j]!, patterns)) j++;
+      while (j < lines.length && matches(lines[j]!)) j++;
       const fold: Fold = { start: i, count: j - i, id: lines[i]!.id, expanded: expanded.has(lines[i]!.id) };
       const prev = rows[rows.length - 1];
       if (prev?.kind === "line") prev.fold = fold;
@@ -446,47 +364,6 @@ export function ConsoleView({
       return next;
     });
   const programmatic = useRef(false);
-  const charWidthRef = useRef<number | null | undefined>(undefined);
-  const [colWindow, setColWindow] = useState<TextWindow | null>(null);
-  const syncHorizontalWindow = (el: HTMLDivElement | null) => {
-    if (softWrap || !el) {
-      setColWindow(null);
-      return;
-    }
-    if (charWidthRef.current === undefined && el.clientWidth > 0) {
-      charWidthRef.current = measureMonoCharWidth(el);
-    }
-    const next = horizontalColumnWindow(el.scrollLeft, el.clientWidth, consoleFont.size, {
-      charWidthPx: charWidthRef.current,
-      paddingLeftPx: LINE_PADDING_LEFT_PX,
-    });
-    setColWindow((prev) => (prev?.start === next?.start && prev?.end === next?.end ? prev : next));
-  };
-
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (softWrap || !el) {
-      charWidthRef.current = undefined;
-      setColWindow(null);
-      return;
-    }
-    let active = true;
-    charWidthRef.current = el.clientWidth > 0 ? measureMonoCharWidth(el) : undefined;
-    syncHorizontalWindow(el);
-    const fontStack = consoleFont.family.replaceAll("var(--font-mono)", monoStack());
-    void fontsLoaded(fontStack, consoleFont.size).then(() => {
-      if (!active) return;
-      charWidthRef.current = el.clientWidth > 0 ? measureMonoCharWidth(el) : undefined;
-      syncHorizontalWindow(el);
-    });
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => syncHorizontalWindow(el)) : null;
-    ro?.observe(el);
-    return () => {
-      active = false;
-      ro?.disconnect();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- consoleFont metrics and softWrap govern window width
-  }, [softWrap, consoleFont.family, consoleFont.size, consoleFont.weight]);
 
   const { rangeExtractor, selecting, markKeyboardSelection, keyboardSelection } = useConsoleSelection(scrollRef, () =>
     onFollowChange(false),
@@ -496,7 +373,7 @@ export function ConsoleView({
     count,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => rowHeight,
-    overscan: 15,
+    overscan: 30,
     getItemKey: (i) => {
       const r = rows[i];
       if (!r) return "input";
@@ -521,8 +398,9 @@ export function ConsoleView({
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
-    if (!softWrap) syncHorizontalWindow(el);
-    if (programmatic.current) return;
+    const sideways = el.scrollTop === lastScrollTop.current;
+    lastScrollTop.current = el.scrollTop;
+    if (programmatic.current || (revealing.current && sideways)) return;
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < rowHeight;
     if (atBottom && selecting) return;
     if (atBottom !== follow) onFollowChange(atBottom);
@@ -561,86 +439,23 @@ export function ConsoleView({
     markKeyboardSelection,
   });
 
-  // Find (⌘F): search the whole buffer, not just the rendered rows, caching completed lines across flushes.
-  const findCache = useRef<{
-    model: ConsoleModel;
-    lines: readonly ConsoleLine[];
-    query: string;
-    options: FindOptions;
-    invalid: boolean;
-    byId: Map<number, { text: string; spans: Array<{ start: number; end: number }> }>;
-  } | null>(null);
-  const found = useMemo((): FindResult => {
-    if (!findOpen || !query) {
-      findCache.current = null;
-      return EMPTY_FIND;
-    }
-    let cache = findCache.current;
-    if (
-      !cache ||
-      cache.model !== model ||
-      cache.lines !== lines ||
-      cache.query !== query ||
-      cache.options.caseSensitive !== findOptions.caseSensitive ||
-      cache.options.wholeWord !== findOptions.wholeWord ||
-      cache.options.regex !== findOptions.regex
-    ) {
-      const probe = findInLines([], query, findOptions, 1);
-      cache = { model, lines, query, options: findOptions, invalid: probe.invalid, byId: new Map() };
-      findCache.current = cache;
-    }
-    if (cache.invalid) return { matches: [], overflow: false, invalid: true };
-    const firstId = lines[0]?.id ?? 0;
-    if (cache.byId.size > lines.length + 512) {
-      for (const id of cache.byId.keys()) {
-        if (id < firstId) cache.byId.delete(id);
-      }
-    }
-    const matches: ConsoleMatch[] = [];
-    // Search physical lines: rows cut at MAX_LINE_LENGTH are joined back, and a match is reported on the
-    // row where it starts, with offsets relative to that row (its end may run into the following rows).
-    for (let i = 0; i < lines.length;) {
-      const line = lines[i]!;
-      let next = i + 1;
-      let text = line.text;
-      if (line.continues) {
-        const parts = [text];
-        while (next < lines.length && lines[next - 1]!.continues) parts.push(lines[next++]!.text);
-        text = parts.join("");
-      }
-      let spans: Array<{ start: number; end: number }>;
-      const hit = cache.byId.get(line.id);
-      let overflow = false;
-      if (hit && hit.text === text) {
-        spans = hit.spans;
-      } else {
-        const res = findInLines([{ id: line.id, text }], query, findOptions, MAX_MATCHES - matches.length);
-        if (res.invalid) {
-          cache.invalid = true;
-          return { matches: [], overflow: false, invalid: true };
-        }
-        spans = res.matches.map((m) => ({ start: m.start, end: m.end }));
-        overflow = res.overflow;
-        if (!overflow) cache.byId.set(line.id, { text, spans });
-        else cache.byId.delete(line.id);
-      }
-      let row = i;
-      let rowStart = 0;
-      for (const s of spans) {
-        if (matches.length >= MAX_MATCHES) return { matches, overflow: true, invalid: false };
-        while (row < next - 1 && s.start >= rowStart + lines[row]!.text.length) rowStart += lines[row++]!.text.length;
-        matches.push({ line: row, lineId: lines[row]!.id, start: s.start - rowStart, end: s.end - rowStart });
-      }
-      if (overflow) return { matches, overflow: true, invalid: false };
-      i = next;
-    }
-    return { matches, overflow: false, invalid: false };
+  // Find (⌘F): search the whole buffer, not just the rendered rows.
+  const found = useMemo(
+    () =>
+      findOpen ? findInCutLines(lines, cut, query, findOptions) : { matches: [], overflow: false, invalid: false },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
-  }, [findOpen, model, lines, version, query, findOptions]);
+    [findOpen, lines, version, query, findOptions],
+  );
   const activeIndex = found.matches.length ? Math.min(Math.max(active, 0), found.matches.length - 1) : -1;
   const activeMatch = activeIndex >= 0 ? found.matches[activeIndex] : undefined;
   const marksByLine = useMemo(() => marksByRow(found.matches, activeIndex, lines, cut), [found, activeIndex, lines]);
-  const rowOfLine = useMemo(() => rowsByLine(rows), [rows]);
+  const rowOfLine = useMemo(() => {
+    const rowsByLine = new Map<number, number>();
+    rows.forEach((row, i) => {
+      if (row.kind === "line") rowsByLine.set(row.index, i);
+    });
+    return rowsByLine;
+  }, [rows]);
 
   /** The line at the top of the viewport: typing searches from there, as IDEA does. */
   const topLine = () => {
@@ -762,7 +577,7 @@ export function ConsoleView({
   const [currentLink, setCurrentLink] = useState<LinkPosition | null>(null);
   // Read by key repeat before the next render; the links are found on demand, once per output change.
   const stepFrom = useRef<LinkPosition | null>(null);
-  const linksCache = useRef<{ rows: ReturnType<typeof rowsByLine>; links: FileLink[] } | null>(null);
+  const linksCache = useRef<{ rows: Map<number, number>; links: FileLink[] } | null>(null);
   useOccurrenceNavigator(occurrences ?? null, (dir, focus) => {
     if (linksCache.current?.rows !== rowOfLine)
       linksCache.current = { rows: rowOfLine, links: fileLinks(lines, (i) => rowOfLine.has(i)) };
@@ -1062,14 +877,11 @@ export function ConsoleView({
                   line={line}
                   marks={marksByLine.get(row.index)}
                   rules={ruled}
-                  text={line.text}
-                  spans={line.spans}
+                  length={line.text.length}
                   cwd={cwd}
                   module={module}
                   container={container}
                   currentLink={currentLink?.lineId === line.id ? currentLink.start : undefined}
-                  colStart={colWindow?.start}
-                  colEnd={colWindow?.end}
                 />
                 {row.fold && !row.fold.expanded && foldButton(row.fold, true)}
                 {inputInline && item.index === rows.length - 1 && pendingInput}
