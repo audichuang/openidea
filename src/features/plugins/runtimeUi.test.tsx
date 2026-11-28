@@ -144,7 +144,7 @@ describe("clipboard reads for a plugin command", () => {
     vi.stubGlobal("__TAURI_INTERNALS__", {});
     vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: "" });
     vi.spyOn(commands, "clipboardFileList").mockResolvedValue({ status: "ok", data: ["/p/a b.txt", "/p/src"] });
-    vi.spyOn(commands, "clipboardImageDataUrl").mockResolvedValue({ status: "ok", data: null });
+    vi.spyOn(commands, "clipboardImage").mockResolvedValue({ status: "ok", data: null });
     request("6");
     await vi.waitFor(() =>
       expect(answerClipboard).toHaveBeenCalledWith("6", { kind: "content", text: "a b.txt\nsrc", png: null }),
