@@ -36,8 +36,6 @@ import {
 import { stagingAreaOn } from "./staging";
 import { currentRepo, refreshNow, useVcs } from "./store";
 import { RebasePlanDialog } from "./RebasePlanDialog";
-import { ForkInteractiveRebaseDialog } from "./ForkInteractiveRebaseDialog";
-import { upstreamRebaseDialog } from "./forkRebaseDialog";
 import { isProtectedRemoteBranch } from "./branches";
 import { notifications } from "@/workbench/contributions";
 import { promptCommitMessage } from "./CommitMessageDialog";
@@ -500,25 +498,6 @@ export async function rebaseAfterFixup(target: Commit) {
 export async function interactivelyRebaseFrom(target: Commit) {
   const range = await rangeFrom(target, "rebase");
   if (!range) return;
-  // Fork (#495): the fork dialog sends Git a plain todo, so `amend!` commits and `rebase.updateRefs`
-  // fall through to upstream's Git-owned todo below (which also reports a failed config read).
-  if (
-    !upstreamRebaseDialog() &&
-    !range.commits.some((commit) => commit.summary.startsWith("amend! ")) &&
-    !(await call(commands.vcsConfigGetBool(range.repo, "rebase.updateRefs")).catch(() => true))
-  ) {
-    openDialog((close) => (
-      <ForkInteractiveRebaseDialog
-        range={range}
-        onClose={close}
-        onStart={(rows) => {
-          close();
-          void runRebase(range, toEntries(rows), "Rebase finished");
-        }}
-      />
-    ));
-    return;
-  }
   let gitPlan = range.commits.some((commit) => isAutosquashSubject(commit.summary));
   try {
     gitPlan ||= Boolean(await call(commands.vcsConfigGetBool(range.repo, "rebase.updateRefs")));
