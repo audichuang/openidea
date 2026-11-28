@@ -4696,6 +4696,5 @@
   "Partitioning": "Partitioning",
   "fillfactor=70, autovacuum_enabled=false": "fillfactor=70, autovacuum_enabled=false",
   "Find in build output": "Find in build output",
-  "Find in Build Output": "Find in Build Output",
-  "{count} earlier lines were discarded": "{count} earlier lines were discarded"
+  "Find in Build Output": "Find in Build Output"
 }
