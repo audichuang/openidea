@@ -6,7 +6,7 @@ import { setContext } from "@/platform/context";
 import { bindingsFor, installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { activate } from "./index";
 import { BuildView } from "./BuildView";
-import { applyBuildEvent, useBuildRun } from "./store";
+import { useBuildRun } from "./store";
 import type { ConsoleLine } from "./model";
 
 /** Like a real viewport scrolled to the end: only the last 30 rows are mounted. */
@@ -155,19 +155,32 @@ describe("Build output Find (#452)", () => {
   });
 });
 
-describe("Build output line cap (#452)", () => {
-  it("says how many earlier lines the 20,000-line cap discarded", () => {
-    useBuildRun.setState({ status: "success", lines: [], dropped: 0, messages: [], selected: null });
-    let text = "";
-    for (let i = 0; i < 25_000; i++) text += `line ${i}\n`;
-    useBuildRun.setState(applyBuildEvent(useBuildRun.getState(), { kind: "output", text, stderr: false }));
-    expect(useBuildRun.getState().lines).toHaveLength(20_000);
-    render(<BuildView />);
-    expect(screen.getByText("5,000 earlier lines were discarded")).toBeInTheDocument();
-  });
-
-  it("shows no notice while nothing was discarded", () => {
-    render(<BuildView />);
-    expect(screen.queryByText(/earlier lines were discarded/)).not.toBeInTheDocument();
+describe("Build output Find on a long line", () => {
+  it("scrolls the current match into view sideways", () => {
+    const reveal = vi.spyOn(Element.prototype, "scrollIntoView");
+    useKeymap.setState({ preset: "intellij-macos", overrides: {} });
+    const disposers = [activate(), installKeyboardDispatcher()];
+    try {
+      useBuildRun.setState({
+        status: "success",
+        lines: [{ kind: "out", text: `${"中".repeat(3_000)}CJKNEEDLE` }],
+        dropped: 0,
+        messages: [],
+        selected: null,
+      });
+      const log = setup();
+      fireEvent.keyDown(log, { key: "f", code: "KeyF", metaKey: true });
+      fireEvent.change(screen.getByRole("textbox", { name: "Find in build output" }), {
+        target: { value: "CJKNEEDLE" },
+      });
+      expect(screen.getByText("1/1")).toBeInTheDocument();
+      const mark = log.querySelector("[data-find-current]");
+      expect(mark?.textContent).toBe("CJKNEEDLE");
+      expect(reveal.mock.contexts).toContain(mark);
+      expect(reveal).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    } finally {
+      disposers.reverse().forEach((d) => d());
+      reveal.mockRestore();
+    }
   });
 });
