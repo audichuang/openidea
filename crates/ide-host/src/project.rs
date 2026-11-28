@@ -3292,39 +3292,6 @@ mod gradle_roots_tests {
         assert_eq!(out[1].path, "app/build");
         assert_eq!(out[1].detected_from.as_deref(), Some("app/Gradle"));
     }
-
-    /// fork (#512, now upstream #6260): a project outside the root keeps its absolute owner.
-    #[test]
-    fn fork_gradle_sync_keeps_the_absolute_owner_of_a_project_outside_the_root() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = dunce::canonicalize(tmp.path()).unwrap();
-        let (root, svc, cache) = (ws.join("p"), ws.join("svc"), ws.join("cache"));
-        for d in [root.join("src/it/java"), svc.join("src/main/java"), svc.join("build")] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        let s = |p: PathBuf| p.to_string_lossy().into_owned();
-        let json = serde_json::json!({ "hash": "", "at_ms": 1.0, "error": null, "tasks": [], "projects": [
-            { "path": ":", "dir": s(root.clone()), "sourceSets": [
-                { "name": "integrationTest", "test": true, "src": [s(root.join("src/it/java"))], "res": [] } ] },
-            { "path": ":svc", "dir": s(svc.clone()), "buildDir": s(svc.join("build")), "sourceSets": [
-                { "name": "main", "test": false, "src": [s(svc.join("src/main/java"))], "res": [] } ] },
-        ]});
-        std::fs::create_dir_all(&cache).unwrap();
-        std::fs::write(cache.join("gradle.json"), json.to_string()).unwrap();
-        std::fs::write(root.join("build.gradle"), "").unwrap();
-        let out = with_gradle_roots(&root, &cache, &Default::default(), &[]);
-        let abs = |p: PathBuf| ide_workspace::roots::normalize(&s(p));
-        let owner = format!("{}/Gradle", svc.to_string_lossy().replace('\\', "/"));
-        let got: Vec<_> = out.iter().map(|f| (f.path.clone(), f.kind, f.detected_from.clone())).collect();
-        assert_eq!(
-            got,
-            [
-                ("src/it/java".into(), RootKind::Test, Some("Gradle".into())),
-                (abs(svc.join("src/main/java")), RootKind::Source, Some(owner.clone())),
-                (abs(svc.join("build")), RootKind::Excluded, Some(owner)),
-            ]
-        );
-    }
 }
 
 #[cfg(test)]
