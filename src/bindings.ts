@@ -336,20 +336,11 @@ export const commands = {
 	 */
 	clipboardHasImage: () => __TAURI_INVOKE<boolean>("clipboard_has_image"),
 	/**
-	 *  The clipboard's image, read natively so WebKit does not ask the user to
-	 *  confirm a paste the app started from a menu; `None` when it holds none.
-	 *  `unavailable` where the webview should read it (`ide_clipboard::image`).
-	 */
-	clipboardImage: () => typedError<{
-	mime: string,
-	data: number[],
-} | null, IdeError>(__TAURI_INVOKE("clipboard_image")),
-	/**
 	 *  The clipboard's image as a PNG data URL: for a paste whose event carried no files
 	 *  (WebKitGTK leaves `clipboardData` empty for a raw image, a screenshot), and for
 	 *  the project view's Paste, which has no paste event. None when it holds no image.
 	 */
-	clipboardImageDataUrl: () => typedError<string | null, IdeError>(__TAURI_INVOKE("clipboard_image_data_url")),
+	clipboardImage: () => typedError<string | null, IdeError>(__TAURI_INVOKE("clipboard_image")),
 	/**
 	 *  Replaces the clipboard with `paths`, so Explorer can paste them. Best-effort:
 	 *  false when the clipboard stayed busy; the caller keeps working either way.
@@ -4943,12 +4934,6 @@ export type ClipboardAnswer =
 { kind: "refused" } | 
 /**  The window could not read the clipboard. */
 { kind: "failed"; message: string };
-
-/**  An image read from the clipboard, encoded as `mime`. */
-export type ClipboardImage = {
-	mime: string,
-	data: number[],
-};
 
 export type CloseContext = {
 	/**  Quit is in progress (exit was already confirmed). */
