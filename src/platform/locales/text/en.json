@@ -5367,6 +5367,5 @@
   "Next line / next suggestion": "Next line / next suggestion",
   "Previous line / previous suggestion": "Previous line / previous suggestion",
   "Find in build output": "Find in build output",
-  "Find in Build Output": "Find in Build Output",
-  "{count} earlier lines were discarded": "{count} earlier lines were discarded"
+  "Find in Build Output": "Find in Build Output"
 }
