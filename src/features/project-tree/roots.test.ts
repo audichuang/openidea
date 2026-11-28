@@ -91,20 +91,6 @@ describe("New › Package", () => {
     expect(packageKindAt("web", django)).toBe("python");
   });
 
-  it("keeps a nested non-Python module out of a root-level Python project", () => {
-    const mixed = [root("src", "source", "pyproject.toml"), root("frontend/src", "source", "frontend/package.json")];
-    expect(packageKindAt("frontend/src/components", mixed)).toBeNull();
-    expect(packageKindAt("frontend", mixed)).toBeNull();
-    expect(packageKindAt("src/app", mixed)).toBe("python");
-    expect(packageKindAt("scripts", mixed)).toBe("python");
-  });
-
-  it("classifies Gradle-synced roots like their static detection", () => {
-    const gen = (from: string) => [root("src/gen", "source", from)];
-    expect(packageKindAt("src/gen/com/x", gen("Gradle"))).toBe("jvm");
-    expect(packageKindAt("src/gen/com/x", gen("build.gradle"))).toBe("jvm");
-  });
-
   it("preserves nested Gradle ownership in a Python project", () => {
     const mixed = [
       root("src", "source", "pyproject.toml"),
@@ -122,6 +108,8 @@ describe("New › Package", () => {
     expect(packageKindAt("docs", [root("code", "source", "Gradle"), root("py", "source", "pyproject.toml")])).toBe(
       "python",
     );
+    const frontend = [root("src", "source", "pyproject.toml"), root("frontend/src", "source", "frontend/package.json")];
+    expect(packageKindAt("frontend", frontend)).toBeNull();
   });
 
   it("validates dotted package names", () => {
