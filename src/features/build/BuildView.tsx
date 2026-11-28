@@ -10,7 +10,6 @@ import { setContext } from "@/platform/context";
 import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
 import { DEFAULT_FIND_OPTIONS, findInLines, type FindOptions, type FindResult } from "@/ui/consoleFind";
 import {
-  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -23,7 +22,6 @@ import {
 import clsx from "clsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { basename, relativeDir, useProject } from "@/platform/project";
-import { fontsLoaded, monoStack } from "@/platform/fonts";
 import {
   EmptyState,
   Icon,
@@ -51,22 +49,13 @@ import {
   type BuildStatus,
   type ConsoleLine,
 } from "./model";
-import {
-  findOutputLinks,
-  horizontalColumnWindow,
-  measureMonoCharWidth,
-  revealScrollLeft,
-  sliceRangesInWindow,
-  visibleCharWindow,
-  type OutputLink,
-  type TextWindow,
-} from "@/features/run/links";
+import { findOutputLinks, type OutputLink } from "@/features/run/links";
 import { openTarget, openUrl } from "@/features/run/navigate";
 import { segmentLine, type SegmentMark } from "@/features/run/segments";
 import { navigateToMessage, rerunBuild, selectBuildNode, useBuildRun } from "./store";
 import styles from "./Build.module.css";
 import { WidestColumns } from "@/platform/consoleColumns";
-import { useConsoleFont, type ConsoleFont } from "@/platform/consoleFont";
+import { useConsoleFont } from "@/platform/consoleFont";
 import { tx } from "@/platform/i18n";
 
 const SEVERITY_ICON: Record<Severity, string> = { error: "error", warning: "warning", info: "info", hint: "info" };
@@ -241,48 +230,32 @@ function BuildTree() {
   );
 }
 
-/** Matches `.line { padding: 0 12px }` in `Build.module.css`. */
-const BUILD_PADDING_LEFT_PX = 12;
-
 /**
  * One console line: file locations and URLs (compiler diagnostics, stack
  * frames) are links, resolved against the directory of the step that printed
  * the line (Maven reactor modules run in their own directory), then the
  * project root and a name search as in the run console.
  */
-const isCurrentMark = (m: SegmentMark) => !!m.current;
-
-const ConsoleLineText = memo(function ConsoleLineText({
+function ConsoleLineText({
   line,
   root,
   marks,
-  colStart,
-  colEnd,
 }: {
   line: ConsoleLine;
   root: string;
   /** Find matches on this line. */
   marks?: readonly SegmentMark[];
-  colStart?: number;
-  colEnd?: number;
 }) {
-  const rawLinks = useMemo(() => (line.kind === "system" ? [] : findOutputLinks(line.text)), [line.text, line.kind]);
-  const windowed = colStart !== undefined && colEnd !== undefined && (colStart > 0 || line.text.length > colEnd);
-  const win = windowed ? visibleCharWindow(line.text, colStart, colEnd) : null;
-  const links = useMemo(
-    () => (win ? sliceRangesInWindow(rawLinks, win.start, win.end) : rawLinks),
-    [rawLinks, win?.start, win?.end], // eslint-disable-line react-hooks/exhaustive-deps
-  );
-  const visibleMarks = marks && win ? sliceRangesInWindow(marks, win.start, win.end, isCurrentMark) : marks;
+  const links = useMemo(() => (line.kind === "system" ? [] : findOutputLinks(line.text)), [line.text, line.kind]);
   const activate = (e: MouseEvent, link: OutputLink) => {
     e.preventDefault();
     if (window.getSelection()?.toString()) return;
     if (link.kind === "url") void openUrl(link.url);
     else void openTarget(link.target, line.cwd ?? root);
   };
-  if (!links.length && !visibleMarks?.length) return <>{line.text}</>;
+  if (!links.length && !marks?.length) return <>{line.text}</>;
   const out: ReactNode[] = [];
-  segmentLine([{ text: line.text }], links, visibleMarks).forEach((seg, i) => {
+  segmentLine([{ text: line.text }], links, marks).forEach((seg, i) => {
     const marked = seg.mark
       ? {
           className: clsx(styles.match, seg.current && styles.matchCurrent),
@@ -316,7 +289,7 @@ const ConsoleLineText = memo(function ConsoleLineText({
     }
   });
   return <>{out}</>;
-});
+}
 
 /** The Build console holding focus, for `build.findInOutput`. */
 let focusedConsole: { openFind(): void } | null = null;
@@ -328,49 +301,12 @@ export function openBuildFind() {
 
 const EMPTY_FIND: FindResult = { matches: [], overflow: false, invalid: false };
 
-function BuildConsole({ font }: { font: ConsoleFont }) {
-  const { rowHeight } = font;
+function BuildConsole({ rowHeight }: { rowHeight: number }) {
   const root = useProject((s) => s.project?.root ?? "/");
   const lines = useBuildRun((s) => s.lines);
   const ref = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-  const charWidthRef = useRef<number | null | undefined>(undefined);
-  const [colWindow, setColWindow] = useState<TextWindow | null>(null);
-  const syncHorizontalWindow = (el: HTMLDivElement | null) => {
-    if (!el) {
-      setColWindow(null);
-      return;
-    }
-    if (charWidthRef.current === undefined && el.clientWidth > 0) {
-      charWidthRef.current = measureMonoCharWidth(el);
-    }
-    const next = horizontalColumnWindow(el.scrollLeft, el.clientWidth, font.size, {
-      charWidthPx: charWidthRef.current,
-      paddingLeftPx: BUILD_PADDING_LEFT_PX,
-    });
-    setColWindow((prev) => (prev?.start === next?.start && prev?.end === next?.end ? prev : next));
-  };
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    let active = true;
-    charWidthRef.current = el.clientWidth > 0 ? measureMonoCharWidth(el) : undefined;
-    syncHorizontalWindow(el);
-    const fontStack = font.family.replaceAll("var(--font-mono)", monoStack());
-    void fontsLoaded(fontStack, font.size).then(() => {
-      if (!active) return;
-      charWidthRef.current = el.clientWidth > 0 ? measureMonoCharWidth(el) : undefined;
-      syncHorizontalWindow(el);
-    });
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => syncHorizontalWindow(el)) : null;
-    ro?.observe(el);
-    return () => {
-      active = false;
-      ro?.disconnect();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the console font's metrics govern the window width
-  }, [font.family, font.size, font.weight]);
   const [widest] = useState(() => new WidestColumns());
   const columns = useMemo(() => widest.measure(lines), [widest, lines]);
   const virtualizer = useVirtualizer({
@@ -428,6 +364,8 @@ function BuildConsole({ font }: { font: ConsoleFont }) {
   /** Line the next search starts from (the top of the viewport when the query changed). */
   const findAnchor = useRef(0);
   const scrolledMatch = useRef<string | null>(null);
+  /** The current match still has to be scrolled into view sideways once its row is mounted. */
+  const revealPending = useRef(false);
   const found = useMemo(
     () =>
       findOpen && query
@@ -505,19 +443,16 @@ function BuildConsole({ font }: { font: ConsoleFont }) {
     scrolledMatch.current = key;
     stick.current = false;
     virtualizer.scrollToIndex(current.line, { align: "center" });
-    const el = ref.current;
-    const text = lines[current.line]?.text;
-    if (!el || text === undefined) return;
-    if (charWidthRef.current === undefined && el.clientWidth > 0) charWidthRef.current = measureMonoCharWidth(el);
-    const left = revealScrollLeft(text, current.start, current.end, el, font.size, {
-      charWidthPx: charWidthRef.current,
-      paddingLeftPx: BUILD_PADDING_LEFT_PX,
-    });
-    if (left === null) return;
-    el.scrollLeft = left;
-    syncHorizontalWindow(el);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the viewport and font are read when the match changes
+    revealPending.current = true;
   }, [findOpen, current, virtualizer]);
+  // A virtualized row may mount a render after the scroll above; then bring the match on a wide line into view.
+  useEffect(() => {
+    if (!revealPending.current) return;
+    const mark = ref.current?.querySelector("[data-find-current]");
+    if (!mark) return;
+    revealPending.current = false;
+    mark.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
 
   return (
     <div className={styles.consoleWrap}>
@@ -575,7 +510,6 @@ function BuildConsole({ font }: { font: ConsoleFont }) {
         aria-label={tx("Build output")}
         onScroll={(e) => {
           const el = e.currentTarget;
-          syncHorizontalWindow(el);
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < rowHeight * 2;
         }}
       >
@@ -592,13 +526,7 @@ function BuildConsole({ font }: { font: ConsoleFont }) {
                 className={clsx(styles.line, styles[line.kind])}
                 style={{ transform: `translateY(${v.start}px)` }}
               >
-                <ConsoleLineText
-                  line={line}
-                  root={root}
-                  marks={marksByLine.get(v.index)}
-                  colStart={colWindow?.start}
-                  colEnd={colWindow?.end}
-                />
+                <ConsoleLineText line={line} root={root} marks={marksByLine.get(v.index)} />
               </div>
             );
           })}
@@ -635,7 +563,7 @@ function MessageDetail({ message }: { message: BuildMessage }) {
   );
 }
 
-function BuildOutput({ font }: { font: ConsoleFont }) {
+function BuildOutput({ rowHeight }: { rowHeight: number }) {
   const selected = useBuildRun((s) => s.selected);
   const messages = useBuildRun((s) => s.messages);
   const node = useMemo(() => (selected ? findNode(messages, selected) : undefined), [selected, messages]);
@@ -646,7 +574,7 @@ function BuildOutput({ font }: { font: ConsoleFont }) {
       {dropped > 0 && (
         <div className={styles.notice}>{tx`${dropped.toLocaleString()} earlier lines were discarded`}</div>
       )}
-      <BuildConsole font={font} />
+      <BuildConsole rowHeight={rowHeight} />
     </>
   );
 }
@@ -686,7 +614,7 @@ export function BuildView() {
             lineHeight: `${font.rowHeight}px`,
           }}
         >
-          <BuildOutput font={font} />
+          <BuildOutput rowHeight={font.rowHeight} />
         </SplitPanel>
       </SplitGroup>
     </div>
