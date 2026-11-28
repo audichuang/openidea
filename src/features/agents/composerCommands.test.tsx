@@ -38,7 +38,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
           error: null,
         },
       }),
-      clipboardImageDataUrl: () => clipboardImage(),
+      clipboardImage: () => clipboardImage(),
       vcsBranchInfo: (root: string | null) => vcsBranchInfo(root),
       vcsBranches: (root: string | null) => vcsBranches(root),
     },
