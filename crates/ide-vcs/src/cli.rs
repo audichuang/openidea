@@ -247,7 +247,7 @@ pub(crate) fn run_paths(root: &Path, args: &[&str], paths: &[String]) -> IdeResu
     run_paths_env(root, args, paths, None, &[])
 }
 
-const RESTRICTED_CONFIG: [&str; 8] = [
+pub(crate) const RESTRICTED_CONFIG: [&str; 8] = [
     "core.fsmonitor=false",
     "core.hooksPath=",
     // `git diff` writes the index back after refreshing it, and that write runs the hooks a
