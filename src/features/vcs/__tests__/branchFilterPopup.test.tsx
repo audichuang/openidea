@@ -137,19 +137,20 @@ describe("branch filter popup", () => {
     expect(onSelect).toHaveBeenCalled();
   });
 
-  it("lists favorite branches after the current one, before the rest", () => {
+  it("lists a repository's favorite branches after the current one, before the rest", () => {
+    useFavoriteBranches.setState({ [`openidea.vcs.favoriteBranches.v2:${JSON.stringify(["", "/other"])}`]: ["zeta"] });
     render(
       <BranchFilterPopup
         anchor={document.body}
         branches={[branch("alpha"), branch("main"), branch("zeta"), branch("origin/beta", { remote: true })]}
         selected={[]}
-        favorites={["zeta"]}
+        repos={["/other"]}
         onSelect={vi.fn()}
         onSelectMany={vi.fn()}
         onClose={vi.fn()}
       />,
     );
-    // The favorites passed in (another repository's) replace the stored ones; `main` is not one of them.
+    // That repository's stored favorites replace the defaults; `main` is not one of them.
     expect(rowTexts()).toEqual(["HEAD (Current Branch)", "zeta", "Local", "Remote"]);
     fireEvent.click(screen.getByText("Local"));
     expect(rowTexts()).toEqual(["HEAD (Current Branch)", "zeta", "Local", "zeta", "alpha", "main", "Remote"]);
