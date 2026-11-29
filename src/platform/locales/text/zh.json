@@ -12572,5 +12572,6 @@
   "Official Anthropic Claude plugins marketplace": "Anthropic Claude 官方插件市场",
   "Set AutoTest Delay": "设置自动测试延迟",
   "1 second": "1 秒",
-  "{seconds} seconds": "{seconds} 秒"
+  "{seconds} seconds": "{seconds} 秒",
+  "With the staging area on, commit the files first, then share the project": "已启用暂存区：请先提交文件，再共享项目"
 }

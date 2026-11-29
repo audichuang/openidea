@@ -5444,5 +5444,6 @@
   "1 second": "1 second",
   "{seconds} seconds": "{seconds} seconds",
   "Find in build output": "Find in build output",
-  "Find in Build Output": "Find in Build Output"
+  "Find in Build Output": "Find in Build Output",
+  "With the staging area on, commit the files first, then share the project": "With the staging area on, commit the files first, then share the project"
 }
