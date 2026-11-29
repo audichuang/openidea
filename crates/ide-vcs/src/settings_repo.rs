@@ -43,6 +43,9 @@ fn text(out: Output) -> String {
 /// Runs a network command, stopped after [`NETWORK_TIMEOUT`]. Without `prompts` git uses saved
 /// credentials only and fails instead of asking.
 fn network(dir: &Path, args: &[&str], prompts: bool) -> IdeResult<Output> {
+    // fork: restricted git allows no transport at all (`GIT_ALLOW_PROTOCOL=none` in `cli::restrict`).
+    // This clone is the IDE's own, fetching and pushing the URL the user set, so it runs unrestricted.
+    let _execution = crate::ExecutionScope::enter(true);
     let cancel = CancellationToken::new();
     let (done, wait) = std::sync::mpsc::channel::<()>();
     let timer = std::thread::spawn({
@@ -222,6 +225,8 @@ mod tests {
     fn keeps_the_files_it_does_not_own() {
         let tmp = tempfile::tempdir().unwrap();
         let url = bare(&tmp.path().join("remote.git"));
+        // fork: the other computer's push and fetch below need a transport, which restricted git refuses.
+        let _execution = crate::ExecutionScope::enter(true);
         let work = tmp.path().join("work");
         run(tmp.path(), &["init", "-q", "-b", "main", work.to_str().unwrap()], None).unwrap();
         std::fs::create_dir(work.join("sub")).unwrap();
