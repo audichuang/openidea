@@ -4813,5 +4813,6 @@
   "xcodebuild doesn't compile {files} until they're in a target of {name}. Add them in Xcode or convert the group to a folder.": "xcodebuild doesn't compile {files} until they're in a target of {name}. Add them in Xcode or convert the group to a folder.",
   "Open in Xcode": "Open in Xcode",
   "Find in build output": "Find in build output",
-  "Find in Build Output": "Find in Build Output"
+  "Find in Build Output": "Find in Build Output",
+  "With the staging area on, commit the files first, then share the project": "With the staging area on, commit the files first, then share the project"
 }
