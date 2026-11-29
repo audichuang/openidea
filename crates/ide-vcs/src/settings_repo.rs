@@ -43,6 +43,13 @@ fn text(out: Output) -> String {
 /// Runs a network command, stopped after [`NETWORK_TIMEOUT`]. Without `prompts` git uses saved
 /// credentials only and fails instead of asking.
 fn network(dir: &Path, args: &[&str], prompts: bool) -> IdeResult<Output> {
+    // fork: restricted git allows no transport at all (`GIT_ALLOW_PROTOCOL=none` in `cli::restrict`).
+    // This clone is the IDE's own, fetching and pushing the URL the user set: allow the transport,
+    // and keep the restricted config so no hook (a global pre-push one included) runs.
+    let _execution = crate::ExecutionScope::enter(true);
+    let args: Vec<&str> =
+        crate::cli::RESTRICTED_CONFIG.iter().flat_map(|setting| ["-c", setting]).chain(args.iter().copied()).collect();
+    let args = args.as_slice();
     let cancel = CancellationToken::new();
     let (done, wait) = std::sync::mpsc::channel::<()>();
     let timer = std::thread::spawn({
@@ -217,6 +224,25 @@ mod tests {
         assert_eq!(a.synced(), None);
     }
 
+    // fork: fetch and push leave restricted git for the transport, but still run no hook.
+    #[cfg(unix)]
+    #[test]
+    fn publishes_without_running_a_pre_push_hook() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let url = bare(&tmp.path().join("remote.git"));
+        let dir = tmp.path().join("a");
+        let repo = SettingsRepo::open(&dir, &url, false).unwrap();
+        let hooks = tmp.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        std::fs::write(hooks.join("pre-push"), "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(hooks.join("pre-push"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        run(&dir, &["config", "core.hooksPath", hooks.to_str().unwrap()], None).unwrap();
+        let empty = repo.fetch().unwrap();
+        let files = BTreeMap::from([("editor.json".to_owned(), "{}\n".to_owned())]);
+        repo.publish(&empty, &files, "Sync settings").unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn keeps_the_files_it_does_not_own() {
@@ -234,16 +260,21 @@ mod tests {
         run(&work, &["update-index", "--chmod=+x", "run.sh"], None).unwrap();
         let env: Vec<(&str, &OsStr)> = IDENTITY.iter().map(|(k, v)| (*k, OsStr::new(*v))).collect();
         run_env(&work, &["commit", "-qm", "theirs"], None, &env).unwrap();
-        run(&work, &["push", "-q", &url, "main"], None).unwrap();
+        // fork: the other computer's push and fetch need a transport, which restricted git refuses.
+        let unrestricted = |args: &[&str]| {
+            let _execution = crate::ExecutionScope::enter(true);
+            run(&work, args, None).unwrap();
+        };
+        unrestricted(&["push", "-q", &url, "main"]);
         let tree = |rev: &str| text(run(&work, &["ls-tree", "-r", &format!("{rev}^{{tree}}")], None).unwrap());
-        run(&work, &["fetch", "-q", &url, "main"], None).unwrap();
+        unrestricted(&["fetch", "-q", &url, "main"]);
         let before = tree("FETCH_HEAD");
 
         let repo = SettingsRepo::open(&tmp.path().join("clone"), &url, false).unwrap();
         let branch = repo.fetch().unwrap();
         let files = BTreeMap::from([("editor.json".to_owned(), "{\"fontSize\": 14}\n".to_owned())]);
         repo.publish(&branch, &files, "Sync settings").unwrap();
-        run(&work, &["fetch", "-q", &url, "main"], None).unwrap();
+        unrestricted(&["fetch", "-q", &url, "main"]);
         let after = tree("FETCH_HEAD");
         let without_editor =
             |t: &str| t.lines().filter(|l| !l.ends_with("\teditor.json")).collect::<Vec<_>>().join("\n");
