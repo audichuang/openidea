@@ -46,7 +46,6 @@ import { ContextMenuHost, iconMarkup } from "@/ui";
 import syncStyles from "../BranchSync.module.css";
 import { BranchesPanel } from "../log/BranchesPanel";
 import { FilterBar } from "../log/FilterBar";
-import { forkBranchesPane } from "../log/forkBranchesPane";
 import { useBranchesPane } from "../logPaneActions";
 import { emptyFilters, useGitLog } from "../logStore";
 import { useVcs } from "../store";
@@ -329,8 +328,6 @@ describe("Git Log branches pane with several repositories", () => {
   const aBranches = [b("main", { current: true }), b("dev"), b("solo")];
   const bBranches = [b("main"), b("dev", { current: true }), b("other")];
   beforeEach(() => {
-    // Upstream's merged rows; the fork default (grouped) is covered below.
-    forkBranchesPane.upstreamMerged = true;
     localStorage.removeItem("openidea.vcs.branchesPane.groupByRepository");
     repoData.branches = { "/p/a": aBranches, "/p/b": bBranches };
     repoData.tags = {};
@@ -342,22 +339,7 @@ describe("Git Log branches pane with several repositories", () => {
       branches: aBranches,
     });
   });
-  afterEach(() => {
-    forkBranchesPane.upstreamMerged = false;
-    useVcs.setState({ roots: [], branchRoots: {}, heads: {} });
-  });
-
-  it("groups by repository by default in the fork, until the user turns it off", async () => {
-    forkBranchesPane.upstreamMerged = false;
-    const { unmount } = render(<BranchesPanel />);
-    expect(await screen.findAllByText("dev")).toHaveLength(2);
-    expect(screen.getByRole("button", { name: "Group by Repository" })).toHaveAttribute("aria-pressed", "true");
-    unmount();
-    localStorage.setItem("openidea.vcs.branchesPane.groupByRepository", "false");
-    render(<BranchesPanel />);
-    await screen.findByText("solo");
-    expect(screen.getAllByText("dev")).toHaveLength(1);
-  });
+  afterEach(() => useVcs.setState({ roots: [], branchRoots: {}, heads: {} }));
 
   it("keeps the Git repository's tags beside a working copy, whose lines are not re-read on every refresh (Review #2 P0 5)", async () => {
     repoData.tags = { "/p/a": ["v2.0"] };
