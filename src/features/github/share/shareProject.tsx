@@ -7,6 +7,7 @@
 import { useState } from "react";
 import { runRemote } from "@/features/vcs/ops";
 import { discoverRoots } from "@/features/vcs/store";
+import { getContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { call, commands, type Commit_Serialize, type Remote } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -293,6 +294,10 @@ export async function shareProject(): Promise<void> {
     if (!confirmed) return;
 
     if (push.kind === "files") {
+      // fork: with the staging area on, a commit takes the whole index (FORK.md), so no picked-file first
+      // commit. Checked after the dialog: the setting can change while it is open.
+      if (getContext().vcsStagingArea)
+        throw new Error(tx("With the staging area on, commit the files first, then share the project"));
       await call(
         commands.vcsCommit(repo, confirmed.message.trim(), {
           amend: false,
