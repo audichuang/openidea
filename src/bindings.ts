@@ -349,9 +349,7 @@ export const commands = {
 	/**
 	 *  The clipboard's plain text, read natively as [`clipboard_write_text`] writes it: a Paste
 	 *  from a menu has no paste event, and WebKitGTK gives `navigator.clipboard.readText()` no
-	 *  text there (#3041), and WebKit on macOS asks the user to confirm a paste the app started
-	 *  itself (menu, command, shortcut) with a "Paste" callout. Windows reads `CF_UNICODETEXT`
-	 *  too; None there when the clipboard stays busy, and the WebView reads it.
+	 *  text there (#3041); WebView2 asks the user before letting the page read it.
 	 */
 	clipboardText: () => typedError<string | null, IdeError>(__TAURI_INVOKE("clipboard_text")),
 	/**  Copies image pixels to this computer's clipboard, including from remote project windows. */
