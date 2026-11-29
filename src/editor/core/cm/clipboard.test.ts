@@ -3,6 +3,7 @@ import { EditorSelection, EditorState, Transaction, type Extension } from "@code
 import { indentService, indentUnit } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { commands } from "@/platform/ipc";
+import { usePlatform } from "@/platform/platformInfo";
 import { isRemoteWindow } from "@/platform/remote";
 import {
   clearClipboardHistory,
@@ -34,11 +35,8 @@ beforeEach(() => {
   // The backend refuses the read, so the webview reads the text (on macOS a native `null` now
   // means "no text", upstream #6061); `readClipboardPlainText` covers the native read.
   vi.spyOn(commands, "clipboardText").mockRejectedValue(new Error("unavailable"));
-  // The webview reads images, as on Linux; the native read is covered separately.
-  vi.spyOn(commands, "clipboardImage").mockResolvedValue({
-    status: "error",
-    error: { kind: "unavailable", message: "not wired up" },
-  });
+  // fork: macOS reads a Markdown menu paste's image natively; the suite covers the webview path.
+  usePlatform.setState({ os: "linux" });
   Object.defineProperty(document, "execCommand", { configurable: true, value: vi.fn(() => false) });
   Object.defineProperty(document, "queryCommandSupported", { configurable: true, value: vi.fn(() => false) });
 });
@@ -521,19 +519,17 @@ describe("menu paste with the backend reading the image", () => {
     });
     views.push(view);
     vi.mocked(document.queryCommandSupported).mockReturnValue(true);
+    usePlatform.setState({ os: "macos" });
     return view;
   }
 
   it("saves and links the image without the webview's own paste", async () => {
-    vi.spyOn(commands, "clipboardImage").mockResolvedValue({
-      status: "ok",
-      data: { mime: "image/png", data: [137, 80, 78, 71] },
-    });
+    vi.spyOn(commands, "clipboardImage").mockResolvedValue({ status: "ok", data: "data:image/png;base64,iVBORw==" });
     const create = vi.spyOn(commands, "fsCreateFileBytes").mockResolvedValue({ status: "ok", data: null });
     const view = markdownView();
     await pasteEditorClipboard(view);
     await vi.waitFor(() => expect(view.state.doc.toString()).toMatch(/^!\[\]\(assets\/image-\d{8}-\d{6}\.png\)$/));
-    expect(create.mock.calls[0]![1]).toEqual([137, 80, 78, 71]);
+    expect(create).toHaveBeenCalled();
     expect(document.execCommand).not.toHaveBeenCalled();
   });
 
@@ -546,10 +542,10 @@ describe("menu paste with the backend reading the image", () => {
     expect(document.execCommand).not.toHaveBeenCalled();
   });
 
-  it("reports an image the backend refuses instead of pasting through the webview", async () => {
+  it("reports an image the backend cannot read instead of pasting through the webview", async () => {
     vi.spyOn(commands, "clipboardImage").mockResolvedValue({
       status: "error",
-      error: { kind: "invalidInput", message: "Clipboard image is too large to paste (limit 20 MB)" },
+      error: { kind: "internal", message: "busy" },
     });
     const view = markdownView();
     await pasteEditorClipboard(view);

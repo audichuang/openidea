@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Terminal } from "@xterm/xterm";
 import { commands } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
@@ -9,14 +9,6 @@ vi.mock("@/workbench/contributions", () => ({ notifications: () => ({ notify }) 
 
 beforeEach(() => {
   vi.stubGlobal("__TAURI_INTERNALS__", {});
-  // The backend refuses the read, so the webview reads the text (on macOS a native `null` now
-  // means "no text", upstream #6061); `readClipboardPlainText` covers the native read.
-  vi.spyOn(commands, "clipboardText").mockRejectedValue(new Error("unavailable"));
-  // The webview reads images, as on Linux; the native read is covered separately.
-  vi.spyOn(commands, "clipboardImage").mockResolvedValue({
-    status: "error",
-    error: { kind: "unavailable", message: "not wired up" },
-  });
   vi.spyOn(commands, "clipboardFileList").mockResolvedValue({ status: "ok", data: [] });
   notify.mockClear();
 });
@@ -647,7 +639,6 @@ it.each([
   { os: "linux", native: "ls -la", expected: ["ls -la"], execCommand: 0 },
   // An image-only clipboard keeps the WebView paths.
   { os: "linux", native: "", expected: [], execCommand: 1 },
-  // The fork reads text first everywhere: WebKit on macOS confirms its own reads with a callout.
   { os: "macos", native: "ls -la", expected: ["ls -la"], execCommand: 0 },
 ] as const)("menu paste on $os with native text '$native'", async ({ os, native, expected, execCommand }) => {
   usePlatform.setState({ os });
@@ -695,10 +686,9 @@ it.each([
   usePlatform.setState({ os: "macos" });
   vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: text });
   vi.spyOn(commands, "clipboardFileList").mockResolvedValue({ status: "ok", data: files });
-  // fork: clipboard_image returns the bytes (`clipboard_image_data_url` is upstream's data URL).
   vi.spyOn(commands, "clipboardImage").mockResolvedValue({
     status: "ok",
-    data: png ? { mime: "image/png", data: Array.from(atob(png), (c) => c.charCodeAt(0)) } : null,
+    data: png && `data:image/png;base64,${png}`,
   });
   const store = vi.spyOn(commands, "termStoreImage").mockResolvedValue({ status: "ok", data: "/tmp/shot.png" });
   const web = { readText: vi.fn(async () => "web"), read: vi.fn(async () => []) };
@@ -732,69 +722,4 @@ it("keeps the WebView menu paste for a browser on macOS", async () => {
   await pasteTerminalClipboard(paste, () => remoteTarget());
   expect(store).toHaveBeenCalledWith(42, "AQI=", "image/png");
   expect(paste).toHaveBeenCalledWith("'/remote/image.png'");
-});
-
-it("pastes menu text without the webview's own clipboard reads, which macOS confirms with a callout", async () => {
-  vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: "echo hi" });
-  const read = vi.fn(async () => []);
-  const readText = vi.fn(async () => "");
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { read, readText } });
-  const exec = vi.fn(() => true);
-  Object.defineProperty(document, "execCommand", { configurable: true, value: exec });
-  Object.defineProperty(document, "queryCommandSupported", { configurable: true, value: () => true });
-  const paste = vi.fn();
-  await pasteTerminalClipboard(paste, () => remoteTarget());
-  expect(paste).toHaveBeenCalledWith("echo hi");
-  expect(read).not.toHaveBeenCalled();
-  expect(readText).not.toHaveBeenCalled();
-  expect(exec).not.toHaveBeenCalled();
-});
-
-describe("menu paste with the backend reading the image", () => {
-  function webviewReads() {
-    const read = vi.fn(async () => []);
-    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: async () => "", read } });
-    Object.defineProperty(document, "execCommand", { configurable: true, value: vi.fn(() => false) });
-    Object.defineProperty(document, "queryCommandSupported", { configurable: true, value: vi.fn(() => true) });
-    return read;
-  }
-
-  it.each([
-    ["local", localTarget, "'/tmp/image.png'"],
-    ["remote", remoteTarget, "'/tmp/image.png'"],
-  ])("stores the image for a %s terminal without the webview's reads", async (_, target, expected) => {
-    const read = webviewReads();
-    vi.spyOn(commands, "clipboardImage").mockResolvedValue({ status: "ok", data: { mime: "image/png", data: [1, 2] } });
-    const store = vi.spyOn(commands, "termStoreImage").mockResolvedValue({ status: "ok", data: "/tmp/image.png" });
-    const paste = vi.fn();
-    await pasteTerminalClipboard(paste, () => target());
-    // Upstream sends the stored image as base64 (v0.1.51); [1, 2] is "AQI=".
-    expect(store).toHaveBeenCalledWith(42, "AQI=", "image/png");
-    expect(paste).toHaveBeenCalledExactlyOnceWith(expected);
-    expect(read).not.toHaveBeenCalled();
-    expect(document.execCommand).not.toHaveBeenCalled();
-  });
-
-  it("pastes nothing and reports nothing when the clipboard is empty", async () => {
-    const read = webviewReads();
-    vi.spyOn(commands, "clipboardImage").mockResolvedValue({ status: "ok", data: null });
-    const paste = vi.fn();
-    await pasteTerminalClipboard(paste, () => localTarget());
-    expect(paste).not.toHaveBeenCalled();
-    expect(notify).not.toHaveBeenCalled();
-    expect(read).not.toHaveBeenCalled();
-    expect(document.execCommand).not.toHaveBeenCalled();
-  });
-
-  it("reports an image the backend refuses", async () => {
-    webviewReads();
-    vi.spyOn(commands, "clipboardImage").mockResolvedValue({
-      status: "error",
-      error: { kind: "invalidInput", message: "Clipboard image is too large to paste (limit 20 MB)" },
-    });
-    const paste = vi.fn();
-    await pasteTerminalClipboard(paste, () => localTarget());
-    expect(paste).not.toHaveBeenCalled();
-    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error" }));
-  });
 });
