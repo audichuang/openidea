@@ -1,9 +1,14 @@
 import { EditorSelection, Facet, Prec, type EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { pasteClipboardFiles, readClipboardText } from "@/platform/clipboard";
+import { pasteClipboardFiles, readClipboardPng, readClipboardText } from "@/platform/clipboard";
+import { tx } from "@/platform/i18n";
+import { isTauri } from "@/platform/ipc";
+import { usePlatform } from "@/platform/platformInfo";
 import { isRemoteWindow } from "@/platform/remote";
+import { isWebMode } from "@/platform/webBridge";
+import { notifications } from "@/workbench/contributions";
 import { isLinewiseClipboardText } from "../clipboardHistory";
-import { isMarkdown, relativeImagePath } from "./markdownImages";
+import { isMarkdown, pasteMarkdownImage, relativeImagePath } from "./markdownImages";
 
 export const clipboardDocumentPath = Facet.define<string, string>({ combine: (paths) => paths[0] ?? "" });
 
@@ -80,9 +85,24 @@ export function pasteEditorText(view: EditorView, text: string) {
 
 export async function pasteEditorClipboard(view: EditorView) {
   if (!view.dom.isConnected || view.state.readOnly) return;
+  const markdown = isMarkdown(view.state.facet(clipboardDocumentPath));
+  // fork: on macOS the app reads a copied image natively and inserts it before any text, as a paste
+  // event would; the webview's own read (execCommand below) makes WebKit ask with a "Paste" callout.
+  const native = isTauri() && !isWebMode() && usePlatform.getState().os === "macos";
+  if (markdown && native) {
+    let png: string | null;
+    try {
+      png = await readClipboardPng();
+    } catch (error) {
+      notifications().notify({ level: "error", title: tx("Cannot insert image"), body: String(error) });
+      return;
+    }
+    const image = png && new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], { type: "image/png" });
+    if (image && pasteMarkdownImage(view, image)) return;
+  }
   try {
     // Successful native paste preserves image blobs and may complete after execCommand returns.
-    if (isMarkdown(view.state.facet(clipboardDocumentPath)) && document.queryCommandSupported("paste")) {
+    if (markdown && !native && document.queryCommandSupported("paste")) {
       view.focus();
       if (document.execCommand("paste")) return;
     }
