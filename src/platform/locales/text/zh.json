@@ -9819,8 +9819,6 @@
   "All branches": "所有分支",
   "Find commit (message, author, hash)": "查找提交（消息、作者、哈希）",
   "Find commit": "查找提交",
-  "Previous Match": "上一个匹配项",
-  "Next Match": "下一个匹配项",
   "Graph": "图",
   "Select a commit": "选择一个提交",
   "{length} commits selected": "已选择 {length} 个提交",
