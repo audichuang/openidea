@@ -359,13 +359,13 @@ mod imp {
 
     #[link(name = "user32")]
     unsafe extern "system" {
-        fn RegisterClipboardFormatW(name: *const u16) -> u32;
         fn OpenClipboard(owner: Handle) -> i32;
         fn CloseClipboard() -> i32;
         fn EmptyClipboard() -> i32;
         fn GetClipboardData(format: u32) -> Handle;
         fn SetClipboardData(format: u32, memory: Handle) -> Handle;
         fn IsClipboardFormatAvailable(format: u32) -> i32;
+        fn RegisterClipboardFormatW(name: *const u16) -> u32;
     }
 
     /// `CF_DIB`: Windows synthesizes it from `CF_BITMAP` and `CF_DIBV5`, so every
