@@ -4911,6 +4911,7 @@ async fn delete_running_agent(no_load: bool) {
         String::from_utf8_lossy(&cmd.output().unwrap().stdout).contains(&format!("\"{pid}\""))
     };
     assert!(!alive, "the agent (pid {pid}) is still running");
+    shut_down(&mgr, &agent).await;
 }
 
 #[test]
