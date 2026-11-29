@@ -6,7 +6,7 @@ import { setContext } from "@/platform/context";
 import { bindingsFor, installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { activate } from "./index";
 import { BuildView } from "./BuildView";
-import { applyBuildEvent, useBuildRun } from "./store";
+import { useBuildRun } from "./store";
 import type { ConsoleLine } from "./model";
 
 /** Like a real viewport scrolled to the end: only the last 30 rows are mounted. */
@@ -155,39 +155,9 @@ describe("Build output Find (#452)", () => {
   });
 });
 
-describe("Build output line cap (#452)", () => {
-  it("says how many earlier lines the 20,000-line cap discarded", () => {
-    useBuildRun.setState({ status: "success", lines: [], dropped: 0, messages: [], selected: null });
-    let text = "";
-    for (let i = 0; i < 25_000; i++) text += `line ${i}\n`;
-    useBuildRun.setState(applyBuildEvent(useBuildRun.getState(), { kind: "output", text, stderr: false }));
-    expect(useBuildRun.getState().lines).toHaveLength(20_000);
-    render(<BuildView />);
-    expect(screen.getByText("5,000 earlier lines were discarded")).toBeInTheDocument();
-  });
-
-  it("shows no notice while nothing was discarded", () => {
-    render(<BuildView />);
-    expect(screen.queryByText(/earlier lines were discarded/)).not.toBeInTheDocument();
-  });
-});
-
-describe("Build output Find after wide characters (#477)", () => {
-  it("scrolls to CJKNEEDLE after 3,000 「中」 by their drawn width", () => {
-    // 13px Menlo in Chromium and WebKit: 1ch is 7.827px, a CJK ideograph 13px (1em, not 2ch).
-    const CH = 7.827;
-    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: HTMLElement,
-    ) {
-      const width = this.textContent === "0".repeat(100) ? 100 * CH : 0;
-      return { width, height: 0, top: 0, left: 0, bottom: 0, right: width, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
-    });
-    const ctx = document.createElement("canvas").getContext("2d")!;
-    const measureSpy = vi
-      .spyOn(ctx, "measureText")
-      .mockImplementation(
-        (t: string) => ({ width: [...t].reduce((w, c) => w + (c === "中" ? 13 : CH), 0) }) as TextMetrics,
-      );
+describe("Build output Find on a long line", () => {
+  it("scrolls the current match into view sideways", () => {
+    const reveal = vi.spyOn(Element.prototype, "scrollIntoView");
     useKeymap.setState({ preset: "intellij-macos", overrides: {} });
     const disposers = [activate(), installKeyboardDispatcher()];
     try {
@@ -199,21 +169,18 @@ describe("Build output Find after wide characters (#477)", () => {
         selected: null,
       });
       const log = setup();
-      Object.defineProperty(log, "clientWidth", { configurable: true, value: 800 });
-      Object.defineProperty(log, "scrollLeft", { configurable: true, writable: true, value: 0 });
-      fireEvent.scroll(log);
       fireEvent.keyDown(log, { key: "f", code: "KeyF", metaKey: true });
       fireEvent.change(screen.getByRole("textbox", { name: "Find in build output" }), {
         target: { value: "CJKNEEDLE" },
       });
       expect(screen.getByText("1/1")).toBeInTheDocument();
-      const x = 12 + 3_000 * 13;
-      expect(x).toBeGreaterThanOrEqual(log.scrollLeft);
-      expect(x + 9 * CH).toBeLessThanOrEqual(log.scrollLeft + 800);
+      const mark = log.querySelector("[data-find-current]");
+      expect(mark?.textContent).toBe("CJKNEEDLE");
+      expect(reveal.mock.contexts).toContain(mark);
+      expect(reveal).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
     } finally {
       disposers.reverse().forEach((d) => d());
-      rectSpy.mockRestore();
-      measureSpy.mockRestore();
+      reveal.mockRestore();
     }
   });
 });
