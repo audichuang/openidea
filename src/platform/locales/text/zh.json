@@ -11505,5 +11505,6 @@
   "Storage options": "存储选项",
   "Access method": "访问方法",
   "Partitioning": "分区",
-  "fillfactor=70, autovacuum_enabled=false": "fillfactor=70, autovacuum_enabled=false"
+  "fillfactor=70, autovacuum_enabled=false": "fillfactor=70, autovacuum_enabled=false",
+  "With the staging area on, commit the files first, then share the project": "已启用暂存区：请先提交文件，再共享项目"
 }
