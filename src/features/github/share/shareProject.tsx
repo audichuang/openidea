@@ -266,9 +266,6 @@ export async function shareProject(): Promise<void> {
     }
     const branch = await call(commands.vcsBranchInfo(repo));
     if (!branch.head) throw new Error(tx("Check out a branch first"));
-    // fork: with the staging area on, a commit takes the whole index (FORK.md), so no picked-file first commit.
-    if (!branch.headCommit && getContext().vcsStagingArea)
-      throw new Error(tx("With the staging area on, commit the files first, then share the project"));
     const push: Push = branch.headCommit
       ? {
           kind: "commits",
@@ -297,6 +294,10 @@ export async function shareProject(): Promise<void> {
     if (!confirmed) return;
 
     if (push.kind === "files") {
+      // fork: with the staging area on, a commit takes the whole index (FORK.md), so no picked-file first
+      // commit. Checked after the dialog: the setting can change while it is open.
+      if (getContext().vcsStagingArea)
+        throw new Error(tx("With the staging area on, commit the files first, then share the project"));
       await call(
         commands.vcsCommit(repo, confirmed.message.trim(), {
           amend: false,
