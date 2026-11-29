@@ -403,7 +403,6 @@ export interface DiffEditorProps {
    * this, so the block comes back where it was left when scrolled away and back.
    */
   onFirstChangeShown?: () => void;
-  allowSourceNavigation?: boolean;
 }
 
 export function DiffEditor(props: DiffEditorProps) {
@@ -485,7 +484,6 @@ function TwoPaneDiff({
   fit = false,
   viewState,
   onFirstChangeShown,
-  allowSourceNavigation = true,
   gitModes,
   metadataLoading,
 }: DiffEditorProps & { gitModes?: [string | null, string | null]; metadataLoading: boolean }) {
@@ -1402,7 +1400,6 @@ function TwoPaneDiff({
 
   const jumpToSource = useCallback(() => {
     if (gitlink || metadataLoading) return;
-    if (!allowSourceNavigation) return;
     const views = viewsRef.current;
     const fileA = sideFile(left, path);
     const fileB = sideFile(right, path);
@@ -1433,7 +1430,7 @@ function TwoPaneDiff({
       const line = mapLine(Chunk.build(from, to), at.number - 1, from, to);
       open(line, to.line(line + 1).text === at.text ? head - at.from : 0);
     });
-  }, [allowSourceNavigation, left, right, path, worktreeSource, onJumpToSource, indexDoc, gitlink, metadataLoading]);
+  }, [left, right, path, worktreeSource, onJumpToSource, indexDoc, gitlink, metadataLoading]);
 
   const currentChunk = (useFocusedPane = false, fallback = true): { chunk: Chunk; index: number } | undefined => {
     const views = viewsRef.current;
@@ -1848,7 +1845,7 @@ function TwoPaneDiff({
   const canStage = indexSide
     ? canStageIndex
     : editableB && isWorktree(right) && left.type === "rev" && !!useVcs.getState().root;
-  const hasSource = allowSourceNavigation && !!source;
+  const hasSource = !!source;
 
   const paneTitle = (s: DiffSide): PaneTitle => {
     if (s.type === "worktree" || s.type === "text") return { label: sideLabel(s), detail: s.labelDetail };
