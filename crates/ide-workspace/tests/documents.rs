@@ -2524,3 +2524,48 @@ fn reload_overwritten_keeps_a_remembered_encoding_that_shows_the_restored_text()
     assert_eq!((reloaded.text.as_str(), reloaded.encoding.as_str()), ("plain\n", "windows-1252"));
     assert!(!f.events.lock().iter().any(|e| matches!(e, IdeEvent::DocEncoding { .. })));
 }
+
+/// fork: a UTF-16 encoding, chosen in the session or remembered for the file, decodes an empty ZIP
+/// (`PK\x05\x06` and NULs) without a replacement character; the binary guard still sees it.
+#[test]
+fn undo_after_binary_replaced_a_utf16_document_keeps_it_unsaved() {
+    let zip = [&b"PK\x05\x06"[..], &[0; 18]].concat();
+    for remembered in [false, true] {
+        let f = fixture();
+        let path = f.root.join("wide.txt");
+        fs::write(&path, b"a\xe7\n").unwrap();
+        if remembered {
+            // Three bytes are no UTF-16: the file opens detected, its mapping stays for reloads.
+            encoding_mappings(&f, &[("wide.txt", "utf-16le")]);
+        }
+        let doc = f.docs.open(&path).unwrap();
+        if !remembered {
+            f.docs.set_encoding(doc.id, "utf-16le", true).unwrap();
+        }
+        let v = f.docs.edit(doc.id, f.docs.snapshot(doc.id).unwrap().version, change(0, 0, "x")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        fs::write(&path, &zip).unwrap();
+        f.docs.on_disk_changed(std::slice::from_ref(&path));
+        f.docs.edit(doc.id, v, change(0, 1, "")).unwrap();
+        assert!(f.docs.is_dirty(doc.id).unwrap(), "remembered={remembered}");
+        assert!(!f.docs.autosave(doc.id).unwrap(), "remembered={remembered}");
+        assert_eq!(fs::read(&path).unwrap(), zip, "remembered={remembered}");
+    }
+}
+
+/// fork: the UTF-16 guard above leaves a BOM-less UTF-16 document alone whose text already holds
+/// NUL: it was opened as text on purpose, as upstream's `turned_binary` decides for other encodings.
+#[test]
+fn a_utf16_document_opened_as_text_despite_nul_keeps_reloading() {
+    let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    let f = fixture();
+    let path = f.root.join("dump.txt");
+    fs::write(&path, utf16("key\0value\n")).unwrap();
+    encoding_mappings(&f, &[("dump.txt", "utf-16le")]);
+    let doc = f.docs.open(&path).unwrap();
+    assert_eq!(doc.text, "key\0value\n");
+    fs::write(&path, utf16("key\0other value\n")).unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    assert_eq!(f.docs.snapshot(doc.id).unwrap().text, "key\0other value\n");
+    assert_eq!(disk_conflicts(&f, &path), 0);
+}

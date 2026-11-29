@@ -209,15 +209,6 @@ impl DiskStamp {
     }
 }
 
-/// What [`Documents::reload_locked`] did.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Reload {
-    /// The buffer holds the file's text and matches the disk.
-    Reloaded,
-    /// The file is no longer text (binary): the buffer and its baseline were left as they were.
-    Unloadable,
-}
-
 fn file_hash(path: &Path) -> Option<blake3::Hash> {
     std::fs::read(path).ok().map(|bytes| blake3::hash(&bytes))
 }
@@ -299,19 +290,14 @@ fn turned_binary(st: &DocState, loaded: &ide_vfs::LoadedText) -> IdeResult<bool>
         && !st.bytes_for_save(&st.doc).is_ok_and(|bytes| ide_vfs::looks_binary(&bytes)))
 }
 
-/// fork: decoding in a chosen encoding (remembered per file since #5510) never reports binary
-/// content, which the reload guards must still see. UTF-16 text holds NUL bytes, so it counts as
-/// binary only for a NUL code unit, as a NUL byte does in other encodings; a BOM marks it as text.
-/// A file that cannot be probed fails to load, as on open.
-fn mark_binary(loaded: &mut ide_vfs::LoadedText, path: &Path) -> IdeResult<()> {
-    if !loaded.binary {
-        loaded.binary = if loaded.encoding.starts_with("utf-16") {
-            !loaded.has_bom && loaded.text.contains('\0')
-        } else {
-            ide_vfs::probe(path)?.binary
-        };
-    }
-    Ok(())
+/// fork: [`turned_binary`] leaves UTF-16 alone. Without a BOM, a decoded NUL code unit (an empty
+/// ZIP under a chosen or remembered UTF-16LE, #533) is binary, as a NUL byte is in other encodings.
+/// A buffer already holding NUL (a `\u0000` escape in properties, text opened on purpose) is text.
+fn utf16_binary(st: &DocState, loaded: &ide_vfs::LoadedText) -> bool {
+    loaded.encoding.starts_with("utf-16")
+        && !loaded.has_bom
+        && loaded.text.contains('\0')
+        && !st.doc.text().contains('\0')
 }
 
 /// fork: whether `bytes` are UTF-8 text that `encoding` decodes to other text.
@@ -966,8 +952,8 @@ impl Documents {
             if reload {
                 // A file that cannot be loaded (now binary) keeps the buffer dirty on its old baseline.
                 match self.reload_locked(doc, st, None) {
-                    Ok(Reload::Reloaded) => self.set_dirty(doc, st, false),
-                    Ok(Reload::Unloadable) => tracing::warn!("reload {}: not a text file now", st.path.display()),
+                    Ok(true) => self.set_dirty(doc, st, false),
+                    Ok(false) => tracing::warn!("reload {}: not a text file now", st.path.display()),
                     Err(e) => tracing::warn!("reload {}: {e}", st.path.display()),
                 }
             }
@@ -1651,21 +1637,19 @@ impl Documents {
 
     /// Re-reads the document from disk and replaces its text (minimal diff).
     /// `codec` re-reads in that encoding (the document's selected one, or the UTF-8
-    /// Paste and Restore wrote) instead of re-detecting it.
-    fn reload_locked(&self, id: DocId, st: &mut DocState, codec: Option<String>) -> IdeResult<Reload> {
+    /// Paste and Restore wrote) instead of re-detecting it. `false`: the file is no longer text
+    /// (binary), and the buffer, its baseline and its conflict were left as they were.
+    fn reload_locked(&self, id: DocId, st: &mut DocState, codec: Option<String>) -> IdeResult<bool> {
         let loaded = if let Some(codec) = codec {
-            let mut loaded = Self::load_as(&st.path, &codec, st.native_to_ascii)?;
-            mark_binary(&mut loaded, &st.path)?;
-            loaded
+            Self::load_as(&st.path, &codec, st.native_to_ascii)?
         } else {
             let defaults = self.file_defaults();
             let native_to_ascii = defaults.native_to_ascii_for(&st.path);
-            let mut loaded = if st.encoding_chosen {
+            let loaded = if st.encoding_chosen {
                 Self::load_as(&st.path, &st.encoding, native_to_ascii)?
             } else {
                 Self::load_with_defaults(&st.path, &defaults, st.editorconfig.as_ref())?.0
             };
-            mark_binary(&mut loaded, &st.path)?;
             st.native_to_ascii = native_to_ascii;
             loaded
         };
@@ -1674,12 +1658,12 @@ impl Documents {
             st.disk_mtime = loaded.mtime_ms;
             st.disk_len = disk_len(&st.path);
             st.disk_hash = loaded.content_hash;
-            return Ok(Reload::Reloaded);
+            return Ok(true);
         }
-        if loaded.binary {
+        if loaded.binary || utf16_binary(st, &loaded) || turned_binary(st, &loaded)? {
             // The text buffer cannot show this file: keep it, its baseline and its conflict, so
             // nothing treats the buffer as matching the disk and autosave writes over it.
-            return Ok(Reload::Unloadable);
+            return Ok(false);
         }
         let before = Self::encoding_state(st);
         st.encoding = loaded.encoding;
@@ -1689,8 +1673,10 @@ impl Documents {
         st.doc.set_line_ending(ec_eol.unwrap_or_else(|| LineEnding::detect(&loaded.text)));
         self.replace_locked(id, st, &loaded.text)?;
         st.synced(loaded.mtime_ms, loaded.content_hash);
-        self.announce_encoding(id, st, before);
-        Ok(Reload::Reloaded)
+        if encoding_changed {
+            self.sink.emit(IdeEvent::DocEncoding { doc: id, encoding: st.encoding.clone(), has_bom: st.has_bom });
+        }
+        Ok(true)
     }
 
     /// Reloads the open documents among `paths` from disk, discarding unsaved
@@ -1721,16 +1707,13 @@ impl Documents {
                 let misreads = kept_misreads || (st.encoding_chosen && misreads_utf8(&bytes, &st.encoding));
                 let codec = misreads.then(|| "utf-8".to_owned());
                 let switched = codec.is_some();
-                match self.reload_locked(id, st, codec)? {
-                    Reload::Reloaded => {
-                        st.encoding_unsaved = false;
-                        self.set_dirty(id, st, false);
-                        Ok(switched)
-                    }
-                    Reload::Unloadable => {
-                        tracing::warn!("reload {}: not a text file now", st.path.display());
-                        Ok(false)
-                    }
+                if self.reload_locked(id, st, codec)? {
+                    st.encoding_unsaved = false;
+                    self.set_dirty(id, st, false);
+                    Ok(switched)
+                } else {
+                    tracing::warn!("reload {}: not a text file now", st.path.display());
+                    Ok(false)
                 }
             });
             match result {
@@ -1782,7 +1765,13 @@ impl Documents {
                     self.check_disk_conflict(id, st);
                     return Ok(());
                 }
-                self.reload_locked(id, st, force_clean.then(|| st.encoding.clone())).map(drop)
+                // Keep the text, and report the change so autosave leaves the binary file alone.
+                if !self.reload_locked(id, st, force_clean.then(|| st.encoding.clone()))?
+                    && let Some(stamp) = st.changed_on_disk().filter(|&stamp| st.conflict != Some(stamp))
+                {
+                    self.disk_conflict(id, st, stamp);
+                }
+                Ok(())
             });
             if let Err(e) = result {
                 tracing::warn!("reload {}: {e}", path.display());
@@ -1797,20 +1786,6 @@ fn first_line_on_disk(path: &Path) -> Option<String> {
     let mut line = String::new();
     std::io::BufReader::new(std::fs::File::open(path).ok()?.take(1024)).read_line(&mut line).ok()?;
     Some(line)
-}
-
-#[cfg(test)]
-mod mark_binary_tests {
-    /// fork: a file that cannot be probed is not taken for text.
-    #[test]
-    fn a_file_that_cannot_be_probed_cannot_be_loaded() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("gone.txt");
-        std::fs::write(&path, "text\n").unwrap();
-        let mut loaded = ide_vfs::load_text(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        assert!(super::mark_binary(&mut loaded, &path).is_err());
-    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
