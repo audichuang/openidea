@@ -2213,3 +2213,20 @@ fn undo_after_binary_replaced_a_utf16_document_keeps_it_unsaved() {
         assert_eq!(fs::read(&path).unwrap(), zip, "remembered={remembered}");
     }
 }
+
+/// fork: the UTF-16 guard above leaves a BOM-less UTF-16 document alone whose text already holds
+/// NUL: it was opened as text on purpose, as upstream's `turned_binary` decides for other encodings.
+#[test]
+fn a_utf16_document_opened_as_text_despite_nul_keeps_reloading() {
+    let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    let f = fixture();
+    let path = f.root.join("dump.txt");
+    fs::write(&path, utf16("key\0value\n")).unwrap();
+    encoding_mappings(&f, &[("dump.txt", "utf-16le")]);
+    let doc = f.docs.open(&path).unwrap();
+    assert_eq!(doc.text, "key\0value\n");
+    fs::write(&path, utf16("key\0other value\n")).unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    assert_eq!(f.docs.snapshot(doc.id).unwrap().text, "key\0other value\n");
+    assert_eq!(disk_conflicts(&f, &path), 0);
+}

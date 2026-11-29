@@ -292,8 +292,12 @@ fn turned_binary(st: &DocState, loaded: &ide_vfs::LoadedText) -> IdeResult<bool>
 
 /// fork: [`turned_binary`] leaves UTF-16 alone. Without a BOM, a decoded NUL code unit (an empty
 /// ZIP under a chosen or remembered UTF-16LE, #533) is binary, as a NUL byte is in other encodings.
-fn utf16_binary(loaded: &ide_vfs::LoadedText) -> bool {
-    loaded.encoding.starts_with("utf-16") && !loaded.has_bom && loaded.text.contains('\0')
+/// A buffer already holding NUL (a `\u0000` escape in properties, text opened on purpose) is text.
+fn utf16_binary(st: &DocState, loaded: &ide_vfs::LoadedText) -> bool {
+    loaded.encoding.starts_with("utf-16")
+        && !loaded.has_bom
+        && loaded.text.contains('\0')
+        && !st.doc.text().contains('\0')
 }
 
 /// fork: whether `bytes` are UTF-8 text that `encoding` decodes to other text.
@@ -1598,7 +1602,7 @@ impl Documents {
             st.disk_hash = loaded.content_hash;
             return Ok(true);
         }
-        if loaded.binary || utf16_binary(&loaded) || turned_binary(st, &loaded)? {
+        if loaded.binary || utf16_binary(st, &loaded) || turned_binary(st, &loaded)? {
             // The text buffer cannot show this file: keep it, its baseline and its conflict, so
             // nothing treats the buffer as matching the disk and autosave writes over it.
             return Ok(false);

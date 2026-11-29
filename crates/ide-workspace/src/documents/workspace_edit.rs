@@ -865,7 +865,7 @@ impl Documents {
                 };
                 // Not text (binary): keep the buffer on its baseline rather than adopt the file.
                 if !state.binary
-                    && (loaded.binary || super::utf16_binary(&loaded) || super::turned_binary(state, &loaded)?)
+                    && (loaded.binary || super::utf16_binary(state, &loaded) || super::turned_binary(state, &loaded)?)
                 {
                     return Ok(());
                 }
