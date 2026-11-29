@@ -12209,5 +12209,6 @@
   "Use letters, digits, spaces, hyphens and underscores, starting with a letter, digit or underscore": "只能使用字母、数字、空格、连字符和下划线，并以字母、数字或下划线开头",
   "iOS": "iOS",
   "macOS": "macOS",
-  "Language server updates are available": "语言服务器有可用更新"
+  "Language server updates are available": "语言服务器有可用更新",
+  "With the staging area on, commit the files first, then share the project": "已启用暂存区：请先提交文件，再共享项目"
 }
