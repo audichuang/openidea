@@ -3,6 +3,7 @@ import { EditorSelection, EditorState, Transaction, type Extension } from "@code
 import { indentService, indentUnit } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { commands } from "@/platform/ipc";
+import { usePlatform } from "@/platform/platformInfo";
 import { isRemoteWindow } from "@/platform/remote";
 import {
   clearClipboardHistory,
@@ -21,6 +22,11 @@ import { markdownImages } from "./markdownImages";
 import { pasteReindentFilter } from "./prefs";
 
 vi.mock("@/platform/remote", () => ({ isRemoteWindow: vi.fn(() => false) }));
+const notify = vi.hoisted(() => vi.fn());
+vi.mock("@/workbench/contributions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/workbench/contributions")>()),
+  notifications: () => ({ notify }),
+}));
 
 const views: EditorView[] = [];
 beforeEach(() => {
@@ -29,6 +35,8 @@ beforeEach(() => {
   // The backend refuses the read, so the webview reads the text (on macOS a native `null` now
   // means "no text", upstream #6061); `readClipboardPlainText` covers the native read.
   vi.spyOn(commands, "clipboardText").mockRejectedValue(new Error("unavailable"));
+  // fork: macOS reads a Markdown menu paste's image natively; the suite covers the webview path.
+  usePlatform.setState({ os: "linux" });
   Object.defineProperty(document, "execCommand", { configurable: true, value: vi.fn(() => false) });
   Object.defineProperty(document, "queryCommandSupported", { configurable: true, value: vi.fn(() => false) });
 });
@@ -486,5 +494,63 @@ describe("multi-caret paste", () => {
     const v = view("a", [[1, 1]]);
     pasteEditorText(v, "x\ny");
     expect(v.state.doc.toString()).toBe("ax\ny");
+  });
+});
+
+describe("menu paste with the backend reading the image", () => {
+  function markdownView() {
+    vi.stubGlobal(
+      "Worker",
+      class {
+        onmessage?: (e: { data: { data: number[] } }) => void;
+        terminate() {}
+        postMessage() {
+          queueMicrotask(() => this.onmessage?.({ data: { data: [137, 80, 78, 71] } }));
+        }
+      },
+    );
+    const view = new EditorView({
+      extensions: [
+        clipboardDocumentPath.of("/p/a.md"),
+        clipboardFilesExtension,
+        markdownImages({ path: "/p/a.md", folder: "assets", pattern: "image-{timestamp}" }),
+      ],
+      parent: document.body,
+    });
+    views.push(view);
+    vi.mocked(document.queryCommandSupported).mockReturnValue(true);
+    usePlatform.setState({ os: "macos" });
+    return view;
+  }
+
+  it("saves and links the image without the webview's own paste", async () => {
+    vi.spyOn(commands, "clipboardImage").mockResolvedValue({ status: "ok", data: "data:image/png;base64,iVBORw==" });
+    const create = vi.spyOn(commands, "fsCreateFileBytes").mockResolvedValue({ status: "ok", data: null });
+    const view = markdownView();
+    await pasteEditorClipboard(view);
+    await vi.waitFor(() => expect(view.state.doc.toString()).toMatch(/^!\[\]\(assets\/image-\d{8}-\d{6}\.png\)$/));
+    expect(create).toHaveBeenCalled();
+    expect(document.execCommand).not.toHaveBeenCalled();
+  });
+
+  it("pastes the text when the clipboard holds no image", async () => {
+    vi.spyOn(commands, "clipboardImage").mockResolvedValue({ status: "ok", data: null });
+    vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: "plain" });
+    const view = markdownView();
+    await pasteEditorClipboard(view);
+    await vi.waitFor(() => expect(view.state.doc.toString()).toBe("plain"));
+    expect(document.execCommand).not.toHaveBeenCalled();
+  });
+
+  it("reports an image the backend cannot read instead of pasting through the webview", async () => {
+    vi.spyOn(commands, "clipboardImage").mockResolvedValue({
+      status: "error",
+      error: { kind: "internal", message: "busy" },
+    });
+    const view = markdownView();
+    await pasteEditorClipboard(view);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error", title: "Cannot insert image" }));
+    expect(view.state.doc.toString()).toBe("");
+    expect(document.execCommand).not.toHaveBeenCalled();
   });
 });
