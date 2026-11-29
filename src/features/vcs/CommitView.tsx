@@ -66,7 +66,6 @@ import {
 } from "@/workbench/contributions";
 import { evaluateWhen, useContextKeys } from "@/platform/context";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
-import { forkChangesScroll } from "./forkChangesScroll";
 import {
   aggregateCheck,
   buildChangeTree,
@@ -156,7 +155,6 @@ import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
 import styles from "./CommitView.module.css";
-import { forkShelveButton } from "./forkShelveButton";
 import { forkStagingRepos } from "./forkStagingRepos";
 
 /** MIME type of files dragged onto a change list (absolute paths, newline-separated). */
@@ -1066,15 +1064,10 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
             disabled={rollbackPaths?.length === 0}
             size="small"
           />
-          {/* IDEA's Commit view: Show Diff and Shelve after Rollback. */}
+          {/* IDEA's Commit view: Show Diff after Rollback. */}
           {mode !== "dialog" && <IconButton icon="diff" action="vcs.showDiff" size="small" />}
-          {mode !== "dialog" && !forkShelveButton.upstream && (
-            <IconButton icon="shelve" action="vcs.shelve" size="small" />
-          )}
           {mode === "local" && <IconButton icon="changelist" action="vcs.changelist.new" size="small" />}
-          {mode !== "dialog" && forkShelveButton.upstream && (
-            <IconButton icon="shelve" action="vcs.shelveSilently" size="small" />
-          )}
+          {mode !== "dialog" && <IconButton icon="shelve" action="vcs.shelveSilently" size="small" />}
           {mode !== "dialog" && staging && (
             <IconButton
               icon="stash"
@@ -1217,7 +1210,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
       >
         <Tree<ChangeNode>
           handleRef={treeRef}
-          horizontalScroll={forkChangesScroll.upstream}
+          horizontalScroll
           roots={roots}
           getKey={(n) => n.key}
           getLabel={nodeText}
