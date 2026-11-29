@@ -143,7 +143,8 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
      動作：`gh issue create -R audichuang/openidea` 開 fork issue（現象、原因、影響、修法、來源 PR），issue 編號寫進 self-reviewed 留言、release notes 的「已知問題」和第 7 步的細節。不算剩下的 finding，不擋，也不用為它再審一輪（v0.1.48 的 #350：外掛讀剪貼簿在檔案加文字的混合格式下只拿到檔名；沒有這個出口時整輪交人）。
 
    - **上游功能的 finding**：根源在上游這一版的程式（OB..NB 新增或改寫的功能），不是 rebase 解衝突或 fork 修正造成的。這不是產品取捨，不交人，依情況擇一：
-     - **上游換掉了 OT 上的行為**（同一個入口在 OT 走 fork 或舊路徑，現在走上游新實作），而新實作有遺失資料、當機、卡住 UI 的 finding，或掉了 fork 功能（ClipCode、語言功能等）：這是回歸。照 v0.1.49 的 #397 做：加一個 fork 開關（預設維持 OT 行為，上游程式與測試保留，測試裡把開關打開照跑），另加一個 fork 測試斷言預設走 OT 路徑。
+     - **只是做法或偏好不同**（上游換掉了 OT 上的行為，但沒有遺失資料、當機、卡住 UI，也沒掉 FORK.md 標為 the user's call 的客製化或 fork 功能）：照上游，不加開關，fork 的舊版本與它的測試一起拿掉（FORK.md 2026-11-29 的 standing decision；之前的開關由 #570–#574 清掉）。
+     - **上游換掉了 OT 上的行為**（同一個入口在 OT 走 fork 或舊路徑，現在走上游新實作），而新實作有遺失資料、當機、卡住 UI 的 finding，或掉了 fork 功能（ClipCode、Git Graph、視窗 Tab、更新器，或 FORK.md 標為 the user's call 的客製化）：這是回歸。照 v0.1.49 的 #397 做：加一個 fork 開關（預設維持 OT 行為，上游程式與測試保留，測試裡把開關打開照跑），另加一個 fork 測試斷言預設走 OT 路徑。
      - **純新增的上游功能**（OT 沒有對應行為）有遺失資料的 finding：同樣用 fork 開關把它的入口關掉（可還原），不替上游修。不會遺失資料的照「已知問題」的條件判斷。
      - 牽涉到的程式在 OT 就有、只是新功能讓它比較容易碰到（例：v0.1.49 存檔途中打字被清 dirty，#398）：開關處理後回到 OT 的路徑，照「既有問題」處理，開 issue。
 
