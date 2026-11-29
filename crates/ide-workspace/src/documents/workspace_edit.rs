@@ -864,7 +864,9 @@ impl Documents {
                     Self::load_with_defaults(path, &defaults, state.editorconfig.as_ref())?.0
                 };
                 // Not text (binary): keep the buffer on its baseline rather than adopt the file.
-                if !state.binary && (loaded.binary || super::turned_binary(state, &loaded)?) {
+                if !state.binary
+                    && (loaded.binary || super::utf16_binary(&loaded) || super::turned_binary(state, &loaded)?)
+                {
                     return Ok(());
                 }
                 state.native_to_ascii = native_to_ascii;

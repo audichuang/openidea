@@ -290,6 +290,12 @@ fn turned_binary(st: &DocState, loaded: &ide_vfs::LoadedText) -> IdeResult<bool>
         && !st.bytes_for_save(&st.doc).is_ok_and(|bytes| ide_vfs::looks_binary(&bytes)))
 }
 
+/// fork: [`turned_binary`] leaves UTF-16 alone. Without a BOM, a decoded NUL code unit (an empty
+/// ZIP under a chosen or remembered UTF-16LE, #533) is binary, as a NUL byte is in other encodings.
+fn utf16_binary(loaded: &ide_vfs::LoadedText) -> bool {
+    loaded.encoding.starts_with("utf-16") && !loaded.has_bom && loaded.text.contains('\0')
+}
+
 /// fork: whether `bytes` are UTF-8 text that `encoding` decodes to other text.
 fn misreads_utf8(bytes: &[u8], encoding: &str) -> bool {
     let Some(enc) = encoding_rs::Encoding::for_label(encoding.trim().as_bytes()) else { return false };
@@ -1592,7 +1598,7 @@ impl Documents {
             st.disk_hash = loaded.content_hash;
             return Ok(true);
         }
-        if loaded.binary || turned_binary(st, &loaded)? {
+        if loaded.binary || utf16_binary(&loaded) || turned_binary(st, &loaded)? {
             // The text buffer cannot show this file: keep it, its baseline and its conflict, so
             // nothing treats the buffer as matching the disk and autosave writes over it.
             return Ok(false);
@@ -1698,10 +1704,10 @@ impl Documents {
                     return Ok(());
                 }
                 // Keep the text, and report the change so autosave leaves the binary file alone.
-                if !self.reload_locked(id, st, force_clean.then(|| st.encoding.clone()))? {
-                    if let Some(stamp) = st.changed_on_disk().filter(|&stamp| st.conflict != Some(stamp)) {
-                        self.disk_conflict(id, st, stamp);
-                    }
+                if !self.reload_locked(id, st, force_clean.then(|| st.encoding.clone()))?
+                    && let Some(stamp) = st.changed_on_disk().filter(|&stamp| st.conflict != Some(stamp))
+                {
+                    self.disk_conflict(id, st, stamp);
                 }
                 Ok(())
             });
