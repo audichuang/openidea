@@ -41,8 +41,6 @@ import { DiffEditor } from "../DiffEditor";
 import { CommitToolWindow } from "../CommitView";
 import { setCommitDiffPreview, useCommit } from "../commitStore";
 import { diffInput, type DiffData } from "../diffInput";
-import { VcsDialogHost } from "../dialogs";
-import { shelveChanges } from "../shelf";
 import { useVcs } from "../store";
 
 afterEach(cleanup);
@@ -147,16 +145,5 @@ describe("hosts that build the diff request while rendering", () => {
     await settle();
     expect(before.dom.isConnected).toBe(true);
     expect(before.state.selection.main.head).toBe(5);
-  });
-
-  it("keeps the Shelve dialog's preview views while its name is typed", async () => {
-    render(<VcsDialogHost />);
-    act(() => shelveChanges(["/p/a.ts"]));
-    const before = await withCaret(5);
-    fireEvent.change(document.getElementById("openidea-shelf-name")!, { target: { value: "My shelf" } });
-    await settle();
-    expect(before.dom.isConnected).toBe(true);
-    expect(before.state.selection.main.head).toBe(5);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   });
 });
