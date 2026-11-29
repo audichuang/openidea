@@ -5,15 +5,7 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import { choosePaths } from "@/platform/choosePath";
-import {
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type MouseEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import { create } from "zustand";
 import type {
@@ -26,9 +18,7 @@ import type {
 } from "@/bindings";
 import { setContext } from "@/platform/context";
 import { shortcutLabel } from "@/platform/keymap";
-import { diffInput, openDiff, openVcsDiff, withChain, workingDiffData, type DiffData } from "./diffInput";
-import { DiffEditor } from "./DiffEditor";
-import { buildShelveTree, firstFile, nodeCheck, toggleNode, type ShelveNode } from "./shelveTree";
+import { openDiff, openVcsDiff, withChain, workingDiffData, type DiffData } from "./diffInput";
 import { useDiffSource } from "./diffSource";
 import { showCreatePatchForShelf } from "./patches";
 import { executeAction } from "@/platform/actions";
@@ -37,7 +27,6 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import {
   Checkbox,
   Dialog,
-  EmptyState,
   Icon,
   IconButton,
   Input,
@@ -359,44 +348,6 @@ export function FileChecklist({
     />
   );
 }
-
-function ShelveCheck({
-  checked,
-  indeterminate,
-  label,
-  onToggle,
-}: {
-  checked: boolean;
-  indeterminate: boolean;
-  label: string;
-  onToggle: () => void;
-}) {
-  return (
-    <span
-      role="checkbox"
-      aria-checked={indeterminate ? "mixed" : checked}
-      aria-label={label}
-      className={clsx(shelfStyles.check, (checked || indeterminate) && shelfStyles.checkOn)}
-      onMouseDown={(e) => {
-        if (e.button !== 0) return;
-        e.stopPropagation();
-        e.preventDefault();
-        onToggle();
-      }}
-      onDoubleClick={(e) => e.stopPropagation()}
-    >
-      {indeterminate ? <Icon name="minus" size={10} /> : checked ? <Icon name="check" size={10} /> : null}
-    </span>
-  );
-}
-
-/** IDEA's Shelve Changes dialog: a directory tree of the changes with inclusion checkboxes, the selected file's diff, the name. */
-// The embedded editor sits inside a Dialog whose document-level handler treats Enter as "default button" and
-// Escape as "close"; keep keys the editor owns (read-only Enter, Escape already used by the find bar) from leaking.
-function keepPreviewKeysOutOfDialog(e: ReactKeyboardEvent) {
-  if (e.key === "Enter" || (e.key === "Escape" && e.defaultPrevented)) e.stopPropagation();
-}
-
 function ShelveDialog({
   files,
   initialName,
@@ -406,28 +357,8 @@ function ShelveDialog({
   initialName: string;
   onClose: () => void;
 }) {
-  const root = useVcs((s) => s.root) ?? "";
   const [selected, setSelected] = useState(() => new Set(files.map((f) => f.path)));
   const [name, setName] = useState(initialName);
-  const tree = useMemo(() => buildShelveTree(files, root), [files, root]);
-  const allKeys = useMemo(() => dirKeys(tree), [tree]);
-  const byKey = useMemo(() => {
-    const map = new Map<string, ShelveNode>();
-    const walk = (nodes: readonly ShelveNode[]) => {
-      for (const n of nodes) {
-        map.set(n.key, n);
-        walk(n.children);
-      }
-    };
-    walk(tree);
-    return map;
-  }, [tree]);
-  const [focused, setFocused] = useState<Set<string>>(() => {
-    const first = firstFile(tree);
-    return new Set(first ? [first.key] : []);
-  });
-  const focusedNode = byKey.get([...focused][0] ?? "");
-  const previewPath = focusedNode?.file && !focusedNode.file.path.endsWith("/") ? focusedNode.file.path : null;
   const run = async () => {
     const chosen = files.filter((f) => selected.has(f.path)).map((f) => stripSlash(f.path));
     if (!chosen.length || !name.trim()) return;
@@ -440,7 +371,7 @@ function ShelveDialog({
       open
       title="Shelve Changes"
       onClose={onClose}
-      width={900}
+      width={540}
       buttons={[
         {
           label: "Shelve Changes",
@@ -456,68 +387,7 @@ function ShelveDialog({
           ? tx`${selected.size} of ${files.length} file will be shelved and reverted in the working tree.`
           : tx`${selected.size} of ${files.length} files will be shelved and reverted in the working tree.`}
       </div>
-      <div className={shelfStyles.body}>
-        <SplitGroup orientation="horizontal" className={shelfStyles.split}>
-          <SplitPanel defaultSize="38%" minSize="200px">
-            <div
-              className={shelfStyles.tree}
-              onKeyDown={(e) => {
-                if (e.defaultPrevented || e.key !== " " || e.metaKey || e.ctrlKey || !focusedNode) return;
-                e.preventDefault();
-                e.stopPropagation();
-                setSelected((cur) => toggleNode(focusedNode, cur));
-              }}
-            >
-              <Tree<ShelveNode>
-                roots={tree}
-                getKey={(n) => n.key}
-                getLabel={(n) => n.name}
-                getChildren={(n) => n.children}
-                isExpandable={(n) => !n.file}
-                defaultExpanded={allKeys}
-                selected={focused}
-                onSelectionChange={(sel) => setFocused(sel)}
-                multiSelect={false}
-                aria-label="Files to shelve"
-                renderNode={(n) => {
-                  const check = nodeCheck(n, selected);
-                  const kind = n.file ? (effectiveKind(n.file) ?? "modified") : null;
-                  return (
-                    <span className={shelfStyles.row}>
-                      <ShelveCheck
-                        {...check}
-                        label={tx`Include ${n.name}`}
-                        onToggle={() => setSelected((cur) => toggleNode(n, cur))}
-                      />
-                      <Icon name={n.file ? fileIconName(n.name, n.file.path) : "folder"} size={16} />
-                      <span className={shelfStyles.label} style={kind ? { color: KIND_COLOR[kind] } : undefined}>
-                        {n.name}
-                      </span>
-                      {!n.file && <span className={shelfStyles.rowDetail}>{fileCount(n.count)}</span>}
-                    </span>
-                  );
-                }}
-              />
-            </div>
-          </SplitPanel>
-          <SplitHandle />
-          <SplitPanel defaultSize="62%" minSize="240px">
-            <div className={shelfStyles.preview} data-shelve-preview onKeyDown={keepPreviewKeysOutOfDialog}>
-              {previewPath ? (
-                <DiffEditor
-                  key={previewPath}
-                  input={diffInput({ ...workingDiffData(previewPath), readOnly: true })}
-                  allowSourceNavigation={false}
-                />
-              ) : (
-                <EmptyState>
-                  <T>Select a file to preview its changes</T>
-                </EmptyState>
-              )}
-            </div>
-          </SplitPanel>
-        </SplitGroup>
-      </div>
+      <FileChecklist files={files} selected={selected} onChange={setSelected} label="Files to shelve" />
       <div className={styles.form}>
         <label className={styles.fieldLabel} htmlFor="openidea-shelf-name">
           <T>Name:</T>
