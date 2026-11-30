@@ -383,10 +383,14 @@ mod tests {
 
     #[test]
     fn rejected_reference_edits_preserve_changes_after_the_snapshot() {
-        let tmp = tempfile::tempdir().unwrap();
+        use std::cell::Cell;
+
+        let tmp = repo();
         let root = tmp.path();
         fs::write(root.join("source.ts"), "source\n").unwrap();
         fs::write(root.join("main.ts"), "old\n").unwrap();
+        git(root, &["add", "source.ts", "main.ts"]);
+        let index_before = fs::read(root.join(".git/index")).unwrap();
         let docs = documents();
         let mut edit = WorkspaceEdit {
             files: vec![FileEdit::Edit {
@@ -397,18 +401,26 @@ mod tests {
             ..Default::default()
         };
         docs.prepare_workspace_edit(&mut edit).unwrap();
+        let called = Cell::new(false);
         let apply_edit = |edit: &WorkspaceEdit| {
-            // An external writer lands after perform captured its rollback text.
+            called.set(true);
+            // Model an external writer after perform has captured its rollback text.
             fs::write(root.join("main.ts"), "external edit after snapshot\n").unwrap();
-            docs.apply_file_move_edits(edit)
+            let result = docs.apply_file_move_edits(edit);
+            assert_eq!(result.as_ref().unwrap_err().kind, ide_core::error::ErrorKind::OutOfSync);
+            assert_eq!(fs::read_to_string(root.join("main.ts")).unwrap(), "external edit after snapshot\n");
+            result
         };
         let moves = FileMoves::new();
         let mv = vec![FileMove { from: root.join("source.ts").into(), to: root.join("renamed.ts").into() }];
-        let error = moves.perform(&docs, None, &mv, &edit, "Move", &apply_edit).unwrap_err();
+        let error =
+            moves.perform(&docs, None, &mv, &edit, "Move", Some(&[root.to_path_buf()]), &apply_edit).unwrap_err();
+        assert!(called.get());
         assert_eq!(error.kind, ide_core::error::ErrorKind::OutOfSync);
         assert_eq!(fs::read_to_string(root.join("main.ts")).unwrap(), "external edit after snapshot\n");
         assert_eq!(fs::read_to_string(root.join("source.ts")).unwrap(), "source\n");
         assert!(!root.join("renamed.ts").exists());
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index_before);
         assert_eq!(moves.last(), None);
     }
 
