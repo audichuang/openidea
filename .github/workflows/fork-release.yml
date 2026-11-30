@@ -163,10 +163,14 @@ jobs:
             done
           }
           use() { echo "::notice::publishing the assets of candidate run $1"; echo "run=$1" >> "$GITHUB_OUTPUT"; exit 0; }
-          while read -r id status conclusion; do
-            if [ "$status" = completed ] && [ "$conclusion" = success ] && has_builds "$id"; then use "$id"; fi
-          done < <(candidates)
+          oldest_success() {
+            while read -r id status conclusion; do
+              if [ "$status" = completed ] && [ "$conclusion" = success ] && has_builds "$id"; then use "$id"; fi
+            done < <(candidates)
+          }
+          # Rescanned each round: whichever older candidate finishes first is still the oldest success.
           for _ in $(seq 1 90); do
+            oldest_success
             read -r id status conclusion <<< "$(candidates | tail -1)" || true
             [ -n "${id:-}" ] || { echo "::notice::no candidate for $GITHUB_SHA: building"; exit 0; }
             [ "$status" = completed ] && break
@@ -305,6 +309,8 @@ jobs:
     permissions:
       contents: write
       actions: read
+    # Why: two tags' publishes must not overlap, or an older one could finish last and take --latest.
+    concurrency: { group: fork-release-publish, cancel-in-progress: false }
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:

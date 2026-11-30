@@ -4,7 +4,8 @@
 #
 # Evidence: a fork-ci.yml run for the sha on develop or rebase/** (push, workflow_dispatch or
 # schedule) whose latest attempt completed, whose `Fork CI passed` job succeeded and which skipped
-# nothing but `Text catalog` (a develop push that only touched docs or the workflow skips the
+# nothing but `Text catalog`, with the run concluded success and no job cancelled, startup_failed,
+# action_required or neutral (a develop push that only touched docs or the workflow skips the
 # scope-gated jobs and proves nothing; `gh workflow run fork-ci.yml --ref develop` runs everything).
 # --allow-dispatch also takes a workflow_dispatch run on any non-tag branch (dry runs only).
 # Counter-evidence: any fork-ci.yml run for the sha, whatever its event or state, whose latest
@@ -22,6 +23,14 @@ runs=$(gh api --paginate "repos/$repo/actions/workflows/fork-ci.yml/runs?head_sh
   jq -r '.workflow_runs[] | [.id, .event, .head_branch, .status, (.conclusion // "-"), .run_attempt] | @tsv')
 [ -n "$runs" ] || { echo "no fork-ci.yml run for $sha"; exit 1; }
 
+# A 404 means the name is not a tag, so a branch; any other error must not pass for either answer.
+is_tag() {
+  local out
+  out=$(gh api "repos/$repo/git/ref/tags/$1" 2>&1) && return 0
+  grep -q 'HTTP 404' <<< "$out" && return 1
+  echo "gh api failed looking up tag $1: $out" >&2; exit 2
+}
+
 evidence=""
 counter=0
 while IFS=$'\t' read -r id event branch status conclusion attempt; do
@@ -36,13 +45,16 @@ while IFS=$'\t' read -r id event branch status conclusion attempt; do
   else
     ok_branch=false
     case "$branch" in develop | rebase/*) case "$event" in push | workflow_dispatch | schedule) ok_branch=true ;; esac ;; esac
-    if [ "$allow_dispatch" = true ] && [ "$event" = workflow_dispatch ] && ! gh api "repos/$repo/git/ref/tags/$branch" > /dev/null 2>&1; then
+    if [ "$ok_branch" != true ] && [ "$allow_dispatch" = true ] && [ "$event" = workflow_dispatch ] && ! is_tag "$branch"; then
       ok_branch=true
     fi
     passed=$(awk -F'\t' '$1 == "Fork CI passed" { print $2 }' <<< "$jobs")
+    odd=$(awk -F'\t' '$2 == "cancelled" || $2 == "startup_failure" || $2 == "action_required" || $2 == "neutral" { printf "%s%s: %s", sep, $1, $2; sep = ", " }' <<< "$jobs")
     skipped=$(awk -F'\t' '$2 == "skipped" && $1 !~ /^Text catalog/ { printf "%s%s", sep, $1; sep = ", " }' <<< "$jobs")
     if [ "$ok_branch" != true ]; then note="not evidence, $event on $branch"
     elif [ "$status" != completed ]; then note="not evidence, $status"
+    elif [ "$conclusion" != success ]; then note="not evidence, run concluded $conclusion"
+    elif [ -n "$odd" ]; then note="not evidence, $odd"
     elif [ "$passed" != success ]; then note="not evidence, Fork CI passed: ${passed:-missing}"
     elif [ -n "$skipped" ]; then note="not evidence, skipped: $skipped"
     else note="evidence"; [ -n "$evidence" ] || evidence=$id

@@ -10,7 +10,10 @@ cat > "$t/bin/gh" <<'EOS'
 #!/bin/bash
 # runs.json: {"workflow_runs": [...]}; jobs-<run>-<attempt>.json: {"jobs": [...]}; tags.txt: tag names.
 case "$*" in
-  *git/ref/tags/*) all="$*"; tag=${all##*/git/ref/tags/}; grep -qx "$tag" "$FAKE/tags.txt" ;;
+  *git/ref/tags/*)
+    all="$*"; tag=${all##*/git/ref/tags/}
+    if [ "$tag" = boom ]; then echo "gh: Server Error (HTTP 500)" >&2; exit 1; fi
+    grep -qx "$tag" "$FAKE/tags.txt" || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
   *attempts/*/jobs*) cat "$FAKE/jobs-$(sed -E 's|.*runs/([0-9]+)/attempts/([0-9]+)/jobs.*|\1-\2|' <<< "$*").json" ;;
   *workflows/fork-ci.yml/runs*) cat "$FAKE/runs.json" ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
@@ -31,7 +34,10 @@ jobs() {
   printf '%s\n' "$@" | jq -R 'split("=") | {name: .[0], conclusion: (if .[1] == "" then null else .[1] end)}' |
     jq -s '{jobs: .}' > "$t/jobs-$id-$attempt.json"
 }
-GREEN=("Scope=success" "Clippy (ubuntu-latest)=success" "Rust tests (windows-latest 1/3)=success" "Text catalog=skipped" "Fork CI passed=success")
+# Job set of a full run (run 46371355566, attempt 2).
+GREEN=("Rust tests (ubuntu-22.04)=success" "Rust tests (windows-latest 1/3)=success" "Rust tests (windows-latest 2/3)=success" "Rust tests (windows-latest 3/3)=success" "Rust tests (macos-latest)=success" "E2E (1/4)=success" "E2E (2/4)=success" "E2E (3/4)=success" "E2E (4/4)=success" "Remote server (linux musl)=success" "Upstream ci.yml unchanged=success" "Cargo deny=success" "Frontend static checks=success" "Frontend tests (1/3)=success" "Frontend tests (2/3)=success" "Frontend tests (3/3)=success" "Clippy (windows-latest)=success" "Clippy (ubuntu-22.04)=success" "Plugins (SDK, official, fixtures)=success" "Scope=success" "Auto-rebase precheck scenarios=success" "Text catalog=skipped" "Fork CI passed=success")
+# green_but <name=conclusion>: GB = the full set with one job replaced.
+green_but() { local j; GB=(); for j in "${GREEN[@]}"; do [ "${j%%=*}" = "${1%%=*}" ] || GB+=("$j"); done; GB+=("$1"); }
 # check <label> <want exit> [script args...]
 check() {
   local label=$1 want=$2; shift 2
@@ -81,6 +87,15 @@ reset; run 1 schedule develop completed success 1; jobs 1 1 "${GREEN[@]}"
 check "schedule on develop" 0
 reset; run 1 schedule feature/x completed success 1; jobs 1 1 "${GREEN[@]}"
 check "schedule on another branch" 1
+
+reset; run 1 push rebase/v1 completed success 1; green_but "Rust tests (macos-latest)=cancelled"; jobs 1 1 "${GB[@]}"
+check "cancelled shard with a green Fork CI passed" 1
+reset; run 1 push rebase/v1 completed success 1; green_but "E2E (1/4)=startup_failure"; jobs 1 1 "${GB[@]}"
+check "startup_failure job" 1
+reset; run 1 push rebase/v1 completed failure 1; jobs 1 1 "${GREEN[@]}"
+check "run concluded failure without a failure job" 1
+reset; run 1 workflow_dispatch boom completed success 1; jobs 1 1 "${GREEN[@]}"
+check "tag lookup fails with a non-404 error" 2 --allow-dispatch
 
 reset
 check "no run at all" 1
