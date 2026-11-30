@@ -1630,7 +1630,8 @@ async fn invoke_reply(peer: &Peer, call: Invoke, entries_timeout: std::time::Dur
 /// `DocDirty` without `version` and `WorkspaceEditApplied` without `moves`, and the event would be
 /// dropped. Its dirty flag still arrives, at version 0; its clean flag stays dropped, as a clean at 0
 /// would never match and would keep the save reply from clearing it. Its workspace edits arrive
-/// without moves: it never sent them.
+/// without moves: it never sent them. A server from before upstream 6884 (v0.1.55-fork.3 and
+/// older) sends `DocDiskConflict` without `deleted`.
 fn with_old_server_defaults(mut params: Value) -> Value {
     if let Some(event) = params.get_mut("event").and_then(Value::as_object_mut) {
         match event.get("type").and_then(Value::as_str) {
@@ -1639,6 +1640,10 @@ fn with_old_server_defaults(mut params: Value) -> Value {
             }
             Some("workspaceEditApplied") => {
                 event.entry("moves").or_insert(Value::Array(Vec::new()));
+            }
+            // Before upstream 6884 a conflict was always a changed file, never a deleted one.
+            Some("docDiskConflict") => {
+                event.entry("deleted").or_insert(Value::Bool(false));
             }
             _ => {}
         }
@@ -1675,6 +1680,14 @@ mod tests {
         assert!(matches!(m.event, ide_core::IdeEvent::DocDirty { dirty: true, version: 0, .. }), "{:?}", m.event);
         let clean = serde_json::json!({"window": null, "event": {"type": "docDirty", "doc": 7, "dirty": false}});
         assert!(serde_json::from_value::<EventMessage>(with_old_server_defaults(clean)).is_err());
+    }
+
+    #[test]
+    fn a_disk_conflict_from_a_server_without_deleted_still_arrives() {
+        let params =
+            serde_json::json!({"window": null, "event": {"type": "docDiskConflict", "doc": 7, "path": "/p/a.rs"}});
+        let m: EventMessage = serde_json::from_value(with_old_server_defaults(params)).unwrap();
+        assert!(matches!(m.event, ide_core::IdeEvent::DocDiskConflict { deleted: false, .. }), "{:?}", m.event);
     }
 
     #[test]
