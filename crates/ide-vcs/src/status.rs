@@ -342,19 +342,6 @@ fn is_partial_clone(repo: &gix::Repository) -> bool {
         || repo.remote_names().iter().any(|name| enabled(&format!("remote.{name}.promisor")))
 }
 
-/// [`is_partial_clone`] as git reads the repository's config. In Restricted Mode `r.gix()`
-/// leaves the repository's config out, so gitoxide cannot tell; these keys only describe
-/// the clone, and reading them runs nothing.
-fn is_partial_clone_per_git(r: &Repo) -> bool {
-    let pattern = r"^(extensions\.partialclone|remote\..*\.promisor)$";
-    let Ok(out) = crate::cli::run(r.root(), &["config", "--get-regexp", pattern], None) else { return false };
-    String::from_utf8_lossy(&out.stdout).lines().any(|line| match line.split_once(' ') {
-        Some(("extensions.partialclone", _)) => true,
-        Some((_, value)) => matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "on" | "1"),
-        None => false,
-    })
-}
-
 /// `git status --porcelain=v2`: what git lists, unreadable directories skipped.
 /// In Restricted Mode git compares content without the repository's clean/process
 /// filters and doesn't ask submodules for their own status (which runs their config).
@@ -365,18 +352,10 @@ fn cli_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
     args.extend(network.iter().map(String::as_str));
     // No index lock: no stat refresh write-back, so no index change for the watcher to report.
     args.extend(["--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=all"]);
-    // Rename detection reads blobs a partial clone may not have; git would fetch them
-    // from the promisor remote (or fail with exit 128 when it is unreachable), and a
-    // background refresh must never use the network.
-    if is_partial_clone_per_git(r) {
-        args.push("--no-renames");
-    }
     if !crate::execution_allowed() {
         args.push("--ignore-submodules=dirty");
     }
-    let [no_locks] = read_only();
-    let out =
-        crate::cli::run_env(r.root(), &args, None, &[no_locks, ("GIT_NO_LAZY_FETCH", std::ffi::OsStr::new("1"))])?;
+    let out = run_status(r, args)?;
     Ok(parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), ignored))
 }
 
@@ -387,8 +366,7 @@ fn cli_status_paths(r: &Repo, ignored: &IgnoredNames, paths: &[String]) -> IdeRe
     let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
     let network = network_args(r);
     args.extend(network.iter().map(String::as_str));
-    // The same rules as the full read: no index lock, and no rename detection or lazy fetch
-    // in a partial clone (a watcher-driven refresh must never use the network).
+    // The same rules as the full read: no index lock.
     args.extend([
         "--no-optional-locks",
         "--literal-pathspecs",
@@ -397,17 +375,12 @@ fn cli_status_paths(r: &Repo, ignored: &IgnoredNames, paths: &[String]) -> IdeRe
         "-z",
         "--untracked-files=all",
     ]);
-    if is_partial_clone_per_git(r) {
-        args.push("--no-renames");
-    }
     if !crate::execution_allowed() {
         args.push("--ignore-submodules=dirty");
     }
     args.push("--");
     args.extend(paths.iter().map(String::as_str));
-    let [no_locks] = read_only();
-    let out =
-        crate::cli::run_env(r.root(), &args, None, &[no_locks, ("GIT_NO_LAZY_FETCH", std::ffi::OsStr::new("1"))])?;
+    let out = run_status(r, args)?;
     Ok(parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), ignored))
 }
 
