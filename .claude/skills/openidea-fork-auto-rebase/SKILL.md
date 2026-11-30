@@ -312,9 +312,18 @@ osascript -e "tell application \"System Events\" to tell (first process whose un
 
 「上游 main 有沒有」要寫查的方法（上游 run id、在 `origin/main` 讀到的 `檔案:行`）；沒查證的寫「推論，未重現」。
 
-**盤點**：與 CI 同時做，不擋任何一步。`git log --no-merges --format='%h %s' vNEW..HEAD` 的每一個 fork commit 列成 `| commit | 改了什麼 | 分類 | 理由 |`，分類是：上游已有同等修正可丟／真 bug 可送上游／效能可送上游／使用者客製不送（ClipCode、設定同步、Share Project 暫存提示、更新程式鏈、macOS 視窗 Tab，以及 FORK.md 標為 the user's call 的）／UI 或行為取捨要開 issue 問。commit 多時依範圍平行派 Sonnet 子代理，各自只讀、不跑 cargo。只看標題與 stat 的分類要標「初稿」；「上游已有可丟」要對照到上游的 commit 或 `檔案:行`，這一輪不據此丟任何 commit。
+**盤點**：與 CI 同時做，不擋任何一步。`git log --no-merges --format='%h %s' vNEW..HEAD` 的每一個 fork commit 列成 `| commit | 改了什麼 | 分類 | 理由 |`，分類是：上游已有同等修正可丟／真 bug 可送上游／效能可送上游／使用者客製不送（ClipCode、設定同步、Share Project 暫存提示、更新程式鏈、macOS 視窗 Tab，以及 FORK.md 標為 the user's call 的）／待驗證（可能可送，缺下面某一條證據）／試過不送（main 無從重現或量不到效益，附理由）／UI 或行為取捨要開 issue 問。commit 多時依範圍平行派 Sonnet 子代理，各自只讀、不跑 cargo；下面的四條標準與風險訊號原文貼進每個子代理的派工內容。只看標題與 stat 的分類要標「初稿」；「上游已有可丟」要對照到上游的 commit 或 `檔案:行`，這一輪不據此丟任何 commit。
 
-省 token 的做法：上一份盤點（同資料夾最新的 `fork-inventory-*.md`）裡有、這一輪 `git range-diff --no-color OB..OT NB..NT` 標 `=`（patch 沒變）的 commit，沿用上一輪的分類與理由，分類欄後面註明「沿用 <上一份檔名>」；`!`、`>`（新增或改過）與上一份沒有的 commit 才重新分類。`=` 的 commit 若上一輪分類是「上游已有可丟」或「真 bug 可送上游」，仍要對 NB 重查一次：上游這一版可能剛好收了同等修正。CLEAN、MECHANICAL 沒跑第 3b 步，也照這條指令自己算 range-diff。
+「真 bug／效能可送上游」是 worker 直接認領開工的清單，四條都成立才標，缺一條標「待驗證」並在理由寫缺哪條、怎麼查。2026-11-30 那份盤點標了 133 個 commit 可送，兩個佇列認領 27 組，送出 8 個 PR；沒送的 19 組裡 3 組上游已修、1 組屬安全類、7 組在 main 沒東西可修或量不到效益，8 組被審查找到比 main 差的路徑或效益站不住，多半在動工幾小時後才發現。四條擋的是「main 沒東西可修或量不到效益」這類，被審查擋下的那類靠最後一段的風險訊號：
+
+1. **理由寫的是 NB 上看得到的症狀與機制**（`NB 檔案:行` 做了什麼、使用者看到什麼），或 NB 上紅的測試／CI。「NB 無 <fork 的函式／快取／判斷>」「共用程式」「效能修正」只說明 fork 多了東西，不是 bug 證據。送出的 PR 多半有前者，例如「store.ts 結果一到就視為結束，8 KiB 以上訊息後到會被丟」。
+2. **修正不依賴 fork 自己的其他改動**：用 `git show <commit>` 看它碰到的函式、型別在 NB 存不存在。d78b51205 依賴 fork 專有的 `on_closed`，b453aa115 最佳化的是 fork 才有的檔案歷史快取，在 NB 都無從重現。修 fork 新增功能的 fixup（例如 090eb760e 修 c21d71748 新增的佇列）跟著主 commit 走，不另列。
+3. **效能項有 NB 成本的估計，而且使用者感受得到**：寫出 NB 在實際規模下慢多少（例如「92k commit 每次 0.5 s」），並確認 NB 沒有已經限住成本的機制（輪詢間隔、大小上限、debounce）。60221e578 在 NB 最多省 20 ms（NB 每 20 ms 輪詢一次）；只影響 dev bundle 的（7cd435baa）不算可送。估不出數字就標待驗證。
+4. **不是改維護者選定的預設或取捨**：調參數（281cd70ec 的 jdtls heap 比例，上游 #1137 選的值）、新增通知或選項屬「取捨要開 issue 問」。
+
+另外在理由註明風險訊號，讓 worker 先估工時：fork 裡已有 3 個以上後續修正的（Java Rename 組 7 個 commit、jdtls 組 11 個），或改並發、計數、快照這類狀態語意的，送上游時審查最容易找到「比 main 差」的路徑（2026-11-30 那輪被 Fable 擋下的組多半屬這類）。
+
+省 token 的做法：上一份盤點（同資料夾最新的 `fork-inventory-*.md`）裡有、這一輪 `git range-diff --no-color OB..OT NB..NT` 標 `=`（patch 沒變）的 commit，沿用上一輪的分類與理由，分類欄後面註明「沿用 <上一份檔名>」；`!`、`>`（新增或改過）與上一份沒有的 commit 才重新分類。`=` 的 commit 若上一輪分類是「上游已有可丟」或「真 bug 可送上游」，仍要對 NB 重查一次：上游這一版可能剛好收了同等修正；沿用的「可送上游」理由不符合上面四條就改標待驗證。同資料夾佇列結果紀錄（`*-results.md`）裡已跳過或被擋下的 commit 依原因改分類：上游已修 → 上游已有可丟；調參數或新功能 → 取捨要開 issue 問；main 無從重現、量不到效益或量過不建議續做 → 試過不送，理由抄結果紀錄；被審查擋下但留了續做方向 → 待驗證，附保留分支與續做方向。安全類不進可送或待驗證，只寫「安全類，見使用者決定」。CLEAN、MECHANICAL 沒跑第 3b 步，也照這條指令自己算 range-diff。
 
 盤點檔開頭寫它對應的 NT；第 7 步之前補到最終 HEAD（之後才加的修正 commit 也分類）。PR 留言、release notes 與 Bark 不貼整張表：第 7 步細節寫檔案路徑與候選數量。寫進 PR 或 issue 時，上游的 issue／PR 編號放反引號（`` `l0ng-ai/openidea#<n>` ``）。
 
