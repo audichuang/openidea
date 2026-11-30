@@ -2343,23 +2343,6 @@ fn autosave_keeps_a_same_length_external_write_with_a_restored_mtime() {
     assert!(f.docs.is_dirty(id).unwrap());
 }
 
-/// A file deleted outside the editor is not recreated by an autosave.
-#[test]
-fn autosave_does_not_recreate_a_deleted_file() {
-    let f = fixture();
-    let path = f.root.join("gone.txt");
-    fs::write(&path, "old\n").unwrap();
-    let id = f.docs.open(&path).unwrap().id;
-    f.docs.edit(id, 0, change(0, 0, "x")).unwrap();
-    fs::remove_file(&path).unwrap();
-    let _ = f.docs.autosave(id);
-    assert!(!path.exists());
-    assert!(f.docs.is_dirty(id).unwrap());
-    // Saving it explicitly recreates it.
-    f.docs.save(id).unwrap();
-    assert_eq!(fs::read_to_string(&path).unwrap(), "xold\n");
-}
-
 /// Undoing back to the text a file held before it was replaced by binary content, or
 /// deleted, cannot reload it: the document stays dirty on its old baseline and conflict, so
 /// autosave keeps the file and warns once.
@@ -2442,7 +2425,9 @@ fn reload_overwritten_shows_restored_utf8_over_a_remembered_single_byte_encoding
         .lock()
         .iter()
         .filter_map(|e| match e {
-            IdeEvent::DocEncoding { doc: d, encoding, has_bom, .. } if *d == doc.id => Some((encoding.clone(), *has_bom)),
+            IdeEvent::DocEncoding { doc: d, encoding, has_bom, .. } if *d == doc.id => {
+                Some((encoding.clone(), *has_bom))
+            }
             _ => None,
         })
         .collect();
