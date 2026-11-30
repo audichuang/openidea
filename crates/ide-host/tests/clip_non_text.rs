@@ -64,7 +64,7 @@ fn init_repo(root: &Path) {
 #[test]
 fn settings_carry_the_non_text_limit() {
     let default = ide_core::settings::ClipCodeSettings::default();
-    assert_eq!(clip_settings(&default).max_non_text_file_size_kb, 2048.0);
+    assert_eq!(clip_settings(&default).max_non_text_file_size_kb, 30_720.0);
     let small = ide_core::settings::ClipCodeSettings { max_non_text_file_size_kb: 1, ..default };
     assert_eq!(clip_settings(&small).max_non_text_file_size_kb, 1.0);
 }
@@ -256,13 +256,13 @@ fn exclude_with_only_a_size_placeholder_is_nothing_to_copy() {
     fs::write(root.join("d/big.txt"), "x".repeat(700 * 1024)).unwrap();
     fs::write(root.join("d/logo.png"), png()).unwrap();
     let source = ClipCopySource::Files { paths: vec![root.join("d")] };
-    let settings = Settings::default();
+    let settings = Settings { max_file_size_kb: 500.0, max_non_text_file_size_kb: 2048.0, ..Settings::default() };
 
     let err = copy(&root, source, &settings).unwrap_err();
     assert!(err.to_string().contains("Nothing to copy"), "{err}");
 }
 
-/// The 50 MiB cap is measured on the LF payload the copy side capped, so CRLF line ends added by a
+/// The 256 MiB cap is measured on the LF payload the copy side capped, so CRLF line ends added by a
 /// clipboard pipe do not turn a payload that fit into a refusal.
 #[test]
 fn paste_cap_ignores_crlf_growth() {
@@ -276,11 +276,11 @@ fn paste_cap_ignores_crlf_growth() {
 
     let res = paste_preview_into(&root, None, &[], &crlf, false, &[], &settings);
     if let Err(e) = res {
-        assert!(!e.to_string().contains("more than 50 MiB"), "{e}");
+        assert!(!e.to_string().contains("more than 256 MiB"), "{e}");
     }
     let lf = "a".repeat(cap + 1);
     let e = paste_preview_into(&root, None, &[], &lf, false, &[], &settings).unwrap_err();
-    assert!(e.to_string().contains("more than 50 MiB"), "{e}");
+    assert!(e.to_string().contains("more than 256 MiB"), "{e}");
 }
 
 /// Only a CR that a parser would drop (one before an LF) is forgiven; lone CRs stay in the content
@@ -292,7 +292,7 @@ fn paste_cap_counts_lone_cr() {
     let cap = ide_clip::transfer::CLIPBOARD_PAYLOAD_MAX;
     let text = format!("// file: a.txt\nx{}\n", "\r".repeat(cap + 1024));
     let e = paste_preview_into(&root, None, &[], &text, false, &[], &Settings::default()).unwrap_err();
-    assert!(e.to_string().contains("more than 50 MiB"), "{e}");
+    assert!(e.to_string().contains("more than 256 MiB"), "{e}");
 }
 
 /// A folder with one readable file and three entries the export refuses (a mode-000 file, a dangling
@@ -452,12 +452,7 @@ fn a_directly_selected_symlinked_folder_is_not_followed() {
     }
 }
 
-fn limit_settings(n: f64) -> Settings {
-    Settings { set_max_file_count: true, file_count_limit: n, ..Settings::default() }
-}
-
-/// Folder `d2` (2 carried non-text files, 1 text file, 4 size placeholders) and folder `d4` (40 images)
-/// under a limit of 30, as the testers copied them.
+/// Folder `d2` (2 carried non-text files, 1 text file, 4 size placeholders) and folder `d4` (40 images).
 fn d2_d4() -> (tempfile::TempDir, PathBuf) {
     let (tmp, root) = dir();
     let d2 = root.join("d2");
@@ -482,19 +477,19 @@ fn d2_d4() -> (tempfile::TempDir, PathBuf) {
 }
 
 /// The dialog (Exclude result) describes exactly what Include carries and what its notice reports, also
-/// when size placeholders sit inside the file-count window (required case 15).
+/// when size placeholders sit alongside non-text files.
 #[test]
 fn the_dialog_numbers_equal_the_include_payload_with_size_placeholders() {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (_tmp, root) = d2_d4();
-    let settings = limit_settings(30.0);
+    let settings = Settings { max_file_size_kb: 500.0, max_non_text_file_size_kb: 2048.0, ..Settings::default() };
     let src = || ClipCopySource::Files { paths: vec![root.join("d2"), root.join("d4")] };
     let exclude = copy_with(&root, src(), &settings, ClipNonTextMode::Exclude).unwrap();
     let include = copy_with(&root, src(), &settings, ClipNonTextMode::Include).unwrap();
     let (e, i) = (&exclude.non_text, &include.non_text);
     assert_eq!(e.count, include.non_text_copied, "dialog count vs Include payload: {e:?} / {include:?}");
     assert_eq!(e.count, i.count);
-    assert_eq!(e.limit_left_out, i.limit_left_out, "left out: dialog vs Include notice");
+    assert_eq!(e.count, 42);
     assert_eq!(e.files.len(), 10);
     assert_eq!(
         e.files.iter().map(|f| &f.path).collect::<Vec<_>>(),

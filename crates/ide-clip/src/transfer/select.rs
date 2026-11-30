@@ -142,8 +142,9 @@ pub struct CopyOutcome {
     /// Files left out: unreadable, over the size limit, or a name a folder
     /// walk could not carry.
     pub skipped: usize,
-    /// The file limit cut the copy short.
-    pub truncated: bool,
+    /// Raw size in bytes of the largest carried file.
+    #[serde(default)]
+    pub largest_file_bytes: u64,
     /// Non-text files carried as Base64 (Include only); also in `copied`.
     #[serde(default)]
     pub non_text_files: usize,
@@ -167,24 +168,19 @@ pub struct CopyReport {
     /// The folder walk's refusals that were unportable names or symlinked folders: part of `outcome.skipped`,
     /// not of `skipped_unreadable`.
     pub skip_detail: WalkRefusals,
-    pub file_limit_reached: bool,
 }
 
 /// The copy engine for a selection, shared by the desktop app, a remote
-/// worker and the local CLI: expands folders in progressively doubling
-/// batches starting at `file_limit` (so files a filter later excludes
-/// cannot hide the eligible ones behind the first batch, exactly as
-/// [`plan_export_expanding`] does), in input order — the TS copy layout —
-/// plans the payload (at most [`super::CLIPBOARD_PAYLOAD_MAX`]), runs
-/// `hold` (an e2e hook), and checks the sources did not change meanwhile.
+/// worker and the local CLI: expands folders in input order — the TS copy
+/// layout — plans the payload (at most [`super::CLIPBOARD_PAYLOAD_MAX`]),
+/// runs `hold` (an e2e hook), and checks the sources did not change meanwhile.
 pub fn copy_selection(
     sel: ExportSelection,
     settings: &Settings,
-    file_limit: usize,
     opts: &RunOptions,
     hold: impl FnOnce(&ExportPlan),
 ) -> Result<CopyOutcome, TransferError> {
-    match copy_selection_detailed(sel, settings, file_limit, opts, hold) {
+    match copy_selection_detailed(sel, settings, opts, hold) {
         Ok(report) => Ok(report.outcome),
         // Every file under the folders was skipped: the wire answer is an
         // empty copy with one skip, not an error.
@@ -196,7 +192,7 @@ pub fn copy_selection(
             words: 0,
             tokens: 0,
             skipped: 1,
-            truncated: false,
+            largest_file_bytes: 0,
             non_text_files: 0,
             non_text: Default::default(),
         }),
@@ -211,69 +207,35 @@ pub fn copy_selection(
 pub fn copy_selection_detailed(
     sel: ExportSelection,
     settings: &Settings,
-    file_limit: usize,
     opts: &RunOptions,
     hold: impl FnOnce(&ExportPlan),
 ) -> Result<CopyReport, TransferError> {
     let cancel = opts.cancel.clone().unwrap_or_default();
-    // Expands in doubling batches, as `plan_export_expanding` plans: when
-    // a batch truncates, the prefix alone answers if the file limit is
-    // already reached; otherwise the next batch doubles, because the items
-    // this prefix plans away (a filter's exclusions) say nothing about
-    // what the rest of the folder holds.
-    let mut limit = file_limit;
-    let (expanded, plan) = loop {
-        let expanded = expand_folder_items_inner(sel.clone(), limit, &cancel, true)?;
-        if expanded.sel.items.is_empty() {
-            // Every selected file was skipped: nothing is copied, and the refusals are named.
-            let walk_unreadable = expanded.skipped - expanded.detail.unportable - expanded.detail.symlink_dirs;
-            return Ok(CopyReport {
-                outcome: CopyOutcome {
-                    payload: String::new(),
-                    copied: 0,
-                    chars: 0,
-                    lines: 0,
-                    words: 0,
-                    tokens: 0,
-                    skipped: expanded.skipped,
-                    truncated: false,
-                    non_text_files: 0,
-                    non_text: Default::default(),
-                },
-                files: Vec::new(),
-                skipped_file_size: 0,
-                skipped_unreadable: walk_unreadable,
-                skipped_unreadable_paths: expanded.skipped_paths,
-                skip_detail: expanded.detail,
-                file_limit_reached: false,
-            });
-        }
-        if !expanded.truncated {
-            let plan = super::plan_export_with(&expanded.sel, settings, Some(super::CLIPBOARD_PAYLOAD_MAX), opts)?;
-            break (expanded, plan);
-        }
-        let trunc_idx = expanded.truncated_at.unwrap_or(expanded.sel.items.len());
-        let prefix_items = expanded.sel.items[..trunc_idx].to_vec();
-        match sel.with_items(prefix_items) {
-            Ok(prefix_sel) => {
-                match super::plan_export_with(&prefix_sel, settings, Some(super::CLIPBOARD_PAYLOAD_MAX), opts) {
-                    Ok(plan) if plan.file_limit_reached => break (expanded, plan),
-                    Ok(_) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-            Err(TransferError::EmptySelection) => {}
-            Err(e) => return Err(e),
-        }
-        if limit == usize::MAX {
-            let plan = super::plan_export_with(&expanded.sel, settings, Some(super::CLIPBOARD_PAYLOAD_MAX), opts)?;
-            break (expanded, plan);
-        }
-        limit = limit.saturating_mul(2);
-    };
-    let mut plan = plan;
-    // The walk stopped at the limit: files it never listed are left out too.
-    plan.non_text.limit_left_out_lower_bound |= expanded.truncated;
+    let expanded = expand_folder_items_inner(sel, usize::MAX, &cancel, true)?;
+    if expanded.sel.items.is_empty() {
+        // Every selected file was skipped: nothing is copied, and the refusals are named.
+        let walk_unreadable = expanded.skipped - expanded.detail.unportable - expanded.detail.symlink_dirs;
+        return Ok(CopyReport {
+            outcome: CopyOutcome {
+                payload: String::new(),
+                copied: 0,
+                chars: 0,
+                lines: 0,
+                words: 0,
+                tokens: 0,
+                skipped: expanded.skipped,
+                largest_file_bytes: 0,
+                non_text_files: 0,
+                non_text: Default::default(),
+            },
+            files: Vec::new(),
+            skipped_file_size: 0,
+            skipped_unreadable: walk_unreadable,
+            skipped_unreadable_paths: expanded.skipped_paths,
+            skip_detail: expanded.detail,
+        });
+    }
+    let plan = super::plan_export_with(&expanded.sel, settings, Some(super::CLIPBOARD_PAYLOAD_MAX), opts)?;
     let skipped = plan.skipped_unreadable_count + plan.skipped_file_size_count + expanded.skipped;
     // `expanded.skipped` also counts unportable names and symlinked folders: not unreadable.
     let walk_unreadable = expanded.skipped - expanded.detail.unportable - expanded.detail.symlink_dirs;
@@ -294,7 +256,7 @@ pub fn copy_selection_detailed(
                 words: 0,
                 tokens: 0,
                 skipped,
-                truncated: false,
+                largest_file_bytes: 0,
                 non_text_files: 0,
                 non_text: plan.non_text.clone(),
             },
@@ -303,7 +265,6 @@ pub fn copy_selection_detailed(
             skipped_unreadable: plan.skipped_unreadable_count + walk_unreadable,
             skipped_unreadable_paths: unreadable_paths,
             skip_detail: expanded.detail,
-            file_limit_reached: plan.file_limit_reached,
         });
     }
     hold(&plan);
@@ -316,7 +277,7 @@ pub fn copy_selection_detailed(
             words: plan.stats.words,
             tokens: plan.stats.tokens,
             skipped,
-            truncated: expanded.truncated || plan.file_limit_reached,
+            largest_file_bytes: plan.largest_file_bytes,
             payload: plan.payload,
             non_text_files: plan.non_text_file_count,
             non_text: plan.non_text.clone(),
@@ -326,7 +287,6 @@ pub fn copy_selection_detailed(
         skipped_unreadable: plan.skipped_unreadable_count + walk_unreadable,
         skipped_unreadable_paths: unreadable_paths,
         skip_detail: expanded.detail,
-        file_limit_reached: plan.file_limit_reached,
     })
 }
 
@@ -487,16 +447,8 @@ fn expand_folder_items_inner(
     Ok(FolderExpansion { sel, skipped, skipped_paths, detail, truncated, truncated_at })
 }
 
-/// Plans an export by expanding folder items in progressively doubling batches,
-/// avoiding traversing the entire directory tree when a file count limit is active.
-///
-/// Uses input-order folder expansion so that files keep their first occurrence
-/// in input order matching the CLI / TS copy contract.
-///
-/// When an expansion batch is truncated by budget, only the prefix of items up to
-/// the truncation point (`truncated_at`) is planned, ensuring that any subsequent
-/// picked items sorting after the truncated folder cannot trigger a premature
-/// `file_limit_reached` before the folder's earlier files are traversed.
+/// Plans an export by expanding folder items in input order with no batch limit,
+/// matching the CLI / TS copy contract.
 pub fn plan_export_expanding(
     sel: &ExportSelection,
     settings: &Settings,
@@ -504,45 +456,13 @@ pub fn plan_export_expanding(
     opts: &RunOptions,
     cancel: &CancelToken,
 ) -> Result<(ExportPlan, usize), TransferError> {
-    let mut limit = if settings.set_max_file_count {
-        let count_limit = if settings.file_count_limit > 0.0 { settings.file_count_limit as usize } else { 0 };
-        64usize.max(4usize.saturating_mul(count_limit))
-    } else {
-        usize::MAX
-    };
-
     let mut plan_opts = opts.clone();
     if plan_opts.cancel.is_none() {
         plan_opts.cancel = Some(cancel.clone());
     }
-
-    loop {
-        let expanded = expand_folder_items_in_input_order(sel.clone(), limit, cancel)?;
-        if !expanded.truncated {
-            let plan = super::plan_export_with(&expanded.sel, settings, max_payload, &plan_opts)?;
-            return Ok((plan, expanded.skipped));
-        }
-
-        let trunc_idx = expanded.truncated_at.unwrap_or(expanded.sel.items.len());
-        let prefix_items = expanded.sel.items[..trunc_idx].to_vec();
-        match sel.with_items(prefix_items) {
-            Ok(prefix_sel) => match super::plan_export_with(&prefix_sel, settings, max_payload, &plan_opts) {
-                Ok(plan) if plan.file_limit_reached => {
-                    return Ok((plan, expanded.skipped));
-                }
-                Ok(_) => {}
-                Err(e) => return Err(e),
-            },
-            Err(TransferError::EmptySelection) => {}
-            Err(e) => return Err(e),
-        }
-
-        if limit == usize::MAX {
-            let plan = super::plan_export_with(&expanded.sel, settings, max_payload, &plan_opts)?;
-            return Ok((plan, expanded.skipped));
-        }
-        limit = limit.saturating_mul(2);
-    }
+    let expanded = expand_folder_items_in_input_order(sel.clone(), usize::MAX, cancel)?;
+    let plan = super::plan_export_with(&expanded.sel, settings, max_payload, &plan_opts)?;
+    Ok((plan, expanded.skipped))
 }
 
 /// Selection generated from user paths.
@@ -904,16 +824,9 @@ mod tests {
             value: "*skip*".to_string(),
             enabled: true,
         };
-        let settings = Settings {
-            use_filters: true,
-            filter_rules: vec![filter],
-            set_max_file_count: true,
-            file_count_limit: 30.0,
-            ..Settings::default()
-        };
+        let settings = Settings { use_filters: true, filter_rules: vec![filter], ..Settings::default() };
 
-        // 1. With file count limit active:
-        let (batched_plan, batched_skipped) =
+        let (expanded_plan, expanded_skipped) =
             plan_export_expanding(&path_sel.sel, &settings, None, &RunOptions::default(), &cancel).unwrap();
 
         let unbounded_expansion = expand_folder_items(path_sel.sel.clone(), usize::MAX, &cancel).unwrap();
@@ -921,45 +834,17 @@ mod tests {
             crate::transfer::plan_export_with(&unbounded_expansion.sel, &settings, None, &RunOptions::default())
                 .unwrap();
 
-        assert_eq!(batched_plan.files, unbounded_plan.files);
-        assert_eq!(batched_plan.payload, unbounded_plan.payload);
-        assert_eq!(batched_plan.copied_file_count, unbounded_plan.copied_file_count);
-        assert_eq!(batched_plan.file_limit_reached, unbounded_plan.file_limit_reached);
-        assert!(batched_plan.file_limit_reached);
-        assert_eq!(batched_plan.copied_file_count, 30);
-        assert_eq!(batched_skipped, 0);
-
-        // 2. With limit off:
-        let mut settings_no_limit = settings.clone();
-        settings_no_limit.set_max_file_count = false;
-
-        let (batched_plan_nl, _) =
-            plan_export_expanding(&path_sel.sel, &settings_no_limit, None, &RunOptions::default(), &cancel).unwrap();
-
-        let unbounded_plan_nl = crate::transfer::plan_export_with(
-            &unbounded_expansion.sel,
-            &settings_no_limit,
-            None,
-            &RunOptions::default(),
-        )
-        .unwrap();
-
-        assert_eq!(batched_plan_nl.files, unbounded_plan_nl.files);
-        assert_eq!(batched_plan_nl.payload, unbounded_plan_nl.payload);
-        assert_eq!(batched_plan_nl.copied_file_count, unbounded_plan_nl.copied_file_count);
-        assert_eq!(batched_plan_nl.file_limit_reached, unbounded_plan_nl.file_limit_reached);
-        assert!(!batched_plan_nl.file_limit_reached);
-        assert_eq!(batched_plan_nl.copied_file_count, 65);
+        assert_eq!(expanded_plan.files, unbounded_plan.files);
+        assert_eq!(expanded_plan.payload, unbounded_plan.payload);
+        assert_eq!(expanded_plan.copied_file_count, unbounded_plan.copied_file_count);
+        assert_eq!(expanded_plan.copied_file_count, 65);
+        assert_eq!(expanded_skipped, 0);
     }
 
     #[test]
     fn copy_selection_expands_past_an_excluded_prefix() {
         use crate::settings::{FilterAction, FilterRule, FilterType};
 
-        // A folder whose first 70 files the filter excludes and whose one
-        // eligible file sorts last: one expansion at the initial batch
-        // never reaches it, so the copy must double the batch, exactly as
-        // `plan_export_expanding` does for a local CLI copy.
         let dir = tempfile::tempdir().unwrap();
         let sub = dir.path().join("sub");
         std::fs::create_dir_all(&sub).unwrap();
@@ -978,7 +863,7 @@ mod tests {
             ..Settings::default()
         };
         let sel = selection_from_paths(dir.path(), dir.path(), &[PathBuf::from("sub")]).unwrap().sel;
-        let out = copy_selection(sel, &settings, 64, &RunOptions::default(), |_| {}).unwrap();
+        let out = copy_selection(sel, &settings, &RunOptions::default(), |_| {}).unwrap();
         assert_eq!(out.copied, 1, "the eligible file is copied");
         assert!(out.payload.contains("zz.txt"), "{}", out.payload);
         assert!(!out.payload.contains("skip_"), "{}", out.payload);
@@ -1052,27 +937,22 @@ mod tests {
         let planned: Vec<&str> = plan.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(planned, ["pkg/keep.txt"], "the plan excludes pkg/src/secret.rs by the folder-relative rule");
 
-        let out = copy_selection(sel, &settings, 64, &RunOptions::default(), |_| {}).unwrap();
+        let out = copy_selection(sel, &settings, &RunOptions::default(), |_| {}).unwrap();
         assert!(!out.payload.contains("secret.rs"), "{}", out.payload);
         assert!(out.payload.contains("keep.txt"), "{}", out.payload);
         assert_eq!(out.copied, 1);
     }
 
     #[test]
-    fn test_plan_export_expanding_folder_truncation_prefix_matches_unbounded() {
+    fn test_plan_export_expanding_copies_all_text_files_past_binary_folder() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        // Folder a_bin sorting before b files
         let a_bin = root.join("a_bin");
         std::fs::create_dir_all(&a_bin).unwrap();
-        // 100 binary files in a_bin that consume expansion budget but are skipped by plan_export_with
         for i in 0..100 {
             std::fs::write(a_bin.join(format!("bin_{i:03}.bin")), [0u8, 1, 2]).unwrap();
         }
-        // 1 valid text file at the end of a_bin
         std::fs::write(a_bin.join("zz.txt"), "valid text in a_bin\n").unwrap();
-
-        // 31 picked text files sorting after a_bin
         for i in 0..=30 {
             std::fs::write(root.join(format!("b{i:02}.txt")), format!("content b{i:02}\n")).unwrap();
         }
@@ -1080,10 +960,8 @@ mod tests {
         let path_sel = selection_from_paths(root, root, &[PathBuf::from(".")]).unwrap();
         let cancel = CancelToken::new();
         let settings = Settings::default();
-        assert!(settings.set_max_file_count);
-        assert_eq!(settings.file_count_limit, 30.0);
 
-        let (batched_plan, batched_skipped) =
+        let (expanded_plan, expanded_skipped) =
             plan_export_expanding(&path_sel.sel, &settings, None, &RunOptions::default(), &cancel).unwrap();
 
         let unbounded_expansion = expand_folder_items(path_sel.sel.clone(), usize::MAX, &cancel).unwrap();
@@ -1091,16 +969,13 @@ mod tests {
             crate::transfer::plan_export_with(&unbounded_expansion.sel, &settings, None, &RunOptions::default())
                 .unwrap();
 
-        assert_eq!(batched_plan.files, unbounded_plan.files);
-        assert_eq!(batched_plan.payload, unbounded_plan.payload);
-        assert_eq!(batched_plan.copied_file_count, unbounded_plan.copied_file_count);
-        assert_eq!(batched_plan.file_limit_reached, unbounded_plan.file_limit_reached);
-        assert!(batched_plan.file_limit_reached);
-        assert_eq!(batched_plan.copied_file_count, 30);
-        assert_eq!(batched_plan.files[0].path, "a_bin/zz.txt");
-        assert_eq!(batched_plan.files[1].path, "b00.txt");
-        assert_eq!(batched_plan.files[29].path, "b28.txt");
-        assert_eq!(batched_skipped, 0);
+        assert_eq!(expanded_plan.files, unbounded_plan.files);
+        assert_eq!(expanded_plan.payload, unbounded_plan.payload);
+        assert_eq!(expanded_plan.copied_file_count, 32);
+        assert_eq!(expanded_plan.files[0].path, "a_bin/zz.txt");
+        assert_eq!(expanded_plan.files[1].path, "b00.txt");
+        assert_eq!(expanded_plan.files[31].path, "b30.txt");
+        assert_eq!(expanded_skipped, 0);
     }
 
     #[cfg(unix)]

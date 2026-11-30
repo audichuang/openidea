@@ -405,8 +405,6 @@ pub struct ClipCodeSettings {
     /// Non-empty: written after a `// clipcode-end` line.
     pub post_text: String,
     pub add_extra_line_between_files: bool,
-    pub set_max_file_count: bool,
-    pub file_count_limit: u32,
     /// Larger files are copied as a "size exceeds limit" placeholder.
     #[serde(rename = "maxFileSizeKB")]
     pub max_file_size_kb: u32,
@@ -427,10 +425,8 @@ impl Default for ClipCodeSettings {
             pre_text: String::new(),
             post_text: String::new(),
             add_extra_line_between_files: true,
-            set_max_file_count: true,
-            file_count_limit: 30,
-            max_file_size_kb: 500,
-            max_non_text_file_size_kb: 2048,
+            max_file_size_kb: 30_720,
+            max_non_text_file_size_kb: 30_720,
             show_copy_notification: true,
             use_filters: false,
             use_include_filters: true,

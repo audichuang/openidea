@@ -206,6 +206,10 @@ impl ChunkTextScan {
         }
     }
 
+    pub(crate) fn is_non_text(&self) -> bool {
+        self.saw_nul || self.invalid
+    }
+
     pub(crate) fn finish(self) -> Option<NotText> {
         if self.saw_nul {
             Some(NotText::Binary)
@@ -218,30 +222,41 @@ impl ChunkTextScan {
 }
 
 /// An incomplete trailing sequence is kept in carry (at most 3 bytes);
-/// chunk is at most 8 KiB. Returns true if an unrecoverable UTF-8 error was found.
-fn utf8_chunk_invalid(carry: &mut Vec<u8>, chunk: &[u8]) -> bool {
-    if carry.is_empty() {
-        return match std::str::from_utf8(chunk) {
-            Ok(_) => false,
-            Err(e) => match e.error_len() {
-                Some(_) => true,
-                None => {
-                    carry.extend_from_slice(&chunk[e.valid_up_to()..]);
-                    false
-                }
-            },
-        };
+/// returns true if an unrecoverable UTF-8 error was found.
+fn utf8_chunk_invalid(carry: &mut Vec<u8>, mut chunk: &[u8]) -> bool {
+    if !carry.is_empty() {
+        let carry_len = carry.len();
+        let take = (4 - carry_len).min(chunk.len());
+        let mut head = [0u8; 4];
+        head[..carry_len].copy_from_slice(carry);
+        head[carry_len..carry_len + take].copy_from_slice(&chunk[..take]);
+        let head = &head[..carry_len + take];
+        carry.clear();
+        match std::str::from_utf8(head) {
+            Ok(_) => {
+                chunk = &chunk[take..];
+            }
+            Err(e) if e.valid_up_to() == 0 => {
+                return match e.error_len() {
+                    Some(_) => true,
+                    None => {
+                        carry.extend_from_slice(head);
+                        false
+                    }
+                };
+            }
+            Err(e) => {
+                // `carry` held only an incomplete prefix, so the completed char ended at `e.valid_up_to() > carry_len`.
+                chunk = &chunk[e.valid_up_to() - carry_len..];
+            }
+        }
     }
-    let mut tmp = Vec::with_capacity(carry.len() + chunk.len());
-    tmp.extend_from_slice(carry);
-    tmp.extend_from_slice(chunk);
-    carry.clear();
-    match std::str::from_utf8(&tmp) {
+    match std::str::from_utf8(chunk) {
         Ok(_) => false,
         Err(e) => match e.error_len() {
             Some(_) => true,
             None => {
-                carry.extend_from_slice(&tmp[e.valid_up_to()..]);
+                carry.extend_from_slice(&chunk[e.valid_up_to()..]);
                 false
             }
         },
