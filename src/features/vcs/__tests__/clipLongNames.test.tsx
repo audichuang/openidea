@@ -84,12 +84,9 @@ describe("long names keep their end visible", () => {
       unreadOverLimitCount: 0,
       unreadLimitBytes: 1,
       exceedsPayloadCap: false,
-      limitLeftOut: 10,
-      limitLeftOutAtLeast: false,
       headerCannotBeEscaped: false,
     };
     const dialog = render(<NonTextDialog summary={summary} onChoose={() => {}} />);
-    expect(dialog.getAllByText("Files left out by the file limit: 10")).toHaveLength(1);
     const dialogFulls = [...document.querySelectorAll("li [data-full]")].map((e) => e.getAttribute("data-full"));
     expect(new Set(dialogFulls).size).toBe(3);
     dialog.unmount();

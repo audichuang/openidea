@@ -12,7 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The ClipCode defaults, as the `snip` CLI copies with (file limit 30).
+/// The ClipCode defaults, as the `snip` CLI copies with.
 fn cli() -> Settings {
     Settings::default()
 }
@@ -215,9 +215,11 @@ fn t07_t08_t09_t10_t11_t12_folder_binary_size_empty_unicode_and_selection() {
     assert_eq!(read(dst.join("folder/utf16.txt")), "keep-utf16\n");
 
     // T09: over the size limit: alone nothing; with another file a placeholder that never restores.
-    assert!(copy(&src, ClipCopySource::Files { paths: vec![src.join("large.txt")] }, &cli()).is_err());
-    let sized = copy(&src, ClipCopySource::Files { paths: vec![src.join("large.txt"), src.join("empty.txt")] }, &cli())
-        .unwrap();
+    let small_limit = Settings { max_file_size_kb: 500.0, ..cli() };
+    assert!(copy(&src, ClipCopySource::Files { paths: vec![src.join("large.txt")] }, &small_limit).is_err());
+    let sized =
+        copy(&src, ClipCopySource::Files { paths: vec![src.join("large.txt"), src.join("empty.txt")] }, &small_limit)
+            .unwrap();
     assert!(sized.text.contains("// File skipped: size exceeds limit"), "{}", &sized.text[..200.min(sized.text.len())]);
     let p = paste_preview(&dst, &sized.text, false, &[], &cli()).unwrap();
     apply(&p, ClipPasteApply::default());

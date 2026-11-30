@@ -9769,5 +9769,7 @@
   "Run dotnet format": "執行 dotnet format",
   "Verify dotnet format (No Changes)": "驗證 dotnet format（不變更）",
   "dotnet format completed": "dotnet format 已完成",
-  "dotnet format failed": "dotnet format 失敗"
+  "dotnet format failed": "dotnet format 失敗",
+  "Copy large selection?": "要複製大量內容嗎？",
+  "Files to copy: {files}, largest file: {largest}. Copy to the clipboard?": "要複製的檔案：{files}，最大檔案：{largest}。是否複製到剪貼簿？"
 }
