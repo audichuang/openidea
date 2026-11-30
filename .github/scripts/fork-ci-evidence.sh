@@ -9,7 +9,8 @@
 # --allow-dispatch also takes a workflow_dispatch run on any non-tag branch (dry runs only).
 # Counter-evidence: any fork-ci.yml run for the sha, whatever its event or state, whose latest
 # attempt has a failed or timed-out job (a cancelled run keeps the job that failed before it was
-# cancelled), or that is being rerun after a failure.
+# cancelled), or that is a rerun (attempt > 1) not completed with success: a cancelled or running rerun must
+# not hide the failure it followed.
 set -euo pipefail
 
 sha=${1:?usage: fork-ci-evidence.sh <sha> [--allow-dispatch]}
@@ -30,8 +31,8 @@ while IFS=$'\t' read -r id event branch status conclusion attempt; do
   note=""
   if [ -n "$bad" ]; then
     counter=1; note="counter-evidence, $bad"
-  elif [ "$attempt" -gt 1 ] && [ "$status" != completed ]; then
-    counter=1; note="counter-evidence, attempt $attempt is $status after a failure"
+  elif [ "$attempt" -gt 1 ] && { [ "$status" != completed ] || [ "$conclusion" != success ]; }; then
+    counter=1; note="counter-evidence, attempt $attempt is $status/$conclusion after a failure"
   else
     ok_branch=false
     case "$branch" in develop | rebase/*) case "$event" in push | workflow_dispatch | schedule) ok_branch=true ;; esac ;; esac

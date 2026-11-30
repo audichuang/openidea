@@ -60,6 +60,12 @@ run 2 push develop in_progress "" 2; jobs 2 2 "Scope=success" "Clippy (ubuntu-la
 check "failed run rerun in progress (attempt 2)" 1
 
 reset; run 1 push rebase/v1 completed success 1; jobs 1 1 "${GREEN[@]}"
+run 2 push develop completed cancelled 2; jobs 2 2 "Scope=success" "Clippy (ubuntu-latest)=success" "Rust tests (windows-latest 1/3)=cancelled" "Fork CI passed=cancelled"
+check "failed run rerun and cancelled (attempt 2)" 1
+reset; run 1 push rebase/v1 completed success 2; jobs 1 2 "${GREEN[@]}"
+check "rerun completed success is evidence" 0
+
+reset; run 1 push rebase/v1 completed success 1; jobs 1 1 "${GREEN[@]}"
 run 2 push develop in_progress "" 1; jobs 2 1 "Scope=success" "Clippy (ubuntu-latest)=" "Fork CI passed="
 check "first attempt still running beside a green rebase run" 0
 

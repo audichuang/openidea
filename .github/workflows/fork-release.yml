@@ -144,10 +144,12 @@ jobs:
           MODE: ${{ steps.mode.outputs.mode }}
         run: |
           # Oldest first. Releases only trust develop and rebase/** candidates; a dry run any branch.
+          # run_attempt 1 only: a rerun's artifacts share names with the first attempt's, and
+          # download-artifact by run id takes the newest, so which build it would publish is unclear.
           candidates() {
-            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/fork-release.yml/runs?head_sha=$GITHUB_SHA&per_page=30" |
-              jq -r --arg self "$GITHUB_RUN_ID" --arg mode "$MODE" '
-                [.workflow_runs[] | select(.id != ($self | tonumber))
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/fork-release.yml/runs?head_sha=$GITHUB_SHA&per_page=100" |
+              jq -rs --arg self "$GITHUB_RUN_ID" --arg mode "$MODE" '
+                [.[].workflow_runs[] | select(.id != ($self | tonumber) and .run_attempt == 1)
                   | select(if $mode == "dryrun" then (.head_branch | test("^(v.*-fork[.]|fork-release-dryrun-)") | not)
                            else (.head_branch | test("^(develop|rebase/.*)$")) end)]
                 | sort_by(.created_at)[] | "\(.id) \(.status) \(.conclusion)"'
@@ -347,6 +349,16 @@ jobs:
               "windows-x86_64": {signature: $ws, url: $wu}, "windows-x86_64-nsis": {signature: $ws, url: $wu}}}' > assets/latest.json
           cat assets/latest.json
 
+      # Why again: "Re-run failed jobs" keeps plan's outputs, so a rerun of publish skips plan's checks,
+      # and an older tag finishing late must not take --latest and the cask from a newer release.
+      - name: Recheck the Fork CI evidence and main
+        if: needs.plan.outputs.mode == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash .github/scripts/fork-ci-evidence.sh "$GITHUB_SHA"
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          test "$main_sha" = "$GITHUB_SHA" || { echo "::error::$TAG ($GITHUB_SHA) is no longer fork main ($main_sha)."; exit 1; }
       - name: Publish the GitHub Release
         # A dry run stops after checking the assets and latest.json.
         if: needs.plan.outputs.mode == 'release'
