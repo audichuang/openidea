@@ -1333,7 +1333,6 @@ pub fn collect_payload_with_selection<P: AsRef<Path>>(
     let mut copied = 0;
     let mut skipped_size = 0;
     let mut skipped_unreadable = path_skips;
-    let mut limit_reached = false;
     // Commit and range copies are the graph surface, which always uses the
     // git builder; SCM falls back to it for deleted or index content.
     let graph = matches!(source, GitSource::Commit(_) | GitSource::Range(..));
@@ -1367,14 +1366,7 @@ pub fn collect_payload_with_selection<P: AsRef<Path>>(
         {
             continue;
         }
-        // Checked after dedupe and filtering, so the flag means a copyable
-        // candidate was actually dropped.
-        if settings.set_max_file_count && copied as f64 >= settings.file_count_limit {
-            limit_reached = true;
-            break;
-        }
-        // Both TS surfaces check the limit first, then drop unreadable
-        // content; only graphCopy counts it (the SCM path just skips it).
+        // Drop unreadable content; only graphCopy counts it (the SCM path just skips it).
         let Some(content) = file.content else {
             if graph {
                 skipped_unreadable += 1;
@@ -1430,7 +1422,6 @@ pub fn collect_payload_with_selection<P: AsRef<Path>>(
         copied_file_count: copied,
         skipped_file_size_count: skipped_size,
         skipped_unreadable_count: skipped_unreadable,
-        file_limit_reached: limit_reached,
     })
 }
 
@@ -2204,7 +2195,7 @@ mod tests {
     }
 
     fn no_limit() -> Settings {
-        Settings { set_max_file_count: false, ..Settings::default() }
+        Settings::default()
     }
 
     #[test]
@@ -2254,36 +2245,6 @@ mod tests {
         );
         assert_eq!(got.copied_file_count, 1);
         assert_eq!(got.skipped_unreadable_count, 1);
-    }
-
-    #[test]
-    fn payload_unreadable_placeholder_does_not_consume_the_limit() {
-        let r = broken_index_repo();
-        let settings = Settings { set_max_file_count: true, file_count_limit: 1.0, ..Settings::default() };
-        let got = payload(&r, GitSource::Staged, &settings);
-        assert_eq!(
-            got.files,
-            vec![file("broken.ts", UNREADABLE_FILE_MARKER, Modified), file("real.ts", "index:real\n", Modified),]
-        );
-        assert_eq!(got.copied_file_count, 1);
-        assert_eq!(got.skipped_unreadable_count, 1);
-        assert!(!got.file_limit_reached);
-    }
-
-    #[test]
-    fn payload_limit_trips_only_on_a_dropped_candidate() {
-        let r = Repo::new();
-        r.write("a.txt", b"a\n");
-        r.write("b.txt", b"b\n");
-        let sha = r.commit("init");
-        let limit = |n: f64| Settings { set_max_file_count: true, file_count_limit: n, ..Settings::default() };
-        let got = payload(&r, GitSource::Commit(sha.clone()), &limit(1.0));
-        assert_eq!(got.files, vec![file("a.txt", "a\n", New)]);
-        assert!(got.file_limit_reached);
-        // The limit exactly fits: nothing was dropped.
-        let got = payload(&r, GitSource::Commit(sha), &limit(2.0));
-        assert_eq!(got.copied_file_count, 2);
-        assert!(!got.file_limit_reached);
     }
 
     #[test]
@@ -2379,14 +2340,11 @@ mod tests {
         r.commit("init");
         r.git(&["rm", "-q", "big.txt", "small.txt"]);
         let sha = r.commit("drop");
-        // As ClipCode and graphCopy: the old body is sized like any other, and the
-        // placeholder does not count toward the file limit.
-        let tiny =
-            Settings { max_file_size_kb: 1.0, set_max_file_count: true, file_count_limit: 1.0, ..Settings::default() };
+        // As ClipCode and graphCopy: the old body is sized like any other.
+        let tiny = Settings { max_file_size_kb: 1.0, ..Settings::default() };
         for source in [GitSource::Commit(sha.clone()), GitSource::Range(format!("{sha}~1"), sha.clone())] {
             let got = payload(&r, source.clone(), &tiny);
             assert_eq!((got.copied_file_count, got.skipped_file_size_count), (1, 1), "{source:?}");
-            assert!(!got.file_limit_reached, "{source:?}");
             assert!(
                 got.payload.contains("// file: [DELETED] big.txt\n// File skipped: size exceeds limit (4096 bytes)\n"),
                 "{source:?}: {}",

@@ -23,7 +23,6 @@ pub struct CopyResult {
     pub skipped_file_size_count: usize,
     /// Not decodable as UTF-8, binary, or unreadable (files and directories).
     pub skipped_unreadable_count: usize,
-    pub file_limit_reached: bool,
 }
 
 impl CopyResult {
@@ -49,7 +48,6 @@ struct State {
     copied_file_count: usize,
     skipped_file_size_count: usize,
     skipped_unreadable_count: usize,
-    file_limit_reached: bool,
 }
 
 enum Content {
@@ -58,15 +56,6 @@ enum Content {
 }
 
 impl State {
-    /// The limit is checked before dedup and filtering, as in TS: the flag
-    /// trips on the next candidate after the limit, whatever it is.
-    fn limit_hit(&mut self, settings: &Settings) -> bool {
-        if settings.set_max_file_count && self.copied_file_count as f64 >= settings.file_count_limit {
-            self.file_limit_reached = true;
-        }
-        self.file_limit_reached
-    }
-
     /// Returns the clipboard path when the candidate is new and passes the
     /// filters.
     fn admit<P: AsRef<Path>>(&mut self, roots: &[P], absolute: &Path, settings: &Settings) -> Option<String> {
@@ -125,7 +114,6 @@ impl State {
             copied_file_count: self.copied_file_count,
             skipped_file_size_count: self.skipped_file_size_count,
             skipped_unreadable_count: self.skipped_unreadable_count,
-            file_limit_reached: self.file_limit_reached,
         }
     }
 }
@@ -149,7 +137,7 @@ pub fn collect_copy_files<P: AsRef<Path>, Q: AsRef<Path>>(
         )
     };
 
-    'inputs: for input in input_paths {
+    for input in input_paths {
         // The walker joins children onto the input without normalizing,
         // so resolve `.` / `..` up front (TS `path.join` does it per child).
         let input = resolve(input.as_ref());
@@ -162,9 +150,6 @@ pub fn collect_copy_files<P: AsRef<Path>, Q: AsRef<Path>>(
                 }
                 WalkItem::SymlinkedDir(_) => continue,
             };
-            if state.limit_hit(settings) {
-                break 'inputs;
-            }
             let Some(relative) = state.admit(workspace_roots, &path, settings) else {
                 continue;
             };
@@ -189,9 +174,6 @@ pub fn collect_copy_text_files<P: AsRef<Path>>(
 ) -> CopyResult {
     let mut state = State::default();
     for file in input_files {
-        if state.limit_hit(settings) {
-            break;
-        }
         let absolute = resolve(&file.absolute_path);
         let Some(relative) = state.admit(workspace_roots, &absolute, settings) else {
             continue;
@@ -341,10 +323,10 @@ mod tests {
     }
 
     #[test]
-    fn copy_stops_after_limit_without_counting_skipped_markers() {
+    fn copy_text_files_skips_oversize_without_counting_it_as_copied() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let settings = Settings { max_file_size_kb: 1.0, file_count_limit: 1.0, ..Settings::default() };
+        let settings = Settings { max_file_size_kb: 1.0, ..Settings::default() };
         let text =
             |name: &str, c: String| CopyTextFile { absolute_path: root.join(name), content: c, size_bytes: None };
 
@@ -354,27 +336,9 @@ mod tests {
             &settings,
         );
 
-        assert_eq!(result.copied_file_count, 1);
+        assert_eq!(result.copied_file_count, 2);
         assert_eq!(result.skipped_file_size_count, 1);
-        assert!(result.file_limit_reached);
-        assert_eq!(paths(&result), ["large.txt", "a.ts"]);
-    }
-
-    #[test]
-    fn copy_files_limit_trips_only_when_more_files_follow() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        write(&root.join("a.ts"), "a");
-        write(&root.join("b.ts"), "b");
-        let limit = |n: f64| Settings { file_count_limit: n, ..Settings::default() };
-
-        let exact = collect_copy_files(&[root], &[root], &limit(2.0));
-        assert!(!exact.file_limit_reached);
-        assert_eq!(exact.copied_file_count, 2);
-
-        let over = collect_copy_files(&[root], &[root], &limit(1.0));
-        assert!(over.file_limit_reached);
-        assert_eq!(paths(&over), ["a.ts"]);
+        assert_eq!(paths(&result), ["large.txt", "a.ts", "b.ts"]);
     }
 
     #[cfg(unix)]
@@ -446,12 +410,7 @@ mod tests {
         write(&root.join("src/main.ts"), "fn main() {}");
         write(&root.join("src/nested/empty.ts"), "");
         write(&root.join("README.md"), "\u{feff}# title\n// file: fake");
-        let settings = Settings {
-            pre_text: "PRE".into(),
-            post_text: "POST".into(),
-            set_max_file_count: false,
-            ..Settings::default()
-        };
+        let settings = Settings { pre_text: "PRE".into(), post_text: "POST".into(), ..Settings::default() };
 
         let result = collect_copy_files(&[root], &[root], &settings);
         assert_eq!(result.copied_file_count, 3);

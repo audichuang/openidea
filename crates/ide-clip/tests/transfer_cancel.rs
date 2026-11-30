@@ -367,7 +367,6 @@ fn default_options_match_the_old_export_and_the_legacy_bytes() {
     assert_eq!(new_file.payload, old_file.payload);
     assert_eq!(new_file.payload, copy_res.payload);
     assert_eq!(new_file.copied_file_count, copy_res.copied_file_count);
-    assert_eq!(new_file.file_limit_reached, copy_res.file_limit_reached);
 
     let commit_selection = selection(
         &repo,
