@@ -18,7 +18,7 @@ import type {
 } from "@/bindings";
 import { setContext } from "@/platform/context";
 import { shortcutLabel } from "@/platform/keymap";
-import { openDiff, openVcsDiff, withChain, workingDiffData, type DiffData } from "./diffInput";
+import { diffInput, openDiff, openVcsDiff, withChain, workingDiffData, type DiffData } from "./diffInput";
 import { useDiffSource } from "./diffSource";
 import { showCreatePatchForShelf } from "./patches";
 import { executeAction } from "@/platform/actions";
@@ -27,6 +27,7 @@ import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettin
 import {
   Checkbox,
   Dialog,
+  EmptyState,
   Icon,
   IconButton,
   Input,

@@ -483,7 +483,7 @@ export function PastePreviewDialog({
         {commits ? (
           <div className={styles.list} role="list" aria-label={tx("Commits")}>
             {preview.commits.map((c, i) => (
-              <div key={i} className={styles.commit} role="listitem">
+              <div key={`${c.authorDate}\n${c.authorEmail}\n${c.message}`} className={styles.commit} role="listitem">
                 <div className={styles.subject}>
                   {i + 1}. {c.message.split("\n")[0]}
                   {c.refused && <span className={styles.refused}>{tx`refused: ${c.refused}`}</span>}
@@ -491,8 +491,8 @@ export function PastePreviewDialog({
                 <div className={styles.meta}>
                   {c.authorName} &lt;{c.authorEmail}&gt; · {c.authorDate}
                 </div>
-                {c.files.map((f, j) => (
-                  <div key={j} className={styles.file}>
+                {c.files.map((f) => (
+                  <div key={f.path} className={styles.file}>
                     {f.reason === "CORRUPT_NON_TEXT" ? (
                       <span className={styles.badge} data-action="corrupt" title={tx("Corrupt non-text file")}>
                         {tx("Corrupt")}

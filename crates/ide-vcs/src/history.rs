@@ -611,12 +611,6 @@ fn renamed_from(
     Ok(None)
 }
 
-/// The log index, locked only around reads and writes: Git runs without it, so commit
-/// details and one-commit queries need not wait for a long history walk.
-fn lock(index: &std::sync::Mutex<crate::log_index::LogIndex>) -> std::sync::MutexGuard<'_, crate::log_index::LogIndex> {
-    index.lock().unwrap_or_else(|p| p.into_inner())
-}
-
 /// A reported R100 can also be a similarity score. Only identical tree entries
 /// prove that Git matched the objects in the exact-rename phase.
 fn exact_rename(repo: &gix::Repository, parent: &str, commit: &str, old: &str, new: &str) -> Option<bool> {

@@ -3,7 +3,7 @@ import { useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Scrollbar } from "./Scrollbar";
 
-function Harness({ onScroll, contentHeight }: { onScroll: (top: number) => void; contentHeight: number }) {
+function Harness({ onScroll, contentHeight = 1000 }: { onScroll: (top: number) => void; contentHeight?: number }) {
   const ref = useRef<HTMLDivElement>(null);
   return (
     <div style={{ position: "relative" }}>
