@@ -49,6 +49,7 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
    git push fork "${lock}:refs/heads/rebase/vNEW"
    ```
    之後每次推 `rebase/vNEW` 都用 `--force`。Fork CI 看到這個訊息開頭的 commit 會跳過。
+   基底不是 release（使用者指定上游 main 的某個 commit）時，鎖（和 `ci-base/`）叫 `vX.Y.Z-main-<基底前 9 碼>`，vX.Y.Z 是那個 commit 上的版本（`Cargo.toml`），發版 tag 仍是 `vX.Y.Z-fork.N`、N 接著那個版本已有的最大值。叫 `vX.Y.Z` 時交人後 precheck 會因 develop 基底等於它判成 obsolete 收掉；叫 `main-<sha>` 也一樣（`sort -V` 認為 `vX.Y.Z` 比較新）。第 0 步的 approved 與 develop-moved 路徑會拿鎖名當 vNEW 查上游 Release、算 tag，這種鎖續跑時要用同一份例外 prompt 換回正確的 tag，交人留言寫明（11-30 的 PR #592）。
 2. `git config rerere.enabled true`，`git checkout --detach OLD_DEVELOP`。上游基底取 `UPSTREAM_BASE=$(git merge-base OLD_DEVELOP origin/main)`（develop 可能停在 release 之後的上游 commit，用 vOLD 當基底會把那幾個上游 commit 當成 fork commit 重放）。接著確認 `git merge-base --is-ancestor "$UPSTREAM_BASE" vNEW`：不成立代表 vNEW 是從 main 旁邊切的 release（v0.1.54 的 d61b070cb），而且切點比 develop 的上游基底舊，`--onto vNEW "$UPSTREAM_BASE"` 會默默丟掉兩者之間的上游 commit。這時改取 `UPSTREAM_BASE=$(git merge-base OLD_DEVELOP vNEW)`，讓那些上游 commit 跟著 fork commit 重放、留在 develop 上（下次 rebase 到含有它們的上游時，git 會認出同樣的 patch 而略過），PR 說明與 release notes 寫明「vNEW 是旁支 release，develop 另含 `<vNEW 的切點>..<原上游基底>` 的上游 commit」。解衝突腳本是 fork 自己的檔，rebase 前段還沒重放到它，先取出：`mkdir -p "$MAIN/.rebase-review"; RESOLVE=$MAIN/.rebase-review/resolve-conflicts.py; git show fork/develop:scripts/fork/resolve-conflicts.py > "$RESOLVE"`（不放 `/tmp`：session 重啟時曾被清掉）。再 `pnpm install --frozen-lockfile`：pre-commit hook 要 lint-staged，不能 `--no-verify`。
    - **折疊 fixup**：`git log --format=%s "$UPSTREAM_BASE..OLD_DEVELOP"` 沒有 `fixup! `／`amend! ` 開頭的（之前的 run 或 session 照下面「你寫的 commit」留下的修正）→ `FOLDED=OLD_DEVELOP`，跳過。有就在同一個基底上只做折疊：`GIT_EDITOR=true git -c rerere.enabled=false rebase --autosquash "$UPSTREAM_BASE"`，單獨跑看結束碼。三條都成立才算折好：結束碼 0；`git diff --quiet OLD_DEVELOP HEAD`（tree 相同，內容一行都沒變）；`git log --format=%s "$UPSTREAM_BASE..HEAD"` 不再有 `fixup! `／`amend! ` 開頭的。折好 → `FOLDED=$(git rev-parse HEAD)`。任何一條不成立（衝突、fixup 把目標整個抵銷而停下、tree 不同）→ 還在 rebase 中就 `git rebase --abort`，`git checkout --detach OLD_DEVELOP`，`FOLDED=OLD_DEVELOP`，在 PR 說明與第 7 步細節記下沒折成的 fixup 與原因，照常往下做，不交人。
    - 折疊只改寫歷史，不算衝突、不算修正 commit，不影響第 5 點的模式。`OLD_DEVELOP` 仍是 develop 實際的 sha，鎖、lease 與 PR 標記都照舊用它；`FOLDED` 只當第 3 點 rebase 的起點和第 3b 步的 OT。
@@ -56,7 +57,7 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
    - locale JSON → `python3 "$RESOLVE" locale <檔>`
    - 兩邊都在檔尾加東西的測試檔 → `python3 "$RESOLVE" append <檔>`
    - 衝突 hunk 只有單行 `import`／`use` → `python3 "$RESOLVE" imports <檔>`（多行 import 清單或夾著程式碼的，腳本會拒絕；它不照 rustfmt 排序，交給 fmt 閘門）
-   - `Cargo.lock`、`pnpm-lock.yaml`、`src/bindings.ts` → `git checkout --ours -- <檔>`（rebase 時 ours 是上游），第 4 點重新產生
+   - `Cargo.lock`、`pnpm-lock.yaml`、`src/bindings.ts`、`src-tauri/tests/commands.snap` → `git checkout --ours -- <檔>`（rebase 時 ours 是上游），第 4 點重新產生
    - 腳本拒絕（exit 1）或其他任何檔 → MANUAL：保留 fork 功能、採上游新結構自己解；沒把握就 `git rebase --abort`，鎖留著，跳到第 7 步（開 PR、標 needs-human）。
    - 上游改寫 macOS 專案視窗群組（Tab 或全螢幕）而衝突 → 不是交人的產品決策，照 FORK.md 的 standing decision：abort 後在 vNEW 上先 commit 一個退回上游視窗 commit 的 `revert(macos)`，再把 fork（從 `FOLDED`）重放到它上面（模式 MANUAL，照常跑完閘門；這些檔在 FORK.md「Reserved for the user」第一項，由第 3c 步實機檢查全螢幕與 tab，沒過才交人）。
    - abort 前在 PR 解法表標出哪些解法改到衝突 hunk 以外的地方（把 fork 的程式搬進上游新檔、補上游新呼叫點）：rerere 只重放 hunk，重跑時這些要手動補回並逐項確認（v0.1.39 漏掉 PR 的兩個 ClipCode 動作實作就是這樣）。
@@ -65,7 +66,7 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
 
    腳本已經 `git checkout --conflict=diff3`（rerere 重放過的也會被重建後重解）；解完 `git add <檔>`、`GIT_EDITOR=true git rebase --continue`。停下來卻沒有衝突檔、index 有東西（rerere 重放了先前的解法，`--continue` 報 staged changes）：檢查 diff 後 `git commit -F "$(git rev-parse --git-path rebase-merge/message)"` 再 continue，記成 rerere 重放。把每個衝突檔、它的類別與 commit 記進 `$MAIN/.rebase-review/conflicts.txt`，PR 說明要用。
 
-4. rebase 完重新產生生成檔（在 Mac mini 上 Rust 一律走 `rust-remote`）：`pnpm install --lockfile-only`；`rust-remote --pull Cargo.lock metadata --format-version 1 > /dev/null`。`src/bindings.ts` 也在這裡重新產生：`rust-remote --pull src/bindings.ts test -p openidea --test export_bindings`（衝突時取上游那邊會丟掉該 commit 帶的 fork 指令，v0.1.40 就是這樣）。重產後列出 `Cargo.lock` 裡既不在 OLD_DEVELOP 也不在 vNEW 的外部套件版本，有就用 `rust-remote --pull Cargo.lock update -p <名>@<新版> --precise <OLD_DEVELOP 的版本>` 退回，或在 PR 說明寫為什麼要新版（v0.1.53 重產時把 fork 專用的 process-wrap 升到 10.0.2，Windows 的 git_runner 因此逾時，#530）：
+4. rebase 完重新產生生成檔（在 Mac mini 上 Rust 一律走 `rust-remote`）：`pnpm install --lockfile-only`；`rust-remote --pull Cargo.lock metadata --format-version 1 > /dev/null`。`src/bindings.ts` 與 `src-tauri/tests/commands.snap` 也在這裡重新產生：`rust-remote --pull src/bindings.ts --pull src-tauri/tests/commands.snap test -p openidea --test export_bindings`（衝突時取上游那邊會丟掉該 commit 帶的 fork 指令，v0.1.40 就是這樣）。重產後列出 `Cargo.lock` 裡既不在 OLD_DEVELOP 也不在 vNEW 的外部套件版本，有就用 `rust-remote --pull Cargo.lock update -p <名>@<新版> --precise <OLD_DEVELOP 的版本>` 退回，或在 PR 說明寫為什麼要新版（v0.1.53 重產時把 fork 專用的 process-wrap 升到 10.0.2，Windows 的 git_runner 因此逾時，#530）：
    ```sh
    pairs() { awk '/^\[\[package\]\]/{if(s)print n" "v; n=v=s=""} /^name = /{n=$3} /^version = /{v=$3} /^source = /{s=1} END{if(s)print n" "v}' | sort -u; }
    comm -23 <(pairs < Cargo.lock) <(sort -u <(git show OLD_DEVELOP:Cargo.lock | pairs) <(git show vNEW:Cargo.lock | pairs))
@@ -159,6 +160,7 @@ cd ../ar-$RUN-base && rust-remote nextest run --workspace --no-fail-fast -E "$fi
 
      - 例外：**上游從沒跑到的新測試**。OB..NB 新增的測試，上游在 NB 那個平台的 job 停在編譯錯誤、沒跑到測試，第一次在 fork CI 跑到就紅：修正只改測試怎麼組路徑、其他平台的期望值逐位元組不變、紅的平台的期望值有程式依據時，算修測試，不算放寬斷言（v0.1.53 上游 Windows job 全停在編譯錯誤，#530）。第 3 點的獨立審查者與第 4 點的 Codex 只拿上游 run id 與修正 commit，逐條核對。
      - 例外：**standing decision 的 `revert(macos)` 連帶刪掉的測試**。被刪的測試只涵蓋同一個 commit 刪掉的程式、NT 上線的程式沒有失去覆蓋時，不算刪測試（v0.1.52 退回上游 `l0ng-ai/openidea#5882` 的 `revert(macos)` 刪了上游平行關閉的 3 個測試而整輪交人，#504）。第 3 點的獨立審查者只拿那個 commit 逐項核對。
+     - 例外：**和上游重複的測試**。上游在同一個檔加了和 fork 同名、內容逐位元組相同的測試（編不過）：刪掉 fork 那份不算刪測試，上游那份保留。第 3 點的獨立審查者用兩邊的原文核對逐位元組相同（11-30 先刪後為了這條改名補回，留了兩份一樣的測試）。
 2. **對帳腳本**：同一個 Bash 呼叫裡取出並執行，取不到或是空檔就交人：
    ```sh
    AUDIT=$MAIN/.rebase-review/rebase-audit.py
