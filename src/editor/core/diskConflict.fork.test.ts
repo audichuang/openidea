@@ -15,7 +15,7 @@ afterEach(() => {
 function conflictNotice() {
   const notify = vi.fn<NotificationService["notify"]>();
   provideNotificationService({ notify });
-  let conflict: ((e: { doc: number; path: string }) => void) | undefined;
+  let conflict: ((e: { doc: number; path: string; deleted: boolean }) => void) | undefined;
   const backend = createMemoryBackend({ "/p/a.ts": "a" });
   backend.onDiskConflict = (h) => {
     conflict = h;
@@ -23,7 +23,7 @@ function conflictNotice() {
   };
   ctrl = new EditorController(backend);
   ctrl.start();
-  conflict!({ doc: 1, path: "/p/a.ts" });
+  conflict!({ doc: 1, path: "/p/a.ts", deleted: false });
   return notify.mock.calls.find(([n]) => n.key === "disk-conflict:/p/a.ts")![0];
 }
 
