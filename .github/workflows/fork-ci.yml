@@ -598,8 +598,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           title="develop 的 Fork CI 紅了：${GITHUB_SHA::9}"
-          # Why: a rerun of the same run reaches this job again.
-          open=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json title --jq "[.[] | select(.title == \"$title\")] | length")
+          # Why: a rerun of the same run reaches this job again. No --search: the search index lags
+          # behind a just-created issue, so it let a duplicate through.
+          open=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --limit 200 --json title --jq "[.[] | select(.title == \"$title\")] | length")
           [ "$open" = 0 ] || { echo "issue for ${GITHUB_SHA::9} already open"; exit 0; }
           gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "commit：$GITHUB_SHA
           run：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
