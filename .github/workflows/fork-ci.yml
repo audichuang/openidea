@@ -92,6 +92,8 @@ jobs:
       - uses: actions/checkout@v5
       - run: bash .claude/skills/openidea-fork-auto-rebase/scripts/precheck.test.sh
         if: hashFiles('.claude/skills/openidea-fork-auto-rebase/scripts/precheck.test.sh') != ''
+      - run: bash .github/scripts/fork-ci-evidence.test.sh
+        if: hashFiles('.github/scripts/fork-ci-evidence.test.sh') != ''
       # The Rust jobs build with current stable; test the cache script against the same Cargo layout.
       - uses: dtolnay/rust-toolchain@stable
       - run: node --test .github/actions/target-cache/artifacts.test.mjs .github/actions/target-cache/artifacts.cargo.test.mjs
@@ -346,9 +348,10 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
       # Only the run that saves the target cache below needs the manifest; elsewhere it costs a
-      # relink of openidea (about 2 min) for nothing.
+      # relink of openidea (about 2 min) for nothing. rebase/** runs it too, so a rebase run verifies
+      # everything the develop run of the same commit would and can stand in for it before a release.
       - name: Measure live target artifacts
-        if: github.ref == 'refs/heads/develop' && !cancelled() && (!matrix.partition || matrix.partition == '1/3')
+        if: (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/heads/rebase/')) && !cancelled() && (!matrix.partition || matrix.partition == '1/3')
         id: artifacts
         shell: bash
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
@@ -580,3 +583,29 @@ jobs:
           bad=$(gh api --paginate "$JOBS" --jq '.jobs[] | select(.name != "Fork CI passed") | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out" or .conclusion == "startup_failure") | "\(.name): \(.conclusion)"')
           [ -z "$bad" ] || { echo "$bad"; exit 1; }
           echo "every job of attempt ${{ github.run_attempt }} succeeded or was skipped"
+
+  # Releases no longer wait for the develop push's own run, so a red one must reach the owner.
+  # Not in `passed`'s needs: it reports on that job and must never change its result.
+  alert:
+    name: Alert on red develop
+    needs: [passed]
+    if: always() && needs.passed.result == 'failure' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="develop 的 Fork CI 紅了：${GITHUB_SHA::9}"
+          # Why: a rerun of the same run reaches this job again. No --search: the search index lags
+          # behind a just-created issue, so it let a duplicate through.
+          open=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --limit 200 --json title --jq "[.[] | select(.title == \"$title\")] | length")
+          [ "$open" = 0 ] || { echo "issue for ${GITHUB_SHA::9} already open"; exit 0; }
+          gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "commit：$GITHUB_SHA
+          run：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+
+          這個 commit 可能已經發版：發版不再等 develop push 的這次 run（見 FORK.md Release）。
+          處理：先照 FORK.md Merge gate 重跑失敗的 job 一次；再紅就修。
+
+          @audichuang"
