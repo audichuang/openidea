@@ -28,7 +28,7 @@ use crate::format::{self, BorrowedPayloadOptions, ChangeType, ParsedEntry, Paylo
 use crate::fsutil::{FileBody, decode_utf8_or_bytes, decode_utf8_or_skip};
 use crate::gitrun::{CancelToken, RunOptions, RunOutput};
 use crate::gitsrc::{DELETED_FILE_MARKER, Git, GitError, UNREADABLE_FILE_MARKER};
-use crate::nontext::{self, NonTextSummary};
+use crate::nontext::NonTextSummary;
 use crate::paths::{self, escapes_all_roots, sanitize_relative_path};
 use crate::restore::{
     self, CreateOperation, DeleteOperation, RestoreExecutionResult, RestorePlan, RestoreSelection, SkipReason,
@@ -566,7 +566,10 @@ pub struct ExportPlan {
     /// Files left out as unreadable, or as non-text under
     /// [`NonTextMode::Exclude`] (today's meaning).
     pub skipped_unreadable_count: usize,
-    pub file_limit_reached: bool,
+    /// Raw size in bytes of the largest file whose content the payload carries
+    /// (text content bytes, or raw bytes of a carried non-text file; placeholders and
+    /// unreadable markers do not count).
+    pub largest_file_bytes: u64,
     /// Non-text files carried as Base64 (Include only); also in `copied_file_count`.
     pub non_text_file_count: usize,
     /// What the copy dialog shows: see [`NonTextSummary`].
@@ -590,11 +593,13 @@ impl ExportPlan {
     }
 }
 
-/// Single copy cap for CLI and GUI (50 MiB).
+/// Whole-payload cap shared by copy and paste (256 MiB).
 ///
-/// Guaranteed to not exceed GUI paste preview budget; exceeding the cap
-/// is a strict error, never silent truncation.
-pub const CLIPBOARD_PAYLOAD_MAX: usize = 50 * 1024 * 1024;
+/// With no file-count limit this is the only bound on memory: the payload is
+/// built whole, crosses IPC whole and is parsed whole on paste. Sharing one
+/// number keeps every copy pasteable; exceeding it is a strict error, never
+/// silent truncation.
+pub const CLIPBOARD_PAYLOAD_MAX: usize = 256 * 1024 * 1024;
 
 /// Explicit destination mapping for a specific entry path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1944,7 +1949,7 @@ fn finish_reader<T>(blobs: &mut BlobReader, outcome: Result<T, TransferError>) -
     }
 }
 
-/// Whether the copy's filter rules let `item` through (the file-count limit is not looked at).
+/// Whether the copy's filter rules let `item` through.
 fn item_passes_filters(
     selection: &ExportSelection,
     settings: &Settings,
@@ -2018,7 +2023,7 @@ pub fn plan_export_with(
     let mut plan = plan_export_once(selection, settings, max_payload_bytes, opts)?;
     // What the copy dialog shows is what Include would put on the clipboard: take it from the Include plan
     // of the same selection, never from an estimate kept while Exclude runs (the two count size
-    // placeholders, unreadable items and the file-count limit alike only because they are one code path).
+    // placeholders and unreadable items alike only because they are one code path).
     if selection.non_text == NonTextMode::Exclude && (plan.non_text.count() > 0 || plan.non_text.over_limit_count > 0) {
         let include = selection.clone().with_non_text(NonTextMode::Include);
         match plan_export_once(&include, settings, max_payload_bytes, opts) {
@@ -2184,7 +2189,7 @@ fn plan_export_once(
         let mut copied_file_count = 0usize;
         let mut skipped_file_size_count = 0usize;
         let mut skipped_unreadable_count = 0usize;
-        let mut file_limit_reached = false;
+        let mut largest_file_bytes = 0u64;
         let mut non_text_file_count = 0usize;
         let mut non_text_summary = NonTextSummary {
             header_cannot_be_escaped: format::header_format_unescapable(&settings.header_format),
@@ -2194,35 +2199,13 @@ fn plan_export_once(
         let non_text_max = settings.max_non_text_file_bytes();
         non_text_summary.unread_limit_bytes = non_text_max.max((settings.max_file_size_kb * 1024.0) as u64);
 
-        // Where the file-count limit stopped this pass: the files left out start here.
-        let mut limit_cut_idx: Option<usize> = None;
-
-        for (idx, item) in selection.items.iter().enumerate() {
+        for item in &selection.items {
             cancelled_err(opts, "plan-export")?;
             let wire_path = wire_path_of(selection, primary.as_ref(), anchor.as_ref(), item);
             let absolute = item.root.path().join(&item.relative_path);
 
-            // Parity check:
-            // File mode (copy.rs): count limit checked BEFORE filtering candidate.
-            // Git sources (gitsrc.rs): filter checked BEFORE count limit.
-            if matches!(item.source, SourceKind::File) {
-                if settings.set_max_file_count && copied_file_count as f64 >= settings.file_count_limit {
-                    file_limit_reached = true;
-                    limit_cut_idx = Some(idx);
-                    break;
-                }
-                if !item_passes_filters(selection, settings, primary.as_ref(), anchor.as_ref(), item) {
-                    continue;
-                }
-            } else {
-                if !item_passes_filters(selection, settings, primary.as_ref(), anchor.as_ref(), item) {
-                    continue;
-                }
-                if settings.set_max_file_count && copied_file_count as f64 >= settings.file_count_limit {
-                    file_limit_reached = true;
-                    limit_cut_idx = Some(idx);
-                    break;
-                }
+            if !item_passes_filters(selection, settings, primary.as_ref(), anchor.as_ref(), item) {
+                continue;
             }
 
             let remaining_budget = max_payload_bytes.map(|m| m.saturating_sub(current_total_bytes));
@@ -2621,9 +2604,10 @@ fn plan_export_once(
 
             if skipped_reason.is_some() {
                 skipped_file_size_count += 1;
-            } else if non_text.is_some() {
+            } else if let Some(ref bytes) = non_text {
                 non_text_file_count += 1;
                 copied_file_count += 1;
+                largest_file_bytes = largest_file_bytes.max(bytes.len() as u64);
             } else if content.as_deref() == Some(UNREADABLE_FILE_MARKER) {
                 skipped_unreadable_count += 1;
                 // A staged non-text file excluded by the mode carries the marker too, but it is not unreadable.
@@ -2632,6 +2616,9 @@ fn plan_export_once(
                 }
             } else {
                 copied_file_count += 1;
+                if let Some(ref text) = content {
+                    largest_file_bytes = largest_file_bytes.max(text.len() as u64);
+                }
             }
 
             let payload_file =
@@ -2667,17 +2654,6 @@ fn plan_export_once(
 
             files.push(payload_file);
         }
-
-        // Counted up to one past the cap: beyond it the number only reads "more than 1000".
-        let left_out = limit_cut_idx.map_or(0, |i| {
-            selection.items[i..]
-                .iter()
-                .filter(|it| item_passes_filters(selection, settings, primary.as_ref(), anchor.as_ref(), it))
-                .take(nontext::LIMIT_LEFT_OUT_MAX + 1)
-                .count()
-        });
-        non_text_summary.limit_left_out = left_out.min(nontext::LIMIT_LEFT_OUT_MAX);
-        non_text_summary.limit_left_out_lower_bound = left_out > nontext::LIMIT_LEFT_OUT_MAX;
 
         let final_source_root = if is_graph && files.is_empty() { None } else { default_source_root };
 
@@ -2716,7 +2692,7 @@ fn plan_export_once(
             copied_file_count,
             skipped_file_size_count,
             skipped_unreadable_count,
-            file_limit_reached,
+            largest_file_bytes,
             non_text_file_count,
             non_text: non_text_summary,
             skipped_unreadable_paths,
@@ -2770,10 +2746,10 @@ pub fn plan_import(
 /// fold identities in target collision checks.
 /// The token is polled before and after parsing, and
 /// between roots, routed entries, per-file planning, target-identity checks
-/// and freshness reads. Encoding classification may `read` up to 8 MiB in
-/// one call, and one freshness chunk is at most 8 KiB; neither `read` can
-/// be interrupted mid-syscall. `canonicalize` for a target identity is one
-/// synchronous walk.
+/// and freshness reads. Encoding classification streams the target in
+/// constant-size chunks (64 KiB) without polling the token, and one freshness
+/// chunk is at most 8 KiB; neither `read` can be interrupted mid-syscall.
+/// `canonicalize` for a target identity is one synchronous walk.
 pub fn plan_import_with(
     clipboard_text: &str,
     header_format: &str,

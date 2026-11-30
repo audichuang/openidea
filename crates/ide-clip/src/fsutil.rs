@@ -4,7 +4,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// Strict UTF-8 decode; `None` means "not copyable as text".
@@ -43,8 +43,8 @@ pub fn read_file_body(path: &Path) -> io::Result<FileBody> {
     fs::read(path).map(decode_utf8_or_bytes)
 }
 
-/// 8 MiB. A larger restore target is reported as unverifiable, not read.
-const ENCODING_CHECK_LIMIT: u64 = 8 * 1024 * 1024;
+/// Chunk size for streaming [`target_encoding`] in constant memory.
+const ENCODING_CHECK_CHUNK: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetEncoding {
@@ -54,8 +54,9 @@ pub enum TargetEncoding {
     Unverifiable,
 }
 
-/// What is on disk at `path` right now. Fails closed: a file that cannot be
-/// read, or is too large to read, is `Unverifiable`.
+/// What is on disk at `path` right now. Streams the file in constant-size
+/// chunks with no size limit and fails closed: a file that cannot be opened or
+/// read is `Unverifiable`.
 pub fn target_encoding(path: &Path) -> TargetEncoding {
     let Ok(info) = fs::metadata(path) else {
         return TargetEncoding::Absent;
@@ -63,13 +64,27 @@ pub fn target_encoding(path: &Path) -> TargetEncoding {
     if !info.is_file() {
         return TargetEncoding::Absent;
     }
-    if info.len() > ENCODING_CHECK_LIMIT {
+    let Ok(mut file) = fs::File::open(path) else {
         return TargetEncoding::Unverifiable;
+    };
+    let mut scan = crate::blob::ChunkTextScan::new();
+    let mut buf = vec![0u8; ENCODING_CHECK_CHUNK];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                scan.feed(&buf[..n]);
+                if scan.is_non_text() {
+                    return TargetEncoding::Other;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return TargetEncoding::Unverifiable,
+        }
     }
-    match read_text_file(path) {
-        Ok(Some(_)) => TargetEncoding::Utf8,
-        Ok(None) => TargetEncoding::Other,
-        Err(_) => TargetEncoding::Unverifiable,
+    match scan.finish() {
+        None => TargetEncoding::Utf8,
+        Some(_) => TargetEncoding::Other,
     }
 }
 
@@ -265,18 +280,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = |n: &str| dir.path().join(n);
         fs::write(p("plain.txt"), "ascii\n").unwrap();
+        fs::write(p("empty.txt"), "").unwrap();
         fs::write(p("legacy.txt"), [0xa4, 0xe9, 0xa5, 0xbb, 0x0a]).unwrap();
-        let big = fs::File::create(p("big.txt")).unwrap();
-        big.set_len(ENCODING_CHECK_LIMIT + 1).unwrap();
+        let sparse_nuls = fs::File::create(p("sparse.bin")).unwrap();
+        sparse_nuls.set_len(8 * 1024 * 1024 + 1).unwrap();
 
         assert_eq!(target_encoding(&p("missing")), TargetEncoding::Absent);
         assert_eq!(target_encoding(dir.path()), TargetEncoding::Absent);
         assert_eq!(target_encoding(&p("plain.txt")), TargetEncoding::Utf8);
+        assert_eq!(target_encoding(&p("empty.txt")), TargetEncoding::Utf8);
         assert_eq!(target_encoding(&p("legacy.txt")), TargetEncoding::Other);
-        assert_eq!(target_encoding(&p("big.txt")), TargetEncoding::Unverifiable);
+        assert_eq!(target_encoding(&p("sparse.bin")), TargetEncoding::Other);
         assert!(must_not_overwrite(&p("legacy.txt")));
-        assert!(must_not_overwrite(&p("big.txt")));
+        assert!(must_not_overwrite(&p("sparse.bin")));
         assert!(!must_not_overwrite(&p("plain.txt")));
+        assert!(!must_not_overwrite(&p("empty.txt")));
         assert!(!must_not_overwrite(&p("missing")));
     }
 
@@ -294,6 +312,76 @@ mod tests {
             assert!(must_not_overwrite(&p));
         }
         fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[test]
+    fn target_encoding_accepts_utf8_over_8_mib() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("large-utf8.txt");
+        let mut bytes = Vec::with_capacity(8 * 1024 * 1024 + 32);
+        bytes.extend_from_slice(b"\xEF\xBB\xBF");
+        bytes.resize(8 * 1024 * 1024 + 16, b'a');
+        fs::write(&p, &bytes).unwrap();
+
+        assert_eq!(target_encoding(&p), TargetEncoding::Utf8);
+        assert!(!must_not_overwrite(&p));
+    }
+
+    #[test]
+    fn target_encoding_rejects_nul_past_8_mib() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("late-nul.bin");
+        let mut bytes = vec![b'a'; 8 * 1024 * 1024 + 16];
+        bytes.push(0);
+        bytes.extend_from_slice(b"tail\n");
+        fs::write(&p, &bytes).unwrap();
+
+        assert_eq!(target_encoding(&p), TargetEncoding::Other);
+        assert!(must_not_overwrite(&p));
+    }
+
+    #[test]
+    fn target_encoding_handles_multibyte_utf8_across_chunk_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("straddling-utf8.txt");
+        let mut bytes = vec![b'a'; 8 * 1024 * 1024 + 64];
+        // Place 2-, 3- and 4-byte UTF-8 characters straddling 8 KiB, 64 KiB and 8 MiB boundaries.
+        let placements: &[(usize, &str)] = &[
+            (8 * 1024 - 1, "é"),         // 2 bytes, 1+1 split across 8 KiB
+            (64 * 1024 - 1, "你"),       // 3 bytes, 1+2 split across 64 KiB
+            (2 * 64 * 1024 - 2, "你"),   // 3 bytes, 2+1 split across 128 KiB
+            (3 * 64 * 1024 - 1, "😀"),   // 4 bytes, 1+3 split across 192 KiB
+            (4 * 64 * 1024 - 2, "😀"),   // 4 bytes, 2+2 split across 256 KiB
+            (5 * 64 * 1024 - 3, "😀"),   // 4 bytes, 3+1 split across 320 KiB
+            (8 * 1024 * 1024 - 2, "你"), // 3 bytes, 2+1 split across 8 MiB
+        ];
+        for &(offset, ch) in placements {
+            let encoded = ch.as_bytes();
+            bytes[offset..offset + encoded.len()].copy_from_slice(encoded);
+        }
+        fs::write(&p, &bytes).unwrap();
+
+        assert_eq!(target_encoding(&p), TargetEncoding::Utf8);
+        assert!(!must_not_overwrite(&p));
+    }
+
+    #[test]
+    fn target_encoding_rejects_invalid_utf8_at_end_of_large_file() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let p_bad = dir.path().join("late-invalid.txt");
+        let mut bad = vec![b'a'; 8 * 1024 * 1024 + 16];
+        bad.extend_from_slice(&[0xa4, 0xe9]); // invalid UTF-8 (Big5)
+        fs::write(&p_bad, &bad).unwrap();
+        assert_eq!(target_encoding(&p_bad), TargetEncoding::Other);
+        assert!(must_not_overwrite(&p_bad));
+
+        let p_trunc = dir.path().join("late-truncated.txt");
+        let mut trunc = vec![b'a'; 8 * 1024 * 1024 + 16];
+        trunc.extend_from_slice(&[0xe4, 0xbd]); // incomplete 3-byte UTF-8 sequence at EOF
+        fs::write(&p_trunc, &trunc).unwrap();
+        assert_eq!(target_encoding(&p_trunc), TargetEncoding::Other);
+        assert!(must_not_overwrite(&p_trunc));
     }
 
     #[test]

@@ -43,7 +43,7 @@ fn measure_50_mib_non_text_payload() {
         raw += len;
         fs::write(src.join(format!("data/f{i:02}.bin")), random_bytes(i + 1, len)).unwrap();
     }
-    let settings = Settings { file_count_limit: 100.0, ..Settings::default() };
+    let settings = Settings::default();
     println!("raw bytes {raw} ({:.1} MiB), baseline peak RSS {:.0} MiB", raw as f64 / 1048576.0, peak_rss_mib());
 
     let t = Instant::now();
