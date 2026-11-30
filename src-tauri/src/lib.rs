@@ -7,8 +7,6 @@
 #![recursion_limit = "1024"]
 
 mod application_focus;
-#[cfg(target_os = "macos")]
-mod background_tab;
 mod cli;
 mod commands;
 #[cfg(debug_assertions)]
@@ -330,7 +328,6 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             {
                 page_swipe::forget(window.label());
-                macos::forget_background(window.label());
                 titlebar::forget(window);
             }
             if windows::auxiliary_parent(window.label()).is_none() {
