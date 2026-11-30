@@ -1947,7 +1947,7 @@ fn finish_reader<T>(blobs: &mut BlobReader, outcome: Result<T, TransferError>) -
     }
 }
 
-/// Whether the copy's filter rules let `item` through (the file-count limit is not looked at).
+/// Whether the copy's filter rules let `item` through.
 fn item_passes_filters(
     selection: &ExportSelection,
     settings: &Settings,
@@ -2021,7 +2021,7 @@ pub fn plan_export_with(
     let mut plan = plan_export_once(selection, settings, max_payload_bytes, opts)?;
     // What the copy dialog shows is what Include would put on the clipboard: take it from the Include plan
     // of the same selection, never from an estimate kept while Exclude runs (the two count size
-    // placeholders, unreadable items and the file-count limit alike only because they are one code path).
+    // placeholders and unreadable items alike only because they are one code path).
     if selection.non_text == NonTextMode::Exclude && (plan.non_text.count() > 0 || plan.non_text.over_limit_count > 0) {
         let include = selection.clone().with_non_text(NonTextMode::Include);
         match plan_export_once(&include, settings, max_payload_bytes, opts) {
@@ -2744,10 +2744,10 @@ pub fn plan_import(
 /// fold identities in target collision checks.
 /// The token is polled before and after parsing, and
 /// between roots, routed entries, per-file planning, target-identity checks
-/// and freshness reads. Encoding classification may `read` up to 8 MiB in
-/// one call, and one freshness chunk is at most 8 KiB; neither `read` can
-/// be interrupted mid-syscall. `canonicalize` for a target identity is one
-/// synchronous walk.
+/// and freshness reads. Encoding classification streams the target in
+/// constant-size chunks (64 KiB) without polling the token, and one freshness
+/// chunk is at most 8 KiB; neither `read` can be interrupted mid-syscall.
+/// `canonicalize` for a target identity is one synchronous walk.
 pub fn plan_import_with(
     clipboard_text: &str,
     header_format: &str,

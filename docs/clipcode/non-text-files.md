@@ -77,25 +77,25 @@ project with a `static/` folder of images lost the images.
 
 ## Size limits
 
-| Limit                   | Default | Setting key                                   | Measured on        |
-| ----------------------- | ------- | --------------------------------------------- | ------------------ |
-| Text file               | 30 MB   | `maxFileSizeKB` (30720 KB in OpenIDEA)        | raw bytes          |
-| Non-text file           | 30 MB   | `maxNonTextFileSizeKB` (30720 KB in OpenIDEA) | raw bytes          |
-| Whole payload (Include) | 256 MiB | none (constant)                               | serialized payload |
+| Limit                   | Default | Setting key                                       | Measured on        |
+| ----------------------- | ------- | ------------------------------------------------- | ------------------ |
+| Text file               | 500 KB  | `maxFileSizeKB` (existing)                        | raw bytes          |
+| Non-text file           | 2 MB    | `maxNonTextFileSizeKB` (new, positive number, KB) | raw bytes          |
+| Whole payload (Include) | 50 MiB  | none (constant)                                   | serialized payload |
 
 - A file at exactly the limit is within it (over means larger than).
 - A file larger than both per-file limits is not read; it becomes today's size placeholder. Where the size is
   not known before reading (Git blobs), an implementation may read first; the file then counts as over its own
   limit, not as not read. The payload is the same.
-- Any other file is read and classified, then held to its own limit: when the two limits differ, a file between
-  them becomes a size placeholder if text or is carried if non-text. Over its limit, it becomes today's placeholder
+- Any other file is read and classified, then held to its own limit: a 700 KB `.json` is over the text limit, a
+  700 KB `.png` fits the non-text one. Over its limit, it becomes today's placeholder
   (`// File skipped: size exceeds limit (<n> bytes)`).
 - The whole-payload limit is a technical ceiling, not a warning. Below it nothing is blocked; the dialog shows the
   estimated size so the user knows what is coming. Every implementation disables Include when its estimate is
-  over 256 MiB (OpenIDEA raised the constant from 50 MiB to 256 MiB), so no Include payload is larger than what
-  the paste side accepts. Exclude and text-only copies, and a limit on the paste side, are each implementation's
-  choice: OpenIDEA also caps every copy and refuses a larger paste at 256 MiB; the others need not. A paste-side
-  limit, where there is one, counts CRLF as in [Pasting](#pasting).
+  over 50 MiB (decided by the user, X2), so no Include payload is larger than what the others accept. Exclude
+  and text-only copies, and a limit on the paste side, are each implementation's choice: OpenIDEA also caps every
+  copy and refuses a larger paste; the others need not. A paste-side limit, where there is one, counts CRLF as
+  in [Pasting](#pasting).
 - Where a host has no settings UI (Orca), the limits are the defaults.
 
 ## Asking the user
@@ -113,16 +113,28 @@ The dialog shows:
 - how many files over both per-file limits were not read (their kind is unknown) and are copied as size
   placeholders.
 
-Every number, path and the estimate describe exactly what **Include** would put on the clipboard. OpenIDEA and
-Orca have no file-count limit: every selected file is considered, and OpenIDEA instead asks for confirmation
-before writing the clipboard when a copy has more than 30 files or any single carried file larger than 10 MiB.
-The count, the list and the estimate are derived from the Include result itself, not from a parallel estimate kept
+Every number, path and the estimate describe exactly what **Include** would put on the clipboard, after the
+file-count limit (`setMaxFileCount` / `fileCountLimit`) is applied. Non-text files count toward that limit like
+text files, in the copy's normal file order. When the limit cuts files off, the dialog says so (how many files the
+limit left out), and the decision to ask is made on the Include result: the dialog appears exactly when
+Include would carry at least one non-text file. When files ordered first fill the limit so that Include would
+carry no non-text file, Include and Exclude are the same payload, so there is no dialog; the completion notice
+still says how many files the limit left out. The left-out number is counted up to 1000; beyond that it is shown
+as "1000+" (OpenIDEA: `limitLeftOut` 1000 with `limitLeftOutAtLeast`). When the counted number is 0 the
+left-out clause is omitted ("File limit N reached."), even when counting stopped early; "0+" is never shown.
+Orca has no file-count limit; the file-count rules do not apply to it. Implementations must not walk the rest of
+the tree only to count: a folder walk stops once the limit is filled, and a number it could not finish counting
+is shown with "+" as well. The payload never depends on this number. The count, the list, the left-out number and
+the estimate are derived from the Include result itself (the same ordered entry list and the same counting of size
+placeholders and unreadable items toward the limit that the Include copy uses), not from a parallel estimate kept
 while the Exclude copy runs; the dialog and the Include notice must agree.
+(Found by deep testing: the dialog said 40 files while 30 were copied; in round 3 it said 31 non-text files and
+11 left out while Include carried 29 and left out 13, with size placeholders in the selection.)
 
 Buttons: **Include** (default focus), **Exclude** (today's behaviour: non-text files are left out) and **Cancel**
 (nothing is copied). A dialog line whose count is 0 is omitted. Include is disabled, with the reason shown, when the
 estimate is over the whole-payload limit; focus then starts on Exclude. In that case the dialog never shows an
-estimate below the raw total: it says the payload would be more than 256 MiB (or shows a real estimate of the full
+estimate below the raw total: it says the payload would be more than 50 MiB (or shows a real estimate of the full
 Include size), next to the raw total. Include is also disabled, with the reason shown, when the `headerFormat` cannot
 be escaped: some line Include writes (the placeholder line or a Base64 line) matches the header pattern both as
 written and with `//clipcode-esc: ` in front, so it would be read as a file header. With one `$FILE_PATH` this happens
@@ -141,7 +153,7 @@ the ellipsis (never half a letter, e.g. `lon…` not a cut `g` that reads as `ç
 against the text that follows (no gap). Distinguishability (case 21) is required at the default dialog and
 preview sizes; when narrower, the folder-first order wins. Sizes never wrap. Sizes use one format everywhere:
 under 1024 → "N B"; otherwise one decimal below 10, none above (4.0 KB, 12 KB, 1.5 MB); the whole-payload limit
-is spelled "256 MiB". Notices that list several categories (e.g. Unreadable, Symlinked folder, Name not portable)
+is spelled "50 MiB". Notices that list several categories (e.g. Unreadable, Symlinked folder, Name not portable)
 show one category per line; where a notice is a single line (VS Code toast), categories are separate sentences,
 each ending with "."; a "Show details" view is optional. After Include, the completion notice says "Unreadable"
 for what was skipped, not "non-text file or unreadable".
@@ -335,9 +347,12 @@ Each implementation adds these to its contract tests (OpenIDEA: `clipboard-contr
 13. Commits mode: image added, modified, then deleted across three commits replays to the same tree as the
     source (the deletion happens); a rename of an image moves it.
 14. Commits mode: Big5 file rewritten as UTF-8 in a later commit of the same batch keeps the rewrite.
-15. Size placeholders alongside non-text files: a folder with files over both limits plus 40 images — the dialog's
-    count, list and estimate equal the Include payload and notice. (The file-count limit was removed in OpenIDEA
-    and replaced by a confirmation prompt over 30 files or any single carried file over 10 MiB.)
+15. File-count limit: 40 small images with a limit of 30 — the dialog's count, list and estimate match the
+    Include payload; the same with size placeholders in the selection (a folder with files over both limits
+    plus 40 images): dialog numbers equal the Include payload and notice. 30 text files ordered before 5 images:
+    no dialog, and the notice reports 5 left out by the limit. 1,101 picked files with a limit of 3: the left-out
+    number is "1000+" in the dialog and the notice (exactly 1,000 past the limit still reads "1000"), and the
+    payload is the same as without the cap.
 16. Unreadable files dropped during folder expansion (chmod 000 file and folder, dangling symlink) are named in
     the completion notice.
 17. Implementations with a paste-side limit: CRLF growth near the whole-payload limit is accepted on paste; lone
@@ -380,9 +395,21 @@ Each implementation adds these to its contract tests (OpenIDEA: `clipboard-contr
     a new file gets in its folder, an existing file keeps its mode.
 34. Every collision row's reason reads "Another entry writes the same file" (case, normalization or a symlinked
     parent).
-35. Include is disabled, with the reason, when its estimate is over 256 MiB, in every implementation.
-36. (Retired in OpenIDEA — file-count limit removed.)
+35. Include is disabled, with the reason, when its estimate is over 50 MiB, in every implementation.
+36. A file-count limit whose left-out number is 0: the notice says "File limit N reached." and never "0+".
 37. A file of exactly `maxNonTextFileSizeKB` × 1024 bytes is carried; one byte more is over the limit.
+
+## OpenIDEA fork differences
+
+The shared limits and file-count rules above describe the four-implementation baseline; OpenIDEA differs only in
+the following:
+
+- Both per-file limits (`maxFileSizeKB` and `maxNonTextFileSizeKB`) default to 30720 KB (30 MB).
+- The whole-payload cap is 256 MiB: Include is disabled above it, the dialog spells it "256 MiB", and paste
+  refuses payloads above it.
+- There is no file-count limit (required cases 15 and 36 do not apply to OpenIDEA).
+- Instead, OpenIDEA asks for confirmation before writing the clipboard when a copy has more than 30 files or any
+  single carried file larger than 10 MiB.
 
 ## Open items for the other implementations
 

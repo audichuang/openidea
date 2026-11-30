@@ -326,3 +326,38 @@ fn largest_file_bytes_is_exact_in_files_and_commits_modes() {
     let commits_incl = copy_in_with(&root, &[], commits_src, &Settings::default(), ClipNonTextMode::Include).unwrap();
     assert_eq!(commits_incl.largest_file_bytes, 1200.0);
 }
+
+#[test]
+fn paste_overwrites_existing_utf8_file_larger_than_8_mib() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_tmp, root) = dir();
+    let path = root.join("large.txt");
+    let size = 12 * MIB;
+    let original = repeated_text(b'a', size);
+    fs::write(&path, &original).unwrap();
+    let settings = Settings::default();
+
+    let copied = copy_in_with(
+        &root,
+        &[],
+        ClipCopySource::Files { paths: vec![path.clone()] },
+        &settings,
+        ClipNonTextMode::Exclude,
+    )
+    .unwrap();
+    assert_eq!(copied.files, 1);
+
+    let modified = repeated_text(b'b', size);
+    fs::write(&path, &modified).unwrap();
+
+    let preview = paste_preview_into(&root, None, &[], &copied.text, false, &[], &settings).unwrap();
+    assert_eq!(preview.files.len(), 1);
+    let file = &preview.files[0];
+    assert_eq!(file.action, "overwrite", "unexpected action/reason: {:?}", file.reason);
+    assert_eq!(file.reason, None);
+
+    let applied =
+        paste_apply(ClipPasteApply { id: preview.id, overwrite: vec![file.index], ..Default::default() }).unwrap();
+    assert_eq!((applied.overwritten, applied.skipped, applied.errors.len()), (1, 0, 0));
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
