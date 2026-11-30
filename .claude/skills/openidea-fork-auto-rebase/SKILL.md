@@ -321,9 +321,9 @@ osascript -e "tell application \"System Events\" to tell (first process whose un
 3. **效能項有 NB 成本的估計，而且使用者感受得到**：寫出 NB 在實際規模下慢多少（例如「92k commit 每次 0.5 s」），並確認 NB 沒有已經限住成本的機制（輪詢間隔、大小上限、debounce）。60221e578 在 NB 最多省 20 ms（NB 每 20 ms 輪詢一次）；只影響 dev bundle 的（7cd435baa）不算可送。估不出數字就標待驗證。
 4. **不是改維護者選定的預設或取捨**：調參數（281cd70ec 的 jdtls heap 比例，上游 #1137 選的值）、新增通知或選項屬「取捨要開 issue 問」。
 
-另外在理由註明風險訊號，讓 worker 先估工時：fork 裡已有 3 個以上後續修正的（Java Rename 組 7 個 commit、jdtls 組 11 個），或改並發、計數、快照這類狀態語意的，送上游時審查最容易找到「比 main 差」的路徑（2026-11-30 那輪被 Fable 擋下的組多半屬這類）。
+另外在理由註明風險訊號，讓 worker 先估工時：fork 裡已有 3 個以上後續修正的（Java Rename 組 7 個 commit、jdtls 組 11 個），或改並發、計數、快照這類狀態語意的，或把一直掛著的清單改成虛擬化、卸載的（f72eaef81 改了 Copy 的格式、原生尋找找不到未掛載列），送上游時審查最容易找到「比 main 差」的路徑（2026-11-30 那輪被 Fable 擋下的組多半屬這類）。
 
-省 token 的做法：上一份盤點（同資料夾最新的 `fork-inventory-*.md`）裡有、這一輪 `git range-diff --no-color OB..OT NB..NT` 標 `=`（patch 沒變）的 commit，沿用上一輪的分類與理由，分類欄後面註明「沿用 <上一份檔名>」；`!`、`>`（新增或改過）與上一份沒有的 commit 才重新分類。`=` 的 commit 若上一輪分類是「上游已有可丟」或「真 bug 可送上游」，仍要對 NB 重查一次：上游這一版可能剛好收了同等修正；沿用的「可送上游」理由不符合上面四條就改標待驗證。同資料夾佇列結果紀錄（`*-results.md`）裡已跳過或被擋下的 commit 依原因改分類：上游已修 → 上游已有可丟；調參數或新功能 → 取捨要開 issue 問；main 無從重現、量不到效益或量過不建議續做 → 試過不送，理由抄結果紀錄；被審查擋下但留了續做方向 → 待驗證，附保留分支與續做方向。安全類不進可送或待驗證，只寫「安全類，見使用者決定」。CLEAN、MECHANICAL 沒跑第 3b 步，也照這條指令自己算 range-diff。
+省 token 的做法：上一份盤點（同資料夾最新的 `fork-inventory-*.md`）裡有、這一輪 `git range-diff --no-color OB..OT NB..NT` 標 `=`（patch 沒變）的 commit，沿用上一輪的分類與理由，分類欄後面註明「沿用 <上一份檔名>」；`!`、`>`（新增或改過）與上一份沒有的 commit 才重新分類。`=` 的 commit 若上一輪分類是「上游已有可丟」或「真 bug 可送上游」，仍要對 NB 重查一次：上游這一版可能剛好收了同等修正；沿用的「可送上游」理由不符合上面四條就改標待驗證。同資料夾佇列結果紀錄（`*-results.md`）與 `fork-upstreamable.md` 裡已跳過、被擋下或判過不送的 commit 依原因改分類：上游已修 → 上游已有可丟；調參數或新功能 → 取捨要開 issue 問；main 無從重現、量不到效益或量過不建議續做 → 試過不送，理由抄結果紀錄；被審查擋下但留了續做方向 → 待驗證，附保留分支與續做方向。安全類不進可送或待驗證，只寫「安全類，見使用者決定」。我們自己送上游、已合併的修正，fork 的原始 commit 常因 patch 不同而沒在 rebase 時被丟掉：先用 `gh pr list -R l0ng-ai/openidea --author audichuang --state merged` 對照，同一修正已在 NB 的標「上游已有可丟」（efb1c126e 被標成可送，同一修正 `l0ng-ai/openidea#6260` 早已在 NB）。CLEAN、MECHANICAL 沒跑第 3b 步，也照這條指令自己算 range-diff。
 
 盤點檔開頭寫它對應的 NT；第 7 步之前補到最終 HEAD（之後才加的修正 commit 也分類）。PR 留言、release notes 與 Bark 不貼整張表：第 7 步細節寫檔案路徑與候選數量。寫進 PR 或 issue 時，上游的 issue／PR 編號放反引號（`` `l0ng-ai/openidea#<n>` ``）。
 
