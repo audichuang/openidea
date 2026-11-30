@@ -3,6 +3,7 @@
  * The options and their words are the ClipCode IntelliJ plugin's (its VS Code twin
  * shares the keys), so a payload copied here restores in either and vice versa.
  */
+import { useState } from "react";
 import { tx } from "@/platform/i18n";
 import { WORKFLOW_LIMITS, type ClipFilterRuleValid } from "@/platform/workflowSettings";
 import { Button, Checkbox, IconButton, Input, Select, T } from "@/ui";
@@ -27,6 +28,14 @@ function FilterRules() {
     setRules(rules.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const add = (type: ClipFilterRuleValid["type"], action: ClipFilterRuleValid["action"]) =>
     setRules([...rules, { type, action, value: "", enabled: true }]);
+  // Rules carry no id: each row keeps a key through edits and removals, so the field being typed in stays mounted.
+  const [keys, setKeys] = useState<number[]>(() => rules.map((_, n) => n));
+  if (keys.length !== rules.length) {
+    const next = keys.slice(0, rules.length);
+    let id = Math.max(-1, ...keys) + 1;
+    while (next.length < rules.length) next.push(id++);
+    setKeys(next);
+  }
   return (
     <Row
       label="Filter rules"
@@ -41,7 +50,7 @@ function FilterRules() {
             </div>
           )}
           {rules.map((r, i) => (
-            <div key={i} className={styles.rule} role="row">
+            <div key={keys[i]} className={styles.rule} role="row">
               <Checkbox checked={r.enabled} onChange={(v) => update(i, { enabled: v })} aria-label={tx("Enabled")} />
               <Select
                 aria-label="Type"
@@ -66,7 +75,10 @@ function FilterRules() {
                 icon="close"
                 size="small"
                 title="Remove"
-                onClick={() => setRules(rules.filter((_, j) => j !== i))}
+                onClick={() => {
+                  setKeys(keys.filter((_, j) => j !== i));
+                  setRules(rules.filter((_, j) => j !== i));
+                }}
               />
             </div>
           ))}

@@ -255,7 +255,11 @@ function ConsoleLineText({
   };
   if (!links.length && !marks?.length) return <>{line.text}</>;
   const out: ReactNode[] = [];
-  segmentLine([{ text: line.text }], links, marks).forEach((seg, i) => {
+  let at = 0;
+  segmentLine([{ text: line.text }], links, marks).forEach((seg) => {
+    // Segments tile the line, so where one starts identifies it.
+    const start = at;
+    at += seg.text.length;
     const marked = seg.mark
       ? {
           className: clsx(styles.match, seg.current && styles.matchCurrent),
@@ -267,7 +271,7 @@ function ConsoleLineText({
       const link = seg.link;
       out.push(
         <a
-          key={i}
+          key={start}
           href={link.kind === "url" ? link.url : undefined}
           {...marked}
           className={clsx(styles.link, marked?.className)}
@@ -280,7 +284,7 @@ function ConsoleLineText({
       );
     } else if (marked) {
       out.push(
-        <mark key={i} {...marked}>
+        <mark key={start} {...marked}>
           {seg.text}
         </mark>,
       );
