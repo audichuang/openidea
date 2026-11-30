@@ -2388,6 +2388,24 @@ fn autosave_keeps_a_same_length_external_write_with_a_restored_mtime() {
     assert!(f.docs.is_dirty(id).unwrap());
 }
 
+/// fork #291: the same check as upstream's `autosave_does_not_recreate_a_deleted_file`, kept under
+/// the name the fork's guard added it with.
+#[test]
+fn autosave_does_not_recreate_a_deleted_file_under_the_291_guard() {
+    let f = fixture();
+    let path = f.root.join("gone.txt");
+    fs::write(&path, "old\n").unwrap();
+    let id = f.docs.open(&path).unwrap().id;
+    f.docs.edit(id, 0, change(0, 0, "x")).unwrap();
+    fs::remove_file(&path).unwrap();
+    let _ = f.docs.autosave(id);
+    assert!(!path.exists());
+    assert!(f.docs.is_dirty(id).unwrap());
+    // Saving it explicitly recreates it.
+    f.docs.save(id).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "xold\n");
+}
+
 /// Undoing back to the text a file held before it was replaced by binary content, or
 /// deleted, cannot reload it: the document stays dirty on its old baseline and conflict, so
 /// autosave keeps the file and warns once.
