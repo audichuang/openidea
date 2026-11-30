@@ -2,10 +2,11 @@
 # Read-only check that a commit has a complete, green Fork CI run and nothing red against it.
 # Usage: fork-ci-evidence.sh <sha> [--allow-dispatch]   (exit 0 only with evidence and no counter-evidence)
 #
-# Evidence: a fork-ci.yml run for the sha from a push to develop or rebase/** whose latest attempt
-# completed, whose `Fork CI passed` job succeeded and which skipped nothing but `Text catalog`
-# (a develop push that only touched docs skips every scope-gated job and proves nothing).
-# --allow-dispatch also takes a workflow_dispatch run on any branch (dry runs only).
+# Evidence: a fork-ci.yml run for the sha on develop or rebase/** (push, workflow_dispatch or
+# schedule) whose latest attempt completed, whose `Fork CI passed` job succeeded and which skipped
+# nothing but `Text catalog` (a develop push that only touched docs or the workflow skips the
+# scope-gated jobs and proves nothing; `gh workflow run fork-ci.yml --ref develop` runs everything).
+# --allow-dispatch also takes a workflow_dispatch run on any non-tag branch (dry runs only).
 # Counter-evidence: any fork-ci.yml run for the sha, whatever its event or state, whose latest
 # attempt has a failed or timed-out job (a cancelled run keeps the job that failed before it was
 # cancelled), or that is being rerun after a failure.
@@ -33,7 +34,7 @@ while IFS=$'\t' read -r id event branch status conclusion attempt; do
     counter=1; note="counter-evidence, attempt $attempt is $status after a failure"
   else
     ok_branch=false
-    case "$branch" in develop | rebase/*) [ "$event" = push ] && ok_branch=true ;; esac
+    case "$branch" in develop | rebase/*) case "$event" in push | workflow_dispatch | schedule) ok_branch=true ;; esac ;; esac
     if [ "$allow_dispatch" = true ] && [ "$event" = workflow_dispatch ] && ! gh api "repos/$repo/git/ref/tags/$branch" > /dev/null 2>&1; then
       ok_branch=true
     fi
@@ -50,5 +51,5 @@ while IFS=$'\t' read -r id event branch status conclusion attempt; do
 done <<< "$runs"
 
 [ "$counter" = 0 ] || { echo "rejected: counter-evidence above"; exit 1; }
-[ -n "$evidence" ] || { echo "rejected: no complete green Fork CI run for $sha"; exit 1; }
+[ -n "$evidence" ] || { echo "rejected: no complete green Fork CI run for $sha (for a full run: gh workflow run fork-ci.yml --ref develop)"; exit 1; }
 echo "evidence: $evidence"

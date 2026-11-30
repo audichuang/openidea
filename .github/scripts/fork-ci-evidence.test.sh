@@ -69,6 +69,13 @@ check "workflow_dispatch run with --allow-dispatch" 0 --allow-dispatch
 reset; run 1 workflow_dispatch v1 completed success 1; jobs 1 1 "${GREEN[@]}"; echo v1 > "$t/tags.txt"
 check "workflow_dispatch run on a tag, with the flag" 1 --allow-dispatch
 
+reset; run 1 workflow_dispatch develop completed success 1; jobs 1 1 "${GREEN[@]}"
+check "workflow_dispatch on develop without the flag" 0
+reset; run 1 schedule develop completed success 1; jobs 1 1 "${GREEN[@]}"
+check "schedule on develop" 0
+reset; run 1 schedule feature/x completed success 1; jobs 1 1 "${GREEN[@]}"
+check "schedule on another branch" 1
+
 reset
 check "no run at all" 1
 
