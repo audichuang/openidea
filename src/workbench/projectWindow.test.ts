@@ -65,6 +65,17 @@ it("offers a new tab but no attach for a remote project or from a remote window"
   expect(await chooseProjectWindow("B")).toBe("same");
 });
 
+it("does not attach without a project or when opening a remote project, by default (#434)", async () => {
+  useProject.setState({
+    settings: { general: { openProjectIn: "attach" } } as never,
+  });
+  vi.mocked(ask).mockResolvedValue({ button: "cancel", checked: false });
+  expect(await chooseProjectWindow("remote", false)).toBeNull();
+  expect(vi.mocked(ask).mock.calls[0]![0].buttons.map((b) => b.id)).toEqual(["cancel", "new", "same"]);
+  useProject.setState({ project: null });
+  expect(await chooseProjectWindow("B")).toBe("same");
+});
+
 it("treats a stored attach policy as ask", () => {
   useProject.setState({ settings: { general: { openProjectIn: "attach" } } } as never);
   expect(openPolicy()).toBe("ask");
