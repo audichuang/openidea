@@ -48,6 +48,7 @@ it("offers attach for this open without remembering it", async () => {
   expect(ask).toHaveBeenCalledTimes(2);
 });
 it("offers a new tab but no attach for a remote project or from a remote window", async () => {
+  forkProjectTabs.upstream = true;
   useProject.setState({
     settings: { general: { openProjectIn: "attach" } } as never,
   });
@@ -106,6 +107,7 @@ describe("a recent project opened with a modifier key", () => {
   });
 
   it("opens a remote project as a project tab of this window", async () => {
+    forkProjectTabs.upstream = true;
     windowOpenRemote.mockResolvedValueOnce({ kind: "current" }).mockResolvedValueOnce({ kind: "opened", label: "w2" });
     const here = vi.fn(async () => {});
     useProject.setState({ settings: { general: { openProjectIn: "tab" } } as never });
