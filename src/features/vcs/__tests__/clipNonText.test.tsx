@@ -8,6 +8,7 @@ const notify = vi.fn();
 const copied = vi.fn(async (_text: string) => {});
 const call = vi.fn();
 const ask = vi.fn();
+const confirm = vi.fn(async (_opts: { title: string; message: unknown; okLabel?: string }) => true);
 
 vi.mock("@/workbench/contributions", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/workbench/contributions")>();
@@ -25,6 +26,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: { ...real.commands, clipCopy: (source: unknown, nonText: string) => ({ source, nonText }) },
   };
 });
+vi.mock("../dialogs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../dialogs")>();
+  return { ...real, confirmDialog: (o: { title: string; message: unknown; okLabel?: string }) => confirm(o) };
+});
 vi.mock("../clipNonText", async (importOriginal) => {
   const real = await importOriginal<typeof import("../clipNonText")>();
   return { ...real, askNonText: (s: ClipNonTextSummary) => ask(s) };
@@ -36,6 +41,7 @@ import {
   NonTextDialog,
   formatBytes,
   isUnchanged,
+  needsCopyConfirm,
   pasteNonTextLabel,
   pasteRowNote,
   errorLineText,
@@ -53,8 +59,6 @@ const summary = (over: Partial<ClipNonTextSummary> = {}): ClipNonTextSummary => 
   unreadOverLimitCount: 0,
   unreadLimitBytes: 2097152,
   exceedsPayloadCap: false,
-  limitLeftOut: 0,
-  limitLeftOutAtLeast: false,
   headerCannotBeEscaped: false,
   ...over,
 });
@@ -68,11 +72,10 @@ const result = (text: string, nonText: ClipNonTextSummary, extra: Partial<ClipCo
   lines: 1,
   words: 1,
   tokens: 1,
+  largestFileBytes: text.length,
   skipped: 0,
   skippedSize: 0,
   skippedUnreadable: 0,
-  truncated: false,
-  fileLimit: 30,
   notify: true,
   nonText,
   nonTextCopied: 0,
@@ -157,30 +160,6 @@ describe("copyClip non-text decision", () => {
     expect(n.body).toContain("Symlinked folder: odd/linkdir");
   });
 
-  it("reports how many files the file limit left out", async () => {
-    call.mockResolvedValueOnce(result("TEXT", summary({ limitLeftOut: 5 }), { truncated: true }));
-    await copyClip(source);
-    expect(notify.mock.calls[0]![0].title).toContain("File limit 30 reached, files left out: 5.");
-  });
-
-  it("reads 1000+ when more than 1000 files were left out", async () => {
-    const capped = summary({ limitLeftOut: 1000, limitLeftOutAtLeast: true });
-    call.mockResolvedValueOnce(result("TEXT", capped, { truncated: true }));
-    await copyClip(source);
-    expect(notify.mock.calls[0]![0].title).toContain("File limit 30 reached, files left out: 1000+.");
-    render(<NonTextDialog summary={{ ...found, limitLeftOut: 1000, limitLeftOutAtLeast: true }} onChoose={() => {}} />);
-    expect(screen.getByText("Files left out by the file limit: 1000+")).toBeTruthy();
-  });
-
-  it("asks when the Include result has non-text files after the limit", async () => {
-    call.mockResolvedValueOnce(result("TEXT", summary({ ...found, limitLeftOut: 10 }), { truncated: true }));
-    ask.mockResolvedValueOnce("exclude");
-    await copyClip(source);
-    expect(ask).toHaveBeenCalledOnce();
-    // The count describes Include, so an Exclude result does not quote it.
-    expect(notify.mock.calls[0]![0].title).toContain("File limit 30 reached.");
-  });
-
   it("Exclude with only a size placeholder left is Nothing to copy", async () => {
     call.mockResolvedValueOnce(result("PLACEHOLDER", found, { files: 0 }));
     ask.mockResolvedValueOnce("exclude");
@@ -239,6 +218,78 @@ describe("copyClip non-text decision", () => {
     expect(n.body).toContain("Unreadable: a, b, c");
     expect(n.body).toContain("and 1 more");
     expect(n.body).not.toContain("d,");
+  });
+});
+
+describe("copyClip large-selection confirmation", () => {
+  const TEN_MIB = 10 * 1024 * 1024;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    confirm.mockResolvedValue(true);
+  });
+
+  it("triggers only past 30 files or past 10 MiB for any carried file", () => {
+    expect(needsCopyConfirm({ files: 0, largestFileBytes: 0 })).toBe(false);
+    expect(needsCopyConfirm({ files: 30, largestFileBytes: TEN_MIB })).toBe(false);
+    expect(needsCopyConfirm({ files: 31, largestFileBytes: 100 })).toBe(true);
+    expect(needsCopyConfirm({ files: 1, largestFileBytes: TEN_MIB + 1 })).toBe(true);
+  });
+
+  it("does not ask when at or below both thresholds", async () => {
+    call.mockResolvedValueOnce(result("OK", summary(), { files: 30, largestFileBytes: TEN_MIB }));
+    await expect(copyClip(source)).resolves.toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(copied).toHaveBeenCalledWith("OK");
+  });
+
+  it("Cancel skips writing the clipboard and shows no notification", async () => {
+    call.mockResolvedValueOnce(result("HUGE", summary(), { files: 31, largestFileBytes: 2048 }));
+    confirm.mockResolvedValueOnce(false);
+    await expect(copyClip(source)).resolves.toBe(false);
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        okLabel: "Copy",
+        message: expect.stringContaining("31"),
+      }),
+    );
+    expect(confirm.mock.calls[0]![0].message).toContain("2.0 KB");
+    expect(copied).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("Continue writes the clipboard and notifies as usual", async () => {
+    call.mockResolvedValueOnce(result("HUGE", summary(), { files: 2, largestFileBytes: 12 * 1024 * 1024 }));
+    confirm.mockResolvedValueOnce(true);
+    await expect(copyClip(source)).resolves.toBe(true);
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        okLabel: "Copy",
+        message: expect.stringContaining("12 MB"),
+      }),
+    );
+    expect(copied).toHaveBeenCalledWith("HUGE");
+    expect(notify).toHaveBeenCalledOnce();
+  });
+
+  it("judges a non-text Include re-copy on the new result", async () => {
+    const bigNonText = summary({ count: 1, totalBytes: 12 * 1024 * 1024, estimatedIncludeBytes: 16 * 1024 * 1024 });
+    call.mockResolvedValueOnce(result("EXCL", bigNonText, { files: 1, largestFileBytes: 100 }));
+    call.mockResolvedValueOnce(
+      result("INCL", bigNonText, { files: 2, nonTextCopied: 1, largestFileBytes: 12 * 1024 * 1024 }),
+    );
+    ask.mockResolvedValueOnce("include");
+    confirm.mockResolvedValueOnce(false);
+    await expect(copyClip(source)).resolves.toBe(false);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(copied).not.toHaveBeenCalled();
+
+    // Choosing Exclude stays on the small Exclude result and skips confirmation.
+    vi.clearAllMocks();
+    call.mockResolvedValueOnce(result("EXCL", bigNonText, { files: 1, largestFileBytes: 100 }));
+    ask.mockResolvedValueOnce("exclude");
+    await expect(copyClip(source)).resolves.toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(copied).toHaveBeenCalledWith("EXCL");
   });
 });
 
@@ -302,21 +353,21 @@ describe("NonTextDialog", () => {
     expect(onChoose.mock.calls.map((c) => c[0])).toEqual(["include", "exclude", "cancel"]);
   });
 
-  it("over the cap says more than 50 MiB next to the raw total, never an estimate below it (case 26)", () => {
+  it("over the cap says more than 256 MiB next to the raw total, never an estimate below it (case 26)", () => {
     const MB = 1024 * 1024;
     render(
       <NonTextDialog
         summary={summary({
           ...found,
-          totalBytes: 54 * MB,
-          estimatedIncludeBytes: 50 * MB + 1,
+          totalBytes: 260 * MB,
+          estimatedIncludeBytes: 256 * MB + 1,
           exceedsPayloadCap: true,
         })}
         onChoose={() => {}}
       />,
     );
-    expect(screen.getByText(/raw 54 MB/)).toBeTruthy();
-    expect(screen.getByText("Payload with them: more than 50 MiB")).toBeTruthy();
+    expect(screen.getByText(/raw 260 MB/)).toBeTruthy();
+    expect(screen.getByText("Payload with them: more than 256 MiB")).toBeTruthy();
     expect(screen.queryByText(/about/)).toBeNull();
   });
 
