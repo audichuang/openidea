@@ -80,7 +80,7 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
 
 **快速檢查**（每次推 `rebase/vNEW` 之前都跑，幾分鐘內就有結果；11-30 的 run 把 fmt 與上游 `ci.yml` 改動拖到推了好幾次之後才發現）：`pnpm install --frozen-lockfile && mkdir -p dist`，然後
 
-- `PATH="$HOME/.cargo/bin:$PATH" cargo fmt --all --check`（rustfmt 不編譯，在本機跑；要改就 `cargo fmt --all`）。
+- `PATH="$HOME/.cargo/bin:$PATH" cargo fmt --all --check`（rustfmt 不編譯，在本機跑；要改就 `PATH="$HOME/.cargo/bin:$PATH" cargo fmt --all`）。
 - `pnpm typecheck`、`pnpm lint`、`pnpm format:check`。
 - 上游 `ci.yml` 有沒有改：`shasum -a 256 .github/workflows/ci.yml` 和 `fork-ci.yml` 裡 `Upstream ci.yml unchanged` 的 pin 比。不同就照 FORK.md 先移植進 `fork-ci.yml` 並更新 pin（修正 commit），不等 CI 告訴你。
 - 上游 NB 自己的 CI：`gh run list -R l0ng-ai/openidea --workflow ci.yml --commit <NB> --json databaseId,headSha,status,conclusion`（認法同第 3 步），紅的 job 用 `gh run view <id> -R l0ng-ai/openidea --json jobs` 記下，失敗測試寫進候選表（第 3d 步）。`origin/main` 已有修正的先搬。
@@ -94,7 +94,7 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
 - `MAIN` 裡依序跑：bindings（第 1 步第 4 點）→ clippy → nextest；前端閘門在本機，可以同時跑。
 - nextest 跑的時候，`MAIN` 不跑任何 `rust-remote`（包括 targeted check、`--pull`），也不手動同步或清 target。修正 commit 等它跑完再驗；它對舊 SHA 的失敗清單照樣要讀，也是 finding 的來源。
 - 「跑完」看遠端：本機的 `rust-remote` 結束（或被中斷）不代表遠端 cargo 停了。cargo、rustc 與測試執行檔的命令列不一定含路徑，所以看工作目錄：下一條之前跑 `ssh -n ubuntu 'for p in /proc/[0-9]*; do readlink "$p/cwd" 2>/dev/null | grep -Eq "^$HOME/build/<MAIN 的目錄名>(/|$)" && echo "${p#/proc/}"; done; echo end'`，輸出只有 `end` 才算停了；沒有 `end`（ssh 失敗）不算。正常情況以 `rust-remote` 本身結束為準（兩次 rsync 與拉回 `Cargo.lock` 都在它裡面）；這個掃描是給中斷過的那條用的：先停本機那條 `rust-remote` 的整棵程序樹（含 rsync、ssh），再把遠端列出的 pid 所在的整個程序群組 kill（`kill -- -$(ps -o pgid= -p <pid> | tr -d ' ')`，測試在暫存目錄開的子程序也在同一群組），再查一次；確認不了就不在 `MAIN` 跑下一條，改交人。
-- `MAIN` 有任何閘門在跑時（`rust-remote`、`pnpm test`、`pnpm knip`、快速檢查）不改 `MAIN` 的檔：測試會在執行中讀原始檔，中途改檔會得到不屬於任何一個 SHA 的結果；`rust-remote` 結束時還會把遠端的 `Cargo.lock` 拉回來，蓋掉中途的修改。修正可以先在 `git worktree add --detach ../ar-$RUN-fix HEAD` 寫好 commit，閘門跑完再 `git cherry-pick` 回 `MAIN`。每項結果綁定它開跑時 `MAIN` 的 HEAD（開跑前 `git status --porcelain` 是空的）。
+- `MAIN` 有任何閘門在跑時（`rust-remote`、`pnpm test`、`pnpm knip`、快速檢查）不改 `MAIN` 的檔：測試會在執行中讀原始檔，中途改檔會得到不屬於任何一個 SHA 的結果；`rust-remote` 結束時還會把遠端的 `Cargo.lock` 拉回來，蓋掉中途的修改。修正可以先在 `git worktree add --detach ../ar-$RUN-fix HEAD` 寫好 commit，閘門跑完再 `git cherry-pick` 回 `MAIN`。每項結果綁定它開跑時 `MAIN` 的 HEAD（開跑前 `git status --porcelain` 是空的）。跑完工作樹有變（例如 `rust-remote` 拉回改過的 `Cargo.lock`）就代表它測的不是那個 SHA：這次結果作廢，把變更照第 1 步第 4 點 commit（修正 commit）後重跑，不還原檔案再沿用結果。
 - 不同目錄名的 worktree（例如下面的 `ar-$RUN-base`）在遠端是不同目錄，可以平行。
 - 派出去的審查者、Codex 只讀程式，不在 `MAIN` 跑 cargo 或 `rust-remote`；brief 裡寫明。
 
@@ -135,16 +135,16 @@ cd ../ar-$RUN-base && rust-remote nextest run --workspace --no-fail-fast -E "$fi
 
 - 這一輪已裁定成立的 finding 可以修好就先推（照第 3 步「不等過時的 SHA」），不用等三者都回來；同一輪晚到的 finding 也在這一輪修，不因此提前開下一輪。三者都裁定完，才對最新 NT 從第 1 點開下一輪（整輪，對帳、獨立審查、Codex 都重跑，範圍不縮成只看新 commit）。
 - 只為第 2、3 步的紅（不是審查 finding）做的修正，任何時候都可以修、可以推，推完對新 NT 整輪重審；這次重審**不增加輪數**，沿用原本的輪次：原本是最後一輪，重審找到的 finding 也照最後一輪處理（不修，走第 5 點的分類出口）。同一個紅修兩輪不過照第 2 步交人。
-- 最後一輪（第 5 點「輪數上限」）不再修審查 finding，但第 2、3 步的紅照修並照上一條重審。
+- 最後一輪（第 5 點「輪數上限」）不再修審查 finding，但第 2、3 步的紅照修並照上一條重審。唯一例外：第二輪裁定為「上游功能的 finding」而要加 fork 開關的，第二輪可以加開關，加完開第三輪；第三輪不再做任何審查修正，還沒用開關處理掉的上游功能 finding 就交人，不算通過。
 - 這一段是輪數與重審的唯一定義；第 5 點、第 6 點說的「從第 1 點重審」「回第 1 點」都照這裡。
 
-發現要交人（例如第 1 點命中保留路徑）時先記下，**不要馬上留 needs-human**：等這個 NT 的第 2 步完整閘門與第 3 步 Fork CI 都有結果、第 3c 步該做的做完，再照第 4 步「不符合條件」那段留。使用者核可後走 approved 路徑不會重跑本機閘門與實機檢查，所以核可前就要收齊。所有交人出口（含第 2 步「修兩輪還不過」、第 7 步）都一樣：決定交人後就**不再推 `rebase/vNEW`**，收齊的對象是留言時的 HEAD（＝使用者要核可的 sha），在留言裡列「閘門對照」（第 4 步「同一個 SHA」的格式），還在跑的審查與閘門等它們結束；真的做不完的項目寫明哪一項、為什麼。
+發現要交人（例如第 1 點命中保留路徑）時先記下，**不要馬上留 needs-human**：等這個 NT 的第 2 步完整閘門與第 3 步 Fork CI 都有結果、第 3c 步該做的做完，再照第 4 步「不符合條件」那段留。使用者核可後走 approved 路徑不會重跑本機閘門與實機檢查，所以核可前就要收齊。「發現要人決定的事」不擋其他技術修正：第 2、3 步的紅照樣修、照樣推（核可不放行紅燈）。所有交人出口（含第 2 步「修兩輪還不過」、第 7 步）在留言前**凍結**：先確認本機 HEAD 等於 `git rev-parse fork/rebase/vNEW`（沒推上去的修正，推上去並等它的結果，或丟掉），之後不再推；收齊的對象就是這個 sha（＝使用者要核可的），在留言裡列「閘門對照」（第 4 步「同一個 SHA」的格式），還在跑的審查與閘門等它們結束；真的做不完的項目寫明哪一項、為什麼。
 
 下面每一處「交人」都是照第 4 步「不符合條件」那段留 needs-human（含交回方法），寫明 3b 做到哪、卡在哪，再跳第 7 步。
 
 先在 PR 留言「自審開始」（心跳：3b 加一輪修正可能跑很久，precheck 六小時沒動靜會判鎖過期）。下面的 OB、OT、NB、NT 是佔位字，寫進指令時代換成完整 sha：OB＝UPSTREAM_BASE、OT＝FOLDED（PR 說明第三行；沒有這行就是 OLD_DEVELOP，兩者 tree 相同。FOLDED 只在本機：`git cat-file -e <它>^{commit}` 失敗（換了 worktree、gc 後）就照第 1 步第 2 點在 OLD_DEVELOP 上重做折疊，用同樣三條檢查，結果當 OT 並改寫 PR 說明第三行）、NB＝`git rev-parse 'vNEW^{commit}'`、NT＝`git rev-parse HEAD`。每一輪（含修正後重審）開頭都重新取 NT，清單與報告都用這一輪的 NT 重建。OT 必須等於 PR 說明第三行的 sha：誤用 OLD_DEVELOP 時，第 1 步折掉的 fixup 會出現在 range-diff 與對帳報告，fixup 或它的目標列成 `<`，另一個在 `!` 的舊側（標題可能是 `fixup! …`），報告結束碼 1。這是取錯 OT，改用 FOLDED 重跑，不是 finding。`>` 裡 `fixup! …` 標題的是這一輪自己的修正 commit，照常計入。
 
-1. **必交人路徑**：下面三份檔案清單的聯集，任何一個落在 FORK.md「Reserved for the user」的路徑就交人，留言寫明是哪個路徑、為什麼要人看。例外：命中的全是保留清單第一項（視窗 chrome）時不交人，記下命中的檔，其餘各點照做，通過後接第 3c 步實機檢查。
+1. **必交人路徑**：下面三份檔案清單的聯集，任何一個落在 FORK.md「Reserved for the user」的路徑就交人，留言寫明是哪個路徑、為什麼要人看。命中保留路徑只是不能自己放行，**找問題照做**：第 2～4 點（對帳、獨立審查、Codex）照樣跑完，結果與 finding 寫進 needs-human 留言，使用者核可時才看得到全貌；個別工具真的跑不起來就寫明。例外：命中的全是保留清單第一項（視窗 chrome）時不交人，記下命中的檔，其餘各點照做，通過後接第 3c 步實機檢查。
    - 手動碰過的檔：`conflicts.txt` 裡 MANUAL 類的檔，加上 `git range-diff --no-color OB..OT NB..NT` 裡 `>`（新增的修正 commit）與 `<`（被丟掉的 commit）改到的所有檔（`git show --format= --name-status <sha>`，rename 的來源與目的路徑都算），以及 `!` commit 裡 +/- 行有變的檔。`!` 的算到檔案，不算整個 commit：取第 2 點對帳報告「`!` with different +/- lines」在每個 commit 底下列的檔（所以先跑第 2 點）。同一個 commit 裡 rebase 前後 +/- 行相同的檔不算：v0.1.48 有 ClipCode 的 commit 只是 `Cargo.lock` 與註冊行變了，`crates/ide-clip/**` 逐位元組沒變，照 commit 算會誤判成碰到 ClipCode。
    - 上游這次改到的視窗 chrome：`git diff --name-status OB NB` 落在保留清單第一項（macOS 視窗 chrome）的檔，rename 的來源與目的路徑都算（上游把保留檔搬走也要人看，FORK.md 的清單跟著更新）。上游自己改了它，沒有衝突也要實機看（第 3c 步）；上游改其他保留路徑不算。
    - 會削弱閘門的修正：修正 commit 改了 `.config/nextest.toml`、`fork-ci.yml` 裡的測試 filter 或 skip，或刪掉、`#[ignore]`、`.skip` 了測試；加了行內抑制（Rust `#[allow(clippy::…)]`／`#[allow(…)]`、`#[cfg_attr(…, allow(…))]`、`// eslint-disable`、`oxlint-disable`、`biome-ignore`、`@ts-ignore`／`@ts-expect-error`、`as any`）；在 lint 或其他檢查的 baseline／允許清單新增條目；或放寬了既有斷言（改期望值遷就新輸出、`assert` 改成較寬的比較、拉長逾時讓失敗變通過）。同樣交人。第 3 點的獨立審查者逐一核對每個修正 commit 有沒有這幾類，結果寫進 self-reviewed 留言。純資源設定（磁碟、逾時、runner）不在此列，由審查者看。
@@ -177,7 +177,7 @@ cd ../ar-$RUN-base && rust-remote nextest run --workspace --no-fail-fast -E "$fi
 
    範圍限這次 rebase 的變化（`git range-diff`、衝突檔，以及 OB..NB 上游的改動是否讓沒改的 fork 呼叫、事件、設定失效），不審 OT 裡本來就壞的東西。沒跑起來或沒有結果就交人。
 
-4. **Codex 兜底**：先留心跳留言。用 codex skill 跑 adversarial review，`--base` 是 NB。focus 寫「只看這次 rebase 手解的檔、被丟掉與新增的 commit；OLD_DEVELOP 原本就有的 fork 程式不在範圍」，並列出第 1 點的手動檔清單。Codex 跑不起來或沒有結果就交人，不能跳過。
+4. **Codex 兜底**：先留心跳留言。用 codex skill 跑 adversarial review，`--base` 是 NB。focus 寫「看這次 rebase 手解的檔、被丟掉與新增的 commit，以及上游 OB..NB 的改動讓沒改的 fork 程式失效的地方（結構、事件、設定、動態 import）；只有能證明在 OT 上就壞的不在範圍」，並列出第 1 點的手動檔清單。Codex 跑不起來或沒有結果就交人，不能跳過。
 5. **裁定**：
    - **既有問題**：只有能證明同一個失敗在 OT 上就存在（rebase 前就壞），才只列進第 7 步通知的細節，不擋，也不在這裡修（「範圍」那段）。fork 程式沒改不等於沒事：上游換了它依賴的結構、事件或設定（v0.1.47 拆 GitLog 後，`gitGraphBridge.ts` 原封不動的動態 import 就失效了），這類算這次的 finding。
    - **已知問題**：成立、但不值得為它擋住發版的 finding。下面每一條都要成立，並各附一句證據寫進留言；任何一條說不出證據就不適用：
@@ -332,7 +332,7 @@ git push --force-with-lease=develop:OLD_DEVELOP fork HEAD:develop
 
 lease 失敗（develop 在這期間合進了別的 PR）→ HEAD 不在 `fork/develop` 或 `fork/backup/*` 上就先 `git push fork "HEAD:refs/heads/backup/rebase-vNEW-$RUN"`（從 approved 進來的 HEAD 含使用者審過的解法），再 PR 留言說明後關閉、刪 `rebase/vNEW` 與 `ci-base/vNEW`，通知「下一次 run 從新的 develop 重來」，結束。成功 → PR 留言 `<!-- auto-rebase:develop-moved <HEAD 完整 sha> -->`。
 
-推送成功後，新 SHA 的 develop run 可能被舊 SHA 的 run 卡住：`fork-ci.yml` 對 develop 不取消進行中的 run，週一的暖快取排程常和 rebase 撞在一起（11-30 新 run 因此 pending 7 分鐘）。推完跑 `gh run list -R audichuang/openidea --workflow fork-ci.yml --branch develop --json databaseId,headSha,status,event`：新 SHA 的 run 是 `pending`／`queued`，而另一個 run 的 `headSha` 不是新 SHA、還在 `in_progress`／`queued`，就 `gh run cancel <那個 id> -R audichuang/openidea`，寫進細節。只取消這種；新 SHA 的 run 已經在跑就不動別的 run。新 run 會存下同一週的快取，暖快取不會因此少掉。第 6 步第 3 點要等的是 develop push 的那個 run：`gh run list -R audichuang/openidea --workflow fork-ci.yml --branch develop --event push --commit <HEAD> --json databaseId,headSha` 取 id，用 `gh-wait run <id> -R audichuang/openidea` 等。不用 `gh-wait commit`：它會收到同一個 SHA 在 `rebase/vNEW` 上已綠的 run 而提早結束。
+推送成功後，新 SHA 的 develop run 可能被舊 SHA 的 run 卡住：`fork-ci.yml` 對 develop 不取消進行中的 run，週一的暖快取排程常和 rebase 撞在一起（11-30 新 run 因此 pending 7 分鐘）。推完跑 `gh run list -R audichuang/openidea --workflow fork-ci.yml --branch develop --json databaseId,headSha,status,event`：新 SHA 的 run 是 `pending`／`queued`，而另一個 run 的 `headSha` 不是新 SHA、還在 `in_progress`／`queued`，先確認 `git ls-remote fork refs/heads/develop` 仍是新 SHA、那個 run 的 `headSha` 是 `OLD_DEVELOP` 或它的祖先（`git merge-base --is-ancestor <那個 sha> OLD_DEVELOP`：真的是被取代的舊 develop，不是之後又合進來的新 commit），才 `gh run cancel <那個 id> -R audichuang/openidea`，寫進細節。只取消這種；新 SHA 的 run 已經在跑就不動別的 run。新 run 會存下同一週的快取，暖快取不會因此少掉。第 6 步第 3 點要等的是 develop push 的那個 run：`gh run list -R audichuang/openidea --workflow fork-ci.yml --branch develop --event push --commit <HEAD> --json databaseId,headSha` 取 id，用 `gh-wait run <id> -R audichuang/openidea` 等。不用 `gh-wait commit`：它會收到同一個 SHA 在 `rebase/vNEW` 上已綠的 run 而提早結束。
 
 develop 一移動（含已在 HEAD 不重推的情況）就列出這次 rebase 帶進 develop 的 workflow：`git diff --diff-filter=A --name-only OLD_DEVELOP <develop sha> -- .github/workflows/`，`<develop sha>` 在這裡是 HEAD。兩端都用 sha、不用 vOLD／vNEW：tag 可變（上游改過 v0.1.37 的 tag，第 0 步會強制更新 tags），恢復時重新解析會漏列。`gh workflow list -R audichuang/openidea --all --json path,state,name` 裡 path 在這份清單、state 是 active 的，照 FORK.md 馬上 `gh workflow disable`，寫進通知。只比對這份路徑清單：fork 自己的 workflow（包括已刪分支留下的 `zz-*` 註冊）也是 active、名稱也不是 Fork CI，用名稱篩會誤停。`pull_request_target` 從 PR 的 base 分支讀 workflow，develop 一動，下一個對 develop 開的 PR 就會觸發它（v0.1.35 的 `PR check` 幾秒內就在 PR 上貼了 needs-info）。清單裡還沒出現的，第 6 步移動 main 後再查一次。接第 5 步。
 
@@ -352,7 +352,7 @@ develop 一移動（含已在 HEAD 不重推的情況）就列出這次 rebase �
    - 第 3b 步列為已知問題的，每個一行，附 issue 編號；沒有就不寫這段
    - 第 3b 步用 fork 開關維持 OT 行為或關掉入口的上游功能，每個一行，附 issue 編號；沒有就不寫這段
    - 這次 rebase 的模式與衝突一句話；第 3b 步放行的寫「MANUAL，自審通過」；PR 上有 HEAD 的 chrome-verified 留言的（含交人前那一輪留下的）接「視窗 chrome 已在 Mac mini 實測（瀏海螢幕未測）」，沒有的接「未實機測試」
-3. 推 tag 前，不論從哪條路徑進來（第 4 步移動、develop-moved 續跑、發版失敗改發 `fork/develop`、RELEASE），都重查要發的 sha：`gh run list -R audichuang/openidea --workflow fork-ci.yml --branch develop --commit <sha> --limit 1 --json databaseId,event,status,conclusion` 是 `completed`／`success`（只認 develop 上的 run，不限事件：同一個 SHA 在 `rebase/vNEW` 上綠的 run 不算，develop 上較新的排程或手動 run 紅了也擋；查的是最新一次，之後被重跑成紅也擋；還在跑就 `gh-wait run <id> -R audichuang/openidea` 等它；找不到這個 run 不算通過）。不是就不推 tag、不發版，PR 有就留 needs-human 寫明，沒有就寫進第 7 步通知。
+3. 推 tag 前，不論從哪條路徑進來（第 4 步移動、develop-moved 續跑、發版失敗改發 `fork/develop`、RELEASE），都重查要發的 sha：兩條都要成立：`gh run list -R audichuang/openidea --workflow fork-ci.yml --branch develop --event push --commit <sha> --limit 1 --json databaseId,status,conclusion` 是 `completed`／`success`（develop push 的 run，最新 attempt；同一個 SHA 在 `rebase/vNEW` 上綠的 run 不算），而且同一條指令拿掉 `--event push` 查到的 develop 上同 SHA 的 run 沒有 `completed` 且非 success、非 cancelled 的（較新的排程或手動 run 紅了也擋；查的是最新一次，之後被重跑成紅也擋；還在跑就 `gh-wait run <id> -R audichuang/openidea` 等它；找不到這個 run 不算通過）。不是就不推 tag、不發版，PR 有就留 needs-human 寫明，沒有就寫進第 7 步通知。
    移動 main 並推 annotated tag，同一次推送：
    ```sh
    old=$(git ls-remote fork refs/heads/main | cut -f1)
