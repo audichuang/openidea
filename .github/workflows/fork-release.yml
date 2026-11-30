@@ -309,8 +309,9 @@ jobs:
     permissions:
       contents: write
       actions: read
-    # Why: two tags' publishes must not overlap, or an older one could finish last and take --latest.
-    concurrency: { group: fork-release-publish, cancel-in-progress: false }
+    # Why: two release publishes must not overlap, or an older one could finish last and take --latest;
+    # per mode, so a dry run never queues against (and replaces) a pending release publish.
+    concurrency: { group: "fork-release-publish-${{ needs.plan.outputs.mode }}", cancel-in-progress: false }
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:

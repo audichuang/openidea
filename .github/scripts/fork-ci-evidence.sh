@@ -4,7 +4,7 @@
 #
 # Evidence: a fork-ci.yml run for the sha on develop or rebase/** (push, workflow_dispatch or
 # schedule) whose latest attempt completed, whose `Fork CI passed` job succeeded and which skipped
-# nothing but `Text catalog`, with the run concluded success and no job cancelled, startup_failed,
+# nothing but `Text catalog` and `Alert on red develop` (reporting, not verification), with the run concluded success and no job cancelled, startup_failed,
 # action_required or neutral (a develop push that only touched docs or the workflow skips the
 # scope-gated jobs and proves nothing; `gh workflow run fork-ci.yml --ref develop` runs everything).
 # --allow-dispatch also takes a workflow_dispatch run on any non-tag branch (dry runs only).
@@ -38,7 +38,9 @@ while IFS=$'\t' read -r id event branch status conclusion attempt; do
     jq -r '.jobs[] | [.name, (.conclusion // "-")] | @tsv')
   bad=$(awk -F'\t' '$2 == "failure" || $2 == "timed_out" { printf "%s%s: %s", sep, $1, $2; sep = ", " }' <<< "$jobs")
   note=""
-  if [ -n "$bad" ]; then
+  if [ "$status" = completed ] && { [ "$conclusion" = failure ] || [ "$conclusion" = timed_out ] || [ "$conclusion" = startup_failure ]; }; then
+    counter=1; note="counter-evidence, run concluded $conclusion${bad:+ ($bad)}"
+  elif [ -n "$bad" ]; then
     counter=1; note="counter-evidence, $bad"
   elif [ "$attempt" -gt 1 ] && { [ "$status" != completed ] || [ "$conclusion" != success ]; }; then
     counter=1; note="counter-evidence, attempt $attempt is $status/$conclusion after a failure"
@@ -50,7 +52,7 @@ while IFS=$'\t' read -r id event branch status conclusion attempt; do
     fi
     passed=$(awk -F'\t' '$1 == "Fork CI passed" { print $2 }' <<< "$jobs")
     odd=$(awk -F'\t' '$2 == "cancelled" || $2 == "startup_failure" || $2 == "action_required" || $2 == "neutral" { printf "%s%s: %s", sep, $1, $2; sep = ", " }' <<< "$jobs")
-    skipped=$(awk -F'\t' '$2 == "skipped" && $1 !~ /^Text catalog/ { printf "%s%s", sep, $1; sep = ", " }' <<< "$jobs")
+    skipped=$(awk -F'\t' '$2 == "skipped" && $1 !~ /^Text catalog/ && $1 != "Alert on red develop" { printf "%s%s", sep, $1; sep = ", " }' <<< "$jobs")
     if [ "$ok_branch" != true ]; then note="not evidence, $event on $branch"
     elif [ "$status" != completed ]; then note="not evidence, $status"
     elif [ "$conclusion" != success ]; then note="not evidence, run concluded $conclusion"
