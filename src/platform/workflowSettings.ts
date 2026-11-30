@@ -111,8 +111,6 @@ export interface ClipCodeSettingsValid {
   preText: string;
   postText: string;
   addExtraLineBetweenFiles: boolean;
-  setMaxFileCount: boolean;
-  fileCountLimit: number;
   maxFileSizeKB: number;
   maxNonTextFileSizeKB: number;
   showCopyNotification: boolean;
@@ -306,7 +304,6 @@ export interface WorkflowSettings extends RemoteSettings {
 }
 
 export const WORKFLOW_LIMITS = {
-  clipFileCount: { min: 1, max: 100_000 },
   clipFileSizeKb: { min: 1, max: 32_768 },
   historyLimit: { min: 10, max: 100_000 },
   messageLimit: { min: 20, max: 500 },
@@ -331,8 +328,6 @@ function clipCode(c: Record<string, unknown>, d: ClipCodeSettingsValid): ClipCod
     preText: text(c.preText, d.preText),
     postText: text(c.postText, d.postText),
     addExtraLineBetweenFiles: bool(c.addExtraLineBetweenFiles, d.addExtraLineBetweenFiles),
-    setMaxFileCount: bool(c.setMaxFileCount, d.setMaxFileCount),
-    fileCountLimit: num(c.fileCountLimit, d.fileCountLimit, L.clipFileCount, true),
     maxFileSizeKB: num(c.maxFileSizeKB, d.maxFileSizeKB, L.clipFileSizeKb, true),
     maxNonTextFileSizeKB: num(c.maxNonTextFileSizeKB, d.maxNonTextFileSizeKB, L.clipFileSizeKb, true),
     showCopyNotification: bool(c.showCopyNotification, d.showCopyNotification),
@@ -445,10 +440,8 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       preText: "",
       postText: "",
       addExtraLineBetweenFiles: true,
-      setMaxFileCount: true,
-      fileCountLimit: 30,
-      maxFileSizeKB: 500,
-      maxNonTextFileSizeKB: 2048,
+      maxFileSizeKB: 30_720,
+      maxNonTextFileSizeKB: 30_720,
       showCopyNotification: true,
       useFilters: false,
       useIncludeFilters: true,

@@ -88,7 +88,7 @@ pub struct CommitNonTextOptions {
 }
 
 impl Default for CommitNonTextOptions {
-    /// Exclude, with the default 2 MB limit for the summary.
+    /// Exclude, with the default 30 MB limit for the summary.
     fn default() -> Self {
         Self {
             mode: NonTextMode::Exclude,
@@ -1966,9 +1966,10 @@ pub fn plan_commit_replay(git: &Git, payload: &CommitsPayload) -> CommitReplayPl
 
 /// [`plan_commit_replay`] that polls `opts` before each commit and file.
 ///
-/// Each file still goes through the same `plan_file` rules. Encoding classification reads
-/// at most 8 MiB in one `read` ([`crate::fsutil::must_not_overwrite`]); that
-/// call cannot be interrupted. The token is checked before the next file.
+/// Each file still goes through the same `plan_file` rules. Encoding
+/// classification streams the target in constant-size chunks
+/// ([`crate::fsutil::must_not_overwrite`]); that call cannot be interrupted.
+/// The token is checked before the next file.
 pub fn plan_commit_replay_with(
     git: &Git,
     payload: &CommitsPayload,

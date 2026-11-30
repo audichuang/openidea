@@ -13,8 +13,15 @@ import styles from "./clip.module.css";
 export type NonTextChoice = "include" | "exclude" | "cancel";
 
 const MAX_LISTED = 10;
-/** The whole-payload limit of the Rust side (`CLIPBOARD_PAYLOAD_MAX`, 50 × 1024 × 1024 bytes), as the spec spells it. */
-const PAYLOAD_CAP = "50 MiB";
+/** The whole-payload limit of the Rust side (`CLIPBOARD_PAYLOAD_MAX`, 256 × 1024 × 1024 bytes), as the spec spells it. */
+const PAYLOAD_CAP = "256 MiB";
+/** Confirm before writing the clipboard when copying more than 30 files or any carried file over 10 MiB. */
+const COPY_CONFIRM_FILES = 30;
+const COPY_CONFIRM_FILE_BYTES = 10 * 1024 * 1024;
+
+export function needsCopyConfirm(result: Pick<ClipCopyResult, "files" | "largestFileBytes">): boolean {
+  return result.files > COPY_CONFIRM_FILES || (result.largestFileBytes ?? 0) > COPY_CONFIRM_FILE_BYTES;
+}
 
 /** Raw byte counts the way the dialog and the paste preview spell them. */
 export function formatBytes(bytes: number | null | undefined): string {
@@ -204,7 +211,6 @@ export function NonTextDialog({
   const over = summary.overLimitCount;
   const unread = summary.unreadOverLimitCount;
   const unreadLimit = formatBytes(summary.unreadLimitBytes);
-  const leftOut = summary.limitLeftOutAtLeast ? `${summary.limitLeftOut}+` : String(summary.limitLeftOut);
   return (
     <Dialog
       open
@@ -263,9 +269,6 @@ export function NonTextDialog({
           >{tx`Not read, over ${unreadLimit} (copied as size placeholders): ${unread}`}</div>
         )}
         {over > 0 && <div className={styles.note}>{tx`Non-text files over the size limit (not copied): ${over}`}</div>}
-        {summary.limitLeftOut > 0 && (
-          <div className={styles.note}>{tx`Files left out by the file limit: ${leftOut}`}</div>
-        )}
       </div>
     </Dialog>
   );

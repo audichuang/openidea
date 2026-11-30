@@ -6448,8 +6448,6 @@ export type ClipCodeSettings = {
 	/**  Non-empty: written after a `// clipcode-end` line. */
 	postText?: string,
 	addExtraLineBetweenFiles?: boolean,
-	setMaxFileCount?: boolean,
-	fileCountLimit?: number,
 	/**  Larger files are copied as a "size exceeds limit" placeholder. */
 	maxFileSizeKB?: number,
 	/**  Non-text files (images, archives, Big5 or UTF-16 text) larger than this are not copied. */
@@ -6474,6 +6472,11 @@ export type ClipCopyResult = {
 	words: number,
 	tokens: number,
 	/**
+	 *  Raw size in bytes of the largest file whose content the payload carries
+	 *  (text content bytes; a non-text file carried as Base64 counts its raw bytes).
+	 */
+	largestFileBytes: number | null,
+	/**
 	 *  Files left out: unreadable, not UTF-8, over the size limit, or (commit
 	 *  mode) binary / symlink files whose change the replay cannot carry.
 	 */
@@ -6482,10 +6485,6 @@ export type ClipCopyResult = {
 	skippedSize: number,
 	/**  Of `skipped`: binary, not UTF-8 or unreadable. */
 	skippedUnreadable: number,
-	/**  The file limit cut the copy short. */
-	truncated: boolean,
-	/**  The file limit in force (`truncated` names it). */
-	fileLimit: number,
 	/**  Settings › ClipCode › "Show notification after copying". */
 	notify: boolean,
 	/**  Non-text files found (see [`ClipNonTextSummary`]). */
@@ -6585,10 +6584,6 @@ export type ClipNonTextSummary = {
 	unreadLimitBytes: number | null,
 	/**  The estimate is over the whole-payload limit: `Include` would fail. */
 	exceedsPayloadCap: boolean,
-	/**  Files the file-count limit leaves out of what `Include` copies. */
-	limitLeftOut: number,
-	/**  `limit_left_out` is a lower bound (a folder walk stopped at the limit, or more than 1000 were left out). */
-	limitLeftOutAtLeast: boolean,
 	/**  The `headerFormat` cannot be escaped: `Include` would write Base64 lines that read as file headers. */
 	headerCannotBeEscaped: boolean,
 };

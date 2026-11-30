@@ -5349,5 +5349,7 @@
   "Previous line / previous suggestion": "Previous line / previous suggestion",
   "Find in build output": "Find in build output",
   "Find in Build Output": "Find in Build Output",
-  "With the staging area on, commit the files first, then share the project": "With the staging area on, commit the files first, then share the project"
+  "With the staging area on, commit the files first, then share the project": "With the staging area on, commit the files first, then share the project",
+  "Copy large selection?": "Copy large selection?",
+  "Files to copy: {files}, largest file: {largest}. Copy to the clipboard?": "Files to copy: {files}, largest file: {largest}. Copy to the clipboard?"
 }

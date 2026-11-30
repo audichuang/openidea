@@ -85,7 +85,7 @@ const BIG5: &[u8] = &[0xa4, 0xe9, 0xa5, 0xbb, 0x0a];
 
 /// 1 KB text limit, 2 KB non-text limit.
 fn small_limits() -> Settings {
-    Settings { max_file_size_kb: 1.0, max_non_text_file_size_kb: 2.0, set_max_file_count: false, ..Settings::default() }
+    Settings { max_file_size_kb: 1.0, max_non_text_file_size_kb: 2.0, ..Settings::default() }
 }
 
 fn export(sel: &ExportSelection, settings: &Settings, mode: NonTextMode) -> ExportPlan {
@@ -182,98 +182,6 @@ fn exclude_writes_todays_payload_and_reports_what_include_adds() {
     assert_eq!(summary.estimated_include_payload_bytes, include.payload.len());
     assert_eq!(include.non_text.files, summary.files);
     assert_eq!(include.non_text.estimated_include_payload_bytes, include.payload.len());
-}
-
-fn limited(n: f64) -> Settings {
-    Settings { set_max_file_count: true, file_count_limit: n, ..small_limits() }
-}
-
-/// Test 15: the dialog describes what Include copies after the file-count limit.
-#[test]
-fn the_summary_describes_the_include_payload_after_the_file_count_limit() {
-    let settings = limited(30.0);
-    // 40 images, limit 30.
-    let repo = Repo::new();
-    let files: Vec<(String, Vec<u8>)> = (0..40).map(|i| (format!("img/i{i:02}.png"), png(100 + i))).collect();
-    for (p, b) in &files {
-        repo.write(p, b);
-    }
-    let items: Vec<(&str, SourceKind, Option<ChangeType>)> =
-        files.iter().map(|(p, _)| (p.as_str(), SourceKind::File, None)).collect();
-    let sel = repo.selection(&items);
-    let exclude = export(&sel, &settings, NonTextMode::Exclude);
-    let include = export(&sel, &settings, NonTextMode::Include);
-    assert_eq!(include.non_text_file_count, 30);
-    assert_eq!(exclude.non_text.count(), 30);
-    assert_eq!(exclude.non_text.files, include.non_text.files);
-    assert_eq!(exclude.non_text.total_bytes, include.non_text.total_bytes);
-    assert_eq!(exclude.non_text.estimated_include_payload_bytes, include.payload.len());
-    assert_eq!((exclude.non_text.limit_left_out, include.non_text.limit_left_out), (10, 10));
-
-    // 28 text files, 5 images, 2 text files: Include carries the first two images.
-    let repo = Repo::new();
-    let mut items: Vec<String> = (0..28).map(|i| format!("a{i:02}.txt")).collect();
-    items.extend((0..5).map(|i| format!("img/i{i}.png")));
-    items.extend((0..2).map(|i| format!("z{i}.txt")));
-    for p in &items {
-        repo.write(p, &if p.ends_with(".png") { png(200) } else { b"text\n".to_vec() });
-    }
-    let list: Vec<(&str, SourceKind, Option<ChangeType>)> =
-        items.iter().map(|p| (p.as_str(), SourceKind::File, None)).collect();
-    let sel = repo.selection(&list);
-    let exclude = export(&sel, &settings, NonTextMode::Exclude);
-    let include = export(&sel, &settings, NonTextMode::Include);
-    assert_eq!(exclude.non_text.count(), 2);
-    assert_eq!(exclude.non_text.estimated_include_payload_bytes, include.payload.len());
-    assert_eq!(exclude.non_text.limit_left_out, 5);
-    assert_eq!(include.non_text.files, exclude.non_text.files);
-    // Exclude's own payload is today's: all 30 text files.
-    assert_eq!(exclude.copied_file_count, 30);
-
-    // 30 text files then 5 images: neither mode reaches the images.
-    let repo = Repo::new();
-    let mut items: Vec<String> = (0..30).map(|i| format!("a{i:02}.txt")).collect();
-    items.extend((0..5).map(|i| format!("img/i{i}.png")));
-    for p in &items {
-        repo.write(p, &if p.ends_with(".png") { png(200) } else { b"text\n".to_vec() });
-    }
-    let list: Vec<(&str, SourceKind, Option<ChangeType>)> =
-        items.iter().map(|p| (p.as_str(), SourceKind::File, None)).collect();
-    let sel = repo.selection(&list);
-    let exclude = export(&sel, &settings, NonTextMode::Exclude);
-    let include = export(&sel, &settings, NonTextMode::Include);
-    assert_eq!(exclude.non_text.count(), 0);
-    assert_eq!(exclude.non_text.limit_left_out, 5);
-    assert_eq!(exclude.payload, include.payload);
-}
-
-/// Test 15: past 1000 files the left-out number stops counting and reads "more than 1000".
-#[test]
-fn the_left_out_number_is_capped_at_1000() {
-    let settings = limited(3.0);
-    let repo = Repo::new();
-    let mut items: Vec<String> = (0..1100).map(|i| format!("t{i:04}.txt")).collect();
-    items.insert(1, "img/a.png".into());
-    for p in &items {
-        repo.write(p, &if p.ends_with(".png") { png(100) } else { b"text\n".to_vec() });
-    }
-    let list: Vec<(&str, SourceKind, Option<ChangeType>)> =
-        items.iter().map(|p| (p.as_str(), SourceKind::File, None)).collect();
-    let sel = repo.selection(&list);
-    let exclude = export(&sel, &settings, NonTextMode::Exclude);
-    let include = export(&sel, &settings, NonTextMode::Include);
-    assert_eq!(exclude.non_text.count(), 1);
-    for plan in [&exclude, &include] {
-        assert_eq!(plan.non_text.limit_left_out, nontext::LIMIT_LEFT_OUT_MAX);
-        assert!(plan.non_text.limit_left_out_lower_bound);
-    }
-    assert_eq!(exclude.copied_file_count, 3);
-
-    // Exactly 1000 past the limit is still an exact count.
-    let sel = repo.selection(&list[..1003]);
-    let exclude = export(&sel, &settings, NonTextMode::Exclude);
-    assert_eq!(exclude.non_text.limit_left_out, 1000);
-    assert!(!exclude.non_text.limit_left_out_lower_bound);
 }
 
 /// Test 7: each file is held to its own limit after classification.
@@ -930,19 +838,12 @@ fn fuzz_the_summary_equals_the_include_result_with_placeholders_in_the_window() 
             let list: Vec<(&str, SourceKind, Option<ChangeType>)> =
                 items.iter().map(|p| (p.as_str(), SourceKind::File, None)).collect();
             let sel = repo.selection(&list);
-            let limit = (1 + next(total as u64)) as f64;
-            let settings = Settings {
-                max_file_size_kb: text_kb,
-                max_non_text_file_size_kb: non_text_kb,
-                set_max_file_count: true,
-                file_count_limit: limit,
-                ..Settings::default()
-            };
+            let settings =
+                Settings { max_file_size_kb: text_kb, max_non_text_file_size_kb: non_text_kb, ..Settings::default() };
             let exclude = export(&sel, &settings, NonTextMode::Exclude);
             let include = export(&sel, &settings, NonTextMode::Include);
-            let ctx = format!("limits {text_kb}/{non_text_kb} round {round} limit {limit} items {items:?}");
+            let ctx = format!("limits {text_kb}/{non_text_kb} round {round} items {items:?}");
             assert_eq!(exclude.non_text.files.len(), include.non_text_file_count, "count: {ctx}");
-            assert_eq!(exclude.non_text.limit_left_out, include.non_text.limit_left_out, "left out: {ctx}");
             assert_eq!(exclude.non_text.estimated_include_payload_bytes, include.payload.len(), "estimate: {ctx}");
             assert_eq!(exclude.non_text.files, include.non_text.files, "list: {ctx}");
             assert_eq!(exclude.non_text.over_limit_count, include.non_text.over_limit_count, "over: {ctx}");
@@ -950,11 +851,11 @@ fn fuzz_the_summary_equals_the_include_result_with_placeholders_in_the_window() 
     }
 }
 
-/// Test 15, round 3: size placeholders and non-text files over the text limit inside the file-count window.
-/// The dialog (Exclude summary) equals the Include payload and its notice numbers.
+/// Size placeholders and non-text files over the text limit: the dialog (Exclude summary)
+/// equals the Include payload and its notice numbers.
 #[test]
 fn the_dialog_equals_include_with_size_placeholders_before_the_images() {
-    let settings = limited(30.0);
+    let settings = small_limits();
     let repo = Repo::new();
     let mut items: Vec<String> = Vec::new();
     let mut put = |name: String, bytes: Vec<u8>| {
@@ -980,15 +881,14 @@ fn the_dialog_equals_include_with_size_placeholders_before_the_images() {
     let include = export(&sel, &settings, NonTextMode::Include);
     assert_eq!(exclude.non_text.count(), include.non_text_file_count);
     assert_eq!(exclude.non_text.files, include.non_text.files);
-    assert_eq!(exclude.non_text.limit_left_out, include.non_text.limit_left_out);
     assert_eq!(exclude.non_text.estimated_include_payload_bytes, include.payload.len());
     assert_eq!(exclude.non_text.total_bytes, include.non_text.total_bytes);
     assert_eq!(
         (exclude.non_text.over_limit_count, exclude.non_text.unread_over_limit_count),
         (include.non_text.over_limit_count, include.non_text.unread_over_limit_count)
     );
-    // The window held 30 carried files: a1, a2, a3 and c2 of d2 plus 26 images.
-    assert_eq!((include.non_text_file_count, include.copied_file_count), (29, 30));
+    // All 44 carried files: a1, a2, a3 and c2 of d2 plus all 40 images.
+    assert_eq!((include.non_text_file_count, include.copied_file_count), (43, 44));
 }
 
 /// Required case 26: over the whole-payload limit the dialog never shows an estimate below the raw total.
