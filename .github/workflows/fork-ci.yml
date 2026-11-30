@@ -80,7 +80,7 @@ jobs:
       - uses: actions/checkout@v5
       - run: |
           # Port upstream's ci.yml edits into this file, then update the pin.
-          pin=553bc434ed4bc74973efae266ed9ed634fe1d146c460e0121a41d49116c90581
+          pin=a4df26aade2987eb5e279fcc1df5f1552b4e02cacd78678f8fbdf9cf53c457cc
           sha=$(sha256sum .github/workflows/ci.yml | cut -d' ' -f1)
           [ "$sha" = "$pin" ] || { echo "::error::upstream ci.yml changed ($sha); port it into fork-ci.yml and update the pin"; exit 1; }
 
@@ -170,7 +170,8 @@ jobs:
     needs: scope
     if: needs.scope.outputs.rust == 'true'
     # macOS runs clippy and every test in one job: 46-53 min on 11-28, and one run hit 60 (#545).
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 75 || 60 }}
+    # Windows: upstream's ci.yml gives a build that misses the Rust cache 75 minutes too.
+    timeout-minutes: ${{ (matrix.os == 'macos-latest' || matrix.os == 'windows-latest') && 75 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -288,7 +289,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/jbuild-maven-repository
-          key: jbuild-maven-${{ runner.os }}-${{ hashFiles('crates/ide-build/tests/fixtures/jbuild-maven/**/pom.xml') }}
+          key: jbuild-maven-v2-${{ runner.os }}-${{ hashFiles('crates/ide-build/tests/fixtures/jbuild-maven/**/pom.xml') }}
       - name: Prepare Maven artifacts for Java build tests
         id: jbuild-maven
         if: runner.environment == 'github-hosted'
@@ -306,10 +307,13 @@ jobs:
           if [[ "$CACHE_HIT" == true ]]; then
             exit 0
           fi
-          # The IDE also reads the compiler plugin descriptor when it builds the Maven model.
+          # The Java tests read the compiler descriptor and run Maven launch and rebuild.
           for delay in 0 10 30; do
             sleep "$delay"
-            if mvn -B -ntp -U -N -f crates/ide-build/tests/fixtures/jbuild-maven/pom.xml resources:resources compiler:compile; then
+            if mvn -B -ntp -U -N -f crates/ide-build/tests/fixtures/jbuild-maven/pom.xml \
+              clean resources:resources compiler:compile \
+              org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get \
+              -Dartifact=org.slf4j:slf4j-api:1.7.36; then
               echo "prepared=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
