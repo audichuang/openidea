@@ -406,7 +406,9 @@ the following:
 
 - Both per-file limits (`maxFileSizeKB` and `maxNonTextFileSizeKB`) default to 30720 KB (30 MB).
 - The whole-payload cap is 256 MiB: Include is disabled above it, the dialog spells it "256 MiB", and paste
-  refuses payloads above it.
+  refuses payloads above it. It stays a hard cap because, without a file-count limit, it is the only bound on
+  memory (the payload is built, sent over IPC and parsed whole), and copy and paste share it so every copy can be
+  pasted back. A payload between 50 and 256 MiB may be refused by the other implementations, which keep 50 MiB.
 - There is no file-count limit (required cases 15 and 36 do not apply to OpenIDEA).
 - Instead, OpenIDEA asks for confirmation before writing the clipboard when a copy has more than 30 files or any
   single carried file larger than 10 MiB.

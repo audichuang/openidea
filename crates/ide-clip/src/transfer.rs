@@ -593,10 +593,12 @@ impl ExportPlan {
     }
 }
 
-/// Single copy cap for CLI and GUI (256 MiB).
+/// Whole-payload cap shared by copy and paste (256 MiB).
 ///
-/// Guaranteed to not exceed GUI paste preview budget; exceeding the cap
-/// is a strict error, never silent truncation.
+/// With no file-count limit this is the only bound on memory: the payload is
+/// built whole, crosses IPC whole and is parsed whole on paste. Sharing one
+/// number keeps every copy pasteable; exceeding it is a strict error, never
+/// silent truncation.
 pub const CLIPBOARD_PAYLOAD_MAX: usize = 256 * 1024 * 1024;
 
 /// Explicit destination mapping for a specific entry path.
