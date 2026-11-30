@@ -32,11 +32,6 @@ pub fn clip_settings(s: &ide_core::settings::ClipCodeSettings) -> Settings {
     ide_clip::settings::normalize(&serde_json::to_value(s).unwrap_or_default())
 }
 
-/// The batch a copy expands folders in: the file limit, or (no limit) a large one.
-fn file_limit(settings: &Settings) -> usize {
-    if settings.set_max_file_count { settings.file_count_limit as usize } else { 100_000 }
-}
-
 fn err(e: impl std::fmt::Display) -> IdeError {
     IdeError::invalid(e.to_string())
 }
@@ -129,10 +124,6 @@ pub struct ClipNonTextSummary {
     pub unread_limit_bytes: f64,
     /// The estimate is over the whole-payload limit: `Include` would fail.
     pub exceeds_payload_cap: bool,
-    /// Files the file-count limit leaves out of what `Include` copies.
-    pub limit_left_out: u32,
-    /// `limit_left_out` is a lower bound (a folder walk stopped at the limit, or more than 1000 were left out).
-    pub limit_left_out_at_least: bool,
     /// The `headerFormat` cannot be escaped: `Include` would write Base64 lines that read as file headers.
     pub header_cannot_be_escaped: bool,
 }
@@ -152,8 +143,6 @@ fn non_text_summary(s: &NonTextSummary) -> ClipNonTextSummary {
         unread_over_limit_count: n(s.unread_over_limit_count),
         unread_limit_bytes: s.unread_limit_bytes as f64,
         exceeds_payload_cap: s.estimated_include_payload_bytes > CLIPBOARD_PAYLOAD_MAX,
-        limit_left_out: n(s.limit_left_out),
-        limit_left_out_at_least: s.limit_left_out_lower_bound,
         header_cannot_be_escaped: s.header_cannot_be_escaped,
     }
 }
@@ -172,6 +161,9 @@ pub struct ClipCopyResult {
     pub lines: u32,
     pub words: u32,
     pub tokens: u32,
+    /// Raw size in bytes of the largest file whose content the payload carries
+    /// (text content bytes; a non-text file carried as Base64 counts its raw bytes).
+    pub largest_file_bytes: f64,
     /// Files left out: unreadable, not UTF-8, over the size limit, or (commit
     /// mode) binary / symlink files whose change the replay cannot carry.
     pub skipped: u32,
@@ -179,10 +171,6 @@ pub struct ClipCopyResult {
     pub skipped_size: u32,
     /// Of `skipped`: binary, not UTF-8 or unreadable.
     pub skipped_unreadable: u32,
-    /// The file limit cut the copy short.
-    pub truncated: bool,
-    /// The file limit in force (`truncated` names it).
-    pub file_limit: u32,
     /// Settings › ClipCode › "Show notification after copying".
     pub notify: bool,
     /// Non-text files found (see [`ClipNonTextSummary`]).
@@ -215,11 +203,10 @@ impl ClipCopyResult {
             lines: 0,
             words: 0,
             tokens: 0,
+            largest_file_bytes: 0.0,
             skipped: 0,
             skipped_size: 0,
             skipped_unreadable: 0,
-            truncated: false,
-            file_limit: 0,
             notify: true,
             non_text: ClipNonTextSummary::default(),
             non_text_copied: 0,
@@ -359,7 +346,6 @@ fn refused_result(
         skipped_unportable_paths: refusals.unportable_paths,
         skipped_symlink_dirs: n(refusals.symlink_dirs),
         skipped_symlink_dir_paths: refusals.symlink_dir_paths,
-        file_limit: n(file_limit(settings)),
         notify: settings.show_copy_notification,
         ..ClipCopyResult::empty()
     }
@@ -396,13 +382,10 @@ fn file_copy(
     mode: ClipNonTextMode,
 ) -> IdeResult<ClipCopyResult> {
     let sel = sel.with_non_text(mode.into());
-    let report =
-        copy_selection_detailed(sel, settings, file_limit(settings), &RunOptions::default(), |_| {}).map_err(|e| {
-            match e {
-                TransferError::EmptySelection => IdeError::invalid("Nothing to copy: every selected file was skipped"),
-                e => err(e),
-            }
-        })?;
+    let report = copy_selection_detailed(sel, settings, &RunOptions::default(), |_| {}).map_err(|e| match e {
+        TransferError::EmptySelection => IdeError::invalid("Nothing to copy: every selected file was skipped"),
+        e => err(e),
+    })?;
     let o = report.outcome;
     let mut refusals = report.skip_detail;
     let primary_refusals_count = primary_refusals.unportable + primary_refusals.symlink_dirs;
@@ -419,12 +402,11 @@ fn file_copy(
         lines: n(o.lines),
         words: n(o.words),
         tokens: n(o.tokens),
+        largest_file_bytes: o.largest_file_bytes as f64,
         skipped: n(o.skipped + primary_skipped),
         skipped_size: n(report.skipped_file_size),
         // `primary_skipped` counts the selection's refusals, unportable names included.
         skipped_unreadable: n((report.skipped_unreadable + primary_skipped).saturating_sub(primary_refusals_count)),
-        truncated: o.truncated,
-        file_limit: n(file_limit(settings)),
         notify: settings.show_copy_notification,
         non_text: non_text_summary(&o.non_text),
         non_text_copied: n(o.non_text_files),
@@ -464,6 +446,22 @@ fn commit_result(export: commits::CommitExport, settings: &Settings) -> ClipCopy
     let summary = commits::copy_summary(&export.payload, &export.text);
     // Carried non-text files keep their `notCopied` reason on the wire: not skipped.
     let carried = export.payload.commits.iter().flat_map(|c| &c.files).filter(|f| f.non_text.is_some()).count();
+    let largest_file_bytes = export
+        .payload
+        .commits
+        .iter()
+        .flat_map(|c| &c.files)
+        .map(|f| {
+            if let Some(nt) = &f.non_text {
+                nt.size
+            } else if let Some(text) = &f.content {
+                text.len() as u64
+            } else {
+                0
+            }
+        })
+        .max()
+        .unwrap_or(0);
     let not_copied = summary.not_copied_count.saturating_sub(carried);
     let stats = ide_clip::stats::payload_stats(&export.text);
     ClipCopyResult {
@@ -474,11 +472,10 @@ fn commit_result(export: commits::CommitExport, settings: &Settings) -> ClipCopy
         lines: n(stats.lines),
         words: n(stats.words),
         tokens: n(stats.tokens),
+        largest_file_bytes: largest_file_bytes as f64,
         skipped: n(not_copied),
         skipped_size: 0,
         skipped_unreadable: n(not_copied),
-        truncated: false,
-        file_limit: 0,
         notify: settings.show_copy_notification,
         non_text: non_text_summary(&export.non_text),
         non_text_copied: n(carried),
@@ -931,7 +928,7 @@ pub fn paste_preview_into(
     // Base64) that must not push a payload that fit over the cap.
     let lf_len = text.len() - text.as_bytes().windows(2).filter(|w| w == b"\r\n").count();
     if lf_len > CLIPBOARD_PAYLOAD_MAX {
-        return Err(IdeError::invalid("The clipboard holds more than 50 MiB"));
+        return Err(IdeError::invalid("The clipboard holds more than 256 MiB"));
     }
     if commits::is_commit_payload(text) {
         let payload: CommitsPayload = commits::parse_commit_payload(text).map_err(err)?;

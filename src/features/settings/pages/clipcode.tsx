@@ -9,7 +9,6 @@ import { Button, Checkbox, IconButton, Input, Select, T } from "@/ui";
 import { Row } from "../components/Form";
 import { useSetting } from "../components/context";
 import type { PageSpec } from "./spec";
-import { ToggleNumber } from "./workflowControls";
 import styles from "./ClipCode.module.css";
 
 const TYPES = [
@@ -91,19 +90,6 @@ function FilterRules() {
   );
 }
 
-function FileCount() {
-  return (
-    <ToggleNumber
-      toggleKey="vcs.clipCode.setMaxFileCount"
-      numberKey="vcs.clipCode.fileCountLimit"
-      label="Set maximum number of files to have their content copied"
-      min={WORKFLOW_LIMITS.clipFileCount.min}
-      max={WORKFLOW_LIMITS.clipFileCount.max}
-      hint="Copying many files may cause high memory usage."
-    />
-  );
-}
-
 export const CLIPCODE_PAGE: PageSpec = {
   id: "vcs.clipcode",
   title: "ClipCode",
@@ -129,7 +115,6 @@ export const CLIPCODE_PAGE: PageSpec = {
     {
       title: "Constraints for copying",
       options: [
-        { kind: "custom", label: "Set maximum number of files to have their content copied", component: FileCount },
         {
           kind: "number",
           key: "vcs.clipCode.maxFileSizeKB",

@@ -88,7 +88,7 @@ pub struct CommitNonTextOptions {
 }
 
 impl Default for CommitNonTextOptions {
-    /// Exclude, with the default 2 MB limit for the summary.
+    /// Exclude, with the default 30 MB limit for the summary.
     fn default() -> Self {
         Self {
             mode: NonTextMode::Exclude,

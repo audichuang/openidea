@@ -35,8 +35,10 @@ import { ClipPastePane } from "./ClipPastePane";
 import {
   askNonText,
   errorLineText,
+  formatBytes,
   isCorruptRow,
   isUnchanged,
+  needsCopyConfirm,
   pasteRowNote,
   pasteRowTitle,
   replayFileNote,
@@ -70,16 +72,6 @@ function notifyCopied(r: ClipCopyResult, included = false) {
       const skipped = r.skippedSize;
       parts.push(tx`${files} files copied (${skipped} skipped: size exceeded).`);
     } else parts.push(tx`${files} files copied.`);
-    if (r.truncated) {
-      const limit = r.fileLimit;
-      // The count describes what Include copies, so it only fits a result nobody was asked about or one
-      // that included the non-text files.
-      const leftOut = r.nonText.count === 0 || included ? r.nonText.limitLeftOut : 0;
-      if (leftOut > 0) {
-        const more = r.nonText.limitLeftOutAtLeast ? `${leftOut}+` : String(leftOut);
-        parts.push(tx`File limit ${limit} reached, files left out: ${more}.`);
-      } else parts.push(tx`File limit ${limit} reached.`);
-    }
     if (r.nonTextCopied) {
       const carried = r.nonTextCopied;
       parts.push(tx`Non-text files copied as Base64: ${carried}.`);
@@ -162,6 +154,16 @@ export async function copyClip(source: ClipCopySource): Promise<boolean> {
       body: named || undefined,
     });
     return false;
+  }
+  if (needsCopyConfirm(result)) {
+    const files = result.files;
+    const largest = formatBytes(result.largestFileBytes);
+    const ok = await confirmDialog({
+      title: "Copy large selection?",
+      message: tx`Files to copy: ${files}, largest file: ${largest}. Copy to the clipboard?`,
+      okLabel: "Copy",
+    });
+    if (!ok) return false;
   }
   await copyText(result.text);
   notifyCopied(result, result !== first);

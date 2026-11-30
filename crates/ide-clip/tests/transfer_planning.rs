@@ -583,47 +583,6 @@ fn test_commit_selection_crossrepo_and_discontinuous_rejected() {
 }
 
 // ---------------------------------------------------------------------------
-// 10. Payload limit: complete error, not partial success
-// ---------------------------------------------------------------------------
-
-#[test]
-fn test_file_count_limit_retains_and_flags() {
-    let r = TestRepo::new("repo");
-    r.write("f1.txt", "a");
-    r.write("f2.txt", "b");
-
-    let settings = Settings { set_max_file_count: true, file_count_limit: 1.0, ..Settings::default() };
-
-    let selection = ExportSelection::new(
-        vec![r.path().to_path_buf()],
-        None,
-        vec![
-            ExportItem {
-                root: r.canonical_id(),
-                relative_path: "f1.txt".to_string(),
-                source: SourceKind::Working,
-                change_type: None,
-                gitlink: false,
-            },
-            ExportItem {
-                root: r.canonical_id(),
-                relative_path: "f2.txt".to_string(),
-                source: SourceKind::Working,
-                change_type: None,
-                gitlink: false,
-            },
-        ],
-    )
-    .unwrap();
-
-    let plan = plan_export(&selection, &settings, None).unwrap();
-    assert_eq!(plan.files.len(), 1);
-    assert_eq!(plan.files[0].path, "f1.txt");
-    assert!(plan.file_limit_reached);
-    assert_eq!(plan.copied_file_count, 1);
-}
-
-// ---------------------------------------------------------------------------
 // 11. Unmapped entries and blocked prefixes
 // ---------------------------------------------------------------------------
 
@@ -2035,7 +1994,6 @@ fn test_parity_plan_export_file_mode_matches_copy_collect() {
     assert_eq!(plan.copied_file_count, copy_res.copied_file_count);
     assert_eq!(plan.skipped_file_size_count, copy_res.skipped_file_size_count);
     assert_eq!(plan.skipped_unreadable_count, copy_res.skipped_unreadable_count);
-    assert_eq!(plan.file_limit_reached, copy_res.file_limit_reached);
 }
 
 // ---------------------------------------------------------------------------
@@ -2086,7 +2044,6 @@ fn test_parity_plan_export_staged_matches_gitsrc() {
     assert_eq!(plan.copied_file_count, git_res.copied_file_count);
     assert_eq!(plan.skipped_file_size_count, git_res.skipped_file_size_count);
     assert_eq!(plan.skipped_unreadable_count, git_res.skipped_unreadable_count);
-    assert_eq!(plan.file_limit_reached, git_res.file_limit_reached);
 }
 
 // ---------------------------------------------------------------------------
@@ -2143,7 +2100,6 @@ fn test_parity_plan_export_commit_matches_gitsrc() {
     assert_eq!(plan.copied_file_count, git_res.copied_file_count);
     assert_eq!(plan.skipped_file_size_count, git_res.skipped_file_size_count);
     assert_eq!(plan.skipped_unreadable_count, git_res.skipped_unreadable_count);
-    assert_eq!(plan.file_limit_reached, git_res.file_limit_reached);
 }
 
 // ---------------------------------------------------------------------------
@@ -2306,15 +2262,13 @@ fn test_deleted_old_content_obeys_per_file_limit_and_total_cap() {
         .unwrap();
 
         // 1. As ClipCode: a 1 KB per-file limit turns the 5000-byte old body into a
-        //    size placeholder that does not count toward the file limit.
-        let settings =
-            Settings { max_file_size_kb: 1.0, set_max_file_count: true, file_count_limit: 1.0, ..Settings::default() };
+        //    size placeholder.
+        let settings = Settings { max_file_size_kb: 1.0, ..Settings::default() };
         let plan = plan_export(&selection, &settings, None).unwrap();
         assert_eq!(plan.files.len(), 2, "{source:?}");
         assert_eq!(plan.files[0].content, None, "{source:?}");
         assert_eq!(plan.files[0].skipped_reason.as_deref(), Some("size exceeds limit (5000 bytes)"), "{source:?}");
         assert_eq!((plan.copied_file_count, plan.skipped_file_size_count), (1, 1), "{source:?}");
-        assert!(!plan.file_limit_reached, "{source:?}");
         assert!(
             plan.payload
                 .contains("// file: [DELETED] huge_deleted.txt\n// File skipped: size exceeds limit (5000 bytes)\n"),
@@ -2592,73 +2546,6 @@ fn test_oracle_empty_pre_post_only_filtered_staged_entry() {
     assert_eq!(plan.payload, gitsrc_res.payload);
     assert_eq!(plan.files, gitsrc_res.files);
     assert_eq!(plan.copied_file_count, gitsrc_res.copied_file_count);
-    assert_eq!(plan.file_limit_reached, gitsrc_res.file_limit_reached);
-}
-
-// ---------------------------------------------------------------------------
-// 37. Oracle: File mode count limit trips on candidate before filtering
-// ---------------------------------------------------------------------------
-
-#[test]
-fn test_oracle_file_count_limit_followed_by_excluded_candidate() {
-    let repo = TestRepo::new("file-limit-oracle");
-    repo.write("a.txt", "content a");
-    repo.write("b.txt", "content b");
-
-    let settings = Settings {
-        set_max_file_count: true,
-        file_count_limit: 1.0,
-        use_filters: true,
-        use_exclude_filters: true,
-        filter_rules: vec![FilterRule {
-            kind: FilterType::Path,
-            action: FilterAction::Exclude,
-            value: "b.txt".into(),
-            enabled: true,
-        }],
-        ..Settings::default()
-    };
-
-    // Reference collector from copy.rs (File mode)
-    let copy_res = copy::collect_copy_files(
-        &[repo.path().to_path_buf()],
-        &[repo.path().join("a.txt"), repo.path().join("b.txt")],
-        &settings,
-    );
-    // In copy.rs, limit_hit is checked BEFORE filter, so b.txt trips the limit flag!
-    assert!(copy_res.file_limit_reached);
-    assert_eq!(copy_res.copied_file_count, 1);
-
-    // plan_export with SourceKind::File
-    let selection = ExportSelection::new(
-        vec![repo.path().to_path_buf()],
-        None,
-        vec![
-            ExportItem {
-                root: repo.canonical_id(),
-                relative_path: "a.txt".to_string(),
-                source: SourceKind::File,
-                change_type: None,
-                gitlink: false,
-            },
-            ExportItem {
-                root: repo.canonical_id(),
-                relative_path: "b.txt".to_string(),
-                source: SourceKind::File,
-                change_type: None,
-                gitlink: false,
-            },
-        ],
-    )
-    .unwrap();
-
-    let plan = plan_export(&selection, &settings, None).unwrap();
-
-    // Exact parity: file_limit_reached is true in both!
-    assert_eq!(plan.file_limit_reached, copy_res.file_limit_reached);
-    assert_eq!(plan.copied_file_count, copy_res.copied_file_count);
-    assert_eq!(plan.payload, copy_res.payload);
-    assert_eq!(plan.files, copy_res.files);
 }
 
 // ---------------------------------------------------------------------------
@@ -5008,12 +4895,12 @@ fn test_from_restore_base_root_through_symlink() {
 }
 
 // ---------------------------------------------------------------------------
-// 35. Phase 2: CLIPBOARD_PAYLOAD_MAX constant is 50 MiB
+// 35. Phase 2: CLIPBOARD_PAYLOAD_MAX constant is 256 MiB
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_clipboard_payload_max_is_50_mib() {
-    assert_eq!(CLIPBOARD_PAYLOAD_MAX, 50 * 1024 * 1024);
+fn test_clipboard_payload_max_is_256_mib() {
+    assert_eq!(CLIPBOARD_PAYLOAD_MAX, 256 * 1024 * 1024);
 }
 
 // ---------------------------------------------------------------------------
@@ -5402,31 +5289,14 @@ fn test_parity_working_gitlink_absent_and_present_dir_and_subdir() {
     assert_eq!(plan_sub.copied_file_count, 1);
     assert_eq!(plan_sub.files[0].path, "inner.txt");
 
-    // (iv) File count limit parity: gitlinks do not consume slots
-    let limit_settings = Settings { set_max_file_count: true, file_count_limit: 1.0, ..Settings::default() };
-    let plan_limit = plan_export(&sel_sub, &limit_settings, None).unwrap();
-    let legacy_limit = gitsrc::collect_payload_with_selection(
-        &git,
-        &GitSource::Working,
-        &[&sub_dir],
-        &limit_settings,
-        Some(&sub_dir),
-        None,
-    )
-    .unwrap();
-    assert_eq!(plan_limit.payload, legacy_limit.payload);
-    assert_eq!(plan_limit.copied_file_count, legacy_limit.copied_file_count);
-    assert_eq!(plan_limit.file_limit_reached, legacy_limit.file_limit_reached);
-
-    // Explicitly verify gitlink does not consume a slot when placed before a copyable file
+    // (iv) Explicitly verify gitlink is skipped even when placed before a copyable file
     let mut reordered_items = changed_sub.items.clone();
     reordered_items.sort_by_key(|item| !item.gitlink);
     assert!(reordered_items[0].gitlink);
     let sel_reordered = ExportSelection::new(vec![sub_dir], None, reordered_items).unwrap();
-    let plan_reordered = plan_export(&sel_reordered, &limit_settings, None).unwrap();
+    let plan_reordered = plan_export(&sel_reordered, &settings, None).unwrap();
     assert_eq!(plan_reordered.copied_file_count, 1);
     assert_eq!(plan_reordered.files[0].path, "inner.txt");
-    assert!(!plan_reordered.file_limit_reached);
 
     // (v) Unstaged source kind also skips gitlinks without touching disk
     let unstaged_items: Vec<_> = changed_sub
@@ -5565,7 +5435,8 @@ fn test_oversize_binary_and_budget_handling_in_working() {
     )
     .unwrap();
 
-    let plan = plan_export(&selection, &Settings::default(), None).unwrap();
+    let settings = Settings { max_file_size_kb: 500.0, ..Settings::default() };
+    let plan = plan_export(&selection, &settings, None).unwrap();
     // big_binary.bin and big_non_utf8.dat should be dropped, counted as skipped_unreadable.
     // big_text.txt should still get the "File skipped: size exceeds limit" marker entry.
     assert_eq!(plan.skipped_unreadable_count, 2);
@@ -5646,7 +5517,8 @@ fn test_oversize_binary_and_budget_handling_in_file_mode() {
     )
     .unwrap();
 
-    let plan = plan_export(&selection, &Settings::default(), None).unwrap();
+    let settings = Settings { max_file_size_kb: 500.0, ..Settings::default() };
+    let plan = plan_export(&selection, &settings, None).unwrap();
     assert_eq!(plan.skipped_file_size_count, 1);
     assert_eq!(plan.files.len(), 1);
     assert_eq!(plan.files[0].path, "big_binary.bin");
