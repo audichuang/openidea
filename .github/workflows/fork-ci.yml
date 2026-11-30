@@ -583,3 +583,28 @@ jobs:
           bad=$(gh api --paginate "$JOBS" --jq '.jobs[] | select(.name != "Fork CI passed") | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out" or .conclusion == "startup_failure") | "\(.name): \(.conclusion)"')
           [ -z "$bad" ] || { echo "$bad"; exit 1; }
           echo "every job of attempt ${{ github.run_attempt }} succeeded or was skipped"
+
+  # Releases no longer wait for the develop push's own run, so a red one must reach the owner.
+  # Not in `passed`'s needs: it reports on that job and must never change its result.
+  alert:
+    name: Alert on red develop
+    needs: [passed]
+    if: always() && needs.passed.result == 'failure' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="develop 的 Fork CI 紅了：${GITHUB_SHA::9}"
+          # Why: a rerun of the same run reaches this job again.
+          open=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json title --jq "[.[] | select(.title == \"$title\")] | length")
+          [ "$open" = 0 ] || { echo "issue for ${GITHUB_SHA::9} already open"; exit 0; }
+          gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "commit：$GITHUB_SHA
+          run：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+
+          這個 commit 可能已經發版：發版不再等 develop push 的這次 run（見 FORK.md Release）。
+          處理：先照 FORK.md Merge gate 重跑失敗的 job 一次；再紅就修。
+
+          @audichuang"
