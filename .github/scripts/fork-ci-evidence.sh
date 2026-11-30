@@ -1,0 +1,54 @@
+#!/bin/bash
+# Read-only check that a commit has a complete, green Fork CI run and nothing red against it.
+# Usage: fork-ci-evidence.sh <sha> [--allow-dispatch]   (exit 0 only with evidence and no counter-evidence)
+#
+# Evidence: a fork-ci.yml run for the sha from a push to develop or rebase/** whose latest attempt
+# completed, whose `Fork CI passed` job succeeded and which skipped nothing but `Text catalog`
+# (a develop push that only touched docs skips every scope-gated job and proves nothing).
+# --allow-dispatch also takes a workflow_dispatch run on any branch (dry runs only).
+# Counter-evidence: any fork-ci.yml run for the sha, whatever its event or state, whose latest
+# attempt has a failed or timed-out job (a cancelled run keeps the job that failed before it was
+# cancelled), or that is being rerun after a failure.
+set -euo pipefail
+
+sha=${1:?usage: fork-ci-evidence.sh <sha> [--allow-dispatch]}
+allow_dispatch=false
+[ "${2:-}" != --allow-dispatch ] || allow_dispatch=true
+repo=${GITHUB_REPOSITORY:-audichuang/openidea}
+
+runs=$(gh api --paginate "repos/$repo/actions/workflows/fork-ci.yml/runs?head_sha=$sha&per_page=100" |
+  jq -r '.workflow_runs[] | [.id, .event, .head_branch, .status, (.conclusion // "-"), .run_attempt] | @tsv')
+[ -n "$runs" ] || { echo "no fork-ci.yml run for $sha"; exit 1; }
+
+evidence=""
+counter=0
+while IFS=$'\t' read -r id event branch status conclusion attempt; do
+  jobs=$(gh api --paginate "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100" |
+    jq -r '.jobs[] | [.name, (.conclusion // "-")] | @tsv')
+  bad=$(awk -F'\t' '$2 == "failure" || $2 == "timed_out" { printf "%s%s: %s", sep, $1, $2; sep = ", " }' <<< "$jobs")
+  note=""
+  if [ -n "$bad" ]; then
+    counter=1; note="counter-evidence, $bad"
+  elif [ "$attempt" -gt 1 ] && [ "$status" != completed ]; then
+    counter=1; note="counter-evidence, attempt $attempt is $status after a failure"
+  else
+    ok_branch=false
+    case "$branch" in develop | rebase/*) [ "$event" = push ] && ok_branch=true ;; esac
+    if [ "$allow_dispatch" = true ] && [ "$event" = workflow_dispatch ] && ! gh api "repos/$repo/git/ref/tags/$branch" > /dev/null 2>&1; then
+      ok_branch=true
+    fi
+    passed=$(awk -F'\t' '$1 == "Fork CI passed" { print $2 }' <<< "$jobs")
+    skipped=$(awk -F'\t' '$2 == "skipped" && $1 !~ /^Text catalog/ { printf "%s%s", sep, $1; sep = ", " }' <<< "$jobs")
+    if [ "$ok_branch" != true ]; then note="not evidence, $event on $branch"
+    elif [ "$status" != completed ]; then note="not evidence, $status"
+    elif [ "$passed" != success ]; then note="not evidence, Fork CI passed: ${passed:-missing}"
+    elif [ -n "$skipped" ]; then note="not evidence, skipped: $skipped"
+    else note="evidence"; [ -n "$evidence" ] || evidence=$id
+    fi
+  fi
+  echo "run $id ($event $branch, attempt $attempt, $status/$conclusion): $note"
+done <<< "$runs"
+
+[ "$counter" = 0 ] || { echo "rejected: counter-evidence above"; exit 1; }
+[ -n "$evidence" ] || { echo "rejected: no complete green Fork CI run for $sha"; exit 1; }
+echo "evidence: $evidence"

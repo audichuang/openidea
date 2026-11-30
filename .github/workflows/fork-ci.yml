@@ -92,6 +92,8 @@ jobs:
       - uses: actions/checkout@v5
       - run: bash .claude/skills/openidea-fork-auto-rebase/scripts/precheck.test.sh
         if: hashFiles('.claude/skills/openidea-fork-auto-rebase/scripts/precheck.test.sh') != ''
+      - run: bash .github/scripts/fork-ci-evidence.test.sh
+        if: hashFiles('.github/scripts/fork-ci-evidence.test.sh') != ''
       # The Rust jobs build with current stable; test the cache script against the same Cargo layout.
       - uses: dtolnay/rust-toolchain@stable
       - run: node --test .github/actions/target-cache/artifacts.test.mjs .github/actions/target-cache/artifacts.cargo.test.mjs
@@ -346,9 +348,10 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
       # Only the run that saves the target cache below needs the manifest; elsewhere it costs a
-      # relink of openidea (about 2 min) for nothing.
+      # relink of openidea (about 2 min) for nothing. rebase/** runs it too, so a rebase run verifies
+      # everything the develop run of the same commit would and can stand in for it before a release.
       - name: Measure live target artifacts
-        if: github.ref == 'refs/heads/develop' && !cancelled() && (!matrix.partition || matrix.partition == '1/3')
+        if: (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/heads/rebase/')) && !cancelled() && (!matrix.partition || matrix.partition == '1/3')
         id: artifacts
         shell: bash
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
