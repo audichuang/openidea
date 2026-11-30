@@ -1110,7 +1110,11 @@ impl Documents {
             st.external_writes += 1;
         }
         st.conflict = Some(stamp);
-        self.sink.emit(IdeEvent::DocDiskConflict { doc, path: st.path.to_string_lossy().into_owned() });
+        self.sink.emit(IdeEvent::DocDiskConflict {
+            doc,
+            path: st.path.to_string_lossy().into_owned(),
+            deleted: matches!(std::fs::metadata(&st.path), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+        });
     }
 
     fn write(&self, doc: DocId, st: &mut DocState) -> IdeResult<()> {
@@ -1512,6 +1516,7 @@ impl Documents {
             if let Some(stamp) = st.changed_on_disk() {
                 st.adopt_external(stamp);
             }
+            let before = Self::encoding_state(st);
             let loaded = Self::load_as(&st.path, &st.encoding, st.native_to_ascii)?;
             st.has_bom = loaded.has_bom;
             st.encoding_unsaved = false;
@@ -1673,9 +1678,7 @@ impl Documents {
         st.doc.set_line_ending(ec_eol.unwrap_or_else(|| LineEnding::detect(&loaded.text)));
         self.replace_locked(id, st, &loaded.text)?;
         st.synced(loaded.mtime_ms, loaded.content_hash);
-        if encoding_changed {
-            self.sink.emit(IdeEvent::DocEncoding { doc: id, encoding: st.encoding.clone(), has_bom: st.has_bom });
-        }
+        self.announce_encoding(id, st, before);
         Ok(true)
     }
 
