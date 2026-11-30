@@ -142,3 +142,37 @@ fn blobless_clone_still_detects_a_rename_between_local_blobs() {
         "{scoped:?}"
     );
 }
+
+// fork (#60): even a trusted project's status never fetches a missing blob for rename detection.
+#[test]
+fn trusted_status_does_not_fetch_missing_blobs() {
+    if !git_available() {
+        eprintln!("git is not available; skipping");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let work = blobless_clone(&base);
+    git(&work, &["rm", "-q", "--sparse", "docs/guide.txt"]);
+    let renamed: String = (1..=199).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(work.join("guide2.txt"), renamed).unwrap();
+    git(&work, &["add", "guide2.txt"]);
+    let blob = Command::new("git").current_dir(&work).args(["rev-parse", "HEAD:docs/guide.txt"]).output().unwrap();
+    let blob = String::from_utf8_lossy(&blob.stdout).trim().to_owned();
+
+    let repos = Repos::discover(&work, &|_| false).unwrap();
+    let repo = repos.primary().expect("the partial clone is a repository");
+    repo.set_execution_allowed(true);
+    let status = repos.status().expect("status of a partial clone");
+    assert!(status.iter().any(|f| f.rel_path == "guide2.txt"), "{status:?}");
+    let scoped = repo.status_paths(&[work.join("guide2.txt"), work.join("docs/guide.txt")]).expect("scoped status");
+    assert!(scoped.iter().any(|f| f.rel_path == "guide2.txt"), "{scoped:?}");
+
+    let present = Command::new("git")
+        .current_dir(&work)
+        .args(["cat-file", "-e", &blob])
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .status()
+        .unwrap();
+    assert!(!present.success(), "status fetched the missing blob {blob}");
+}
