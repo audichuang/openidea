@@ -41,8 +41,6 @@ pub struct Settings {
     pub pre_text: String,
     pub post_text: String,
     pub add_extra_line_between_files: bool,
-    pub set_max_file_count: bool,
-    pub file_count_limit: f64,
     #[serde(rename = "maxFileSizeKB")]
     pub max_file_size_kb: f64,
     /// Per-file limit for a non-text file (GLOSSARY), in KB of raw bytes.
@@ -62,10 +60,8 @@ impl Default for Settings {
             pre_text: String::new(),
             post_text: String::new(),
             add_extra_line_between_files: true,
-            set_max_file_count: true,
-            file_count_limit: 30.0,
-            max_file_size_kb: 500.0,
-            max_non_text_file_size_kb: 2048.0,
+            max_file_size_kb: 30_720.0,
+            max_non_text_file_size_kb: 30_720.0,
             show_copy_notification: true,
             use_filters: false,
             use_include_filters: true,
@@ -128,7 +124,6 @@ pub fn normalize(input: &Value) -> Settings {
         }
     };
     boolean("addExtraLineBetweenFiles", &mut s.add_extra_line_between_files);
-    boolean("setMaxFileCount", &mut s.set_max_file_count);
     boolean("showCopyNotification", &mut s.show_copy_notification);
     boolean("useFilters", &mut s.use_filters);
     boolean("useIncludeFilters", &mut s.use_include_filters);
@@ -141,7 +136,6 @@ pub fn normalize(input: &Value) -> Settings {
             }
         }
     };
-    positive("fileCountLimit", &mut s.file_count_limit);
     positive("maxFileSizeKB", &mut s.max_file_size_kb);
     positive("maxNonTextFileSizeKB", &mut s.max_non_text_file_size_kb);
 
@@ -159,12 +153,11 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn defaults_match_intellij_clipcode_settings() {
+    fn defaults_match_clipcode_settings() {
         let d = Settings::default();
         assert_eq!(d.header_format, "// file: $FILE_PATH");
-        assert_eq!(d.file_count_limit, 30.0);
-        assert_eq!(d.max_file_size_kb, 500.0);
-        assert_eq!(d.max_non_text_file_size_kb, 2048.0);
+        assert_eq!(d.max_file_size_kb, 30_720.0);
+        assert_eq!(d.max_non_text_file_size_kb, 30_720.0);
         assert!(d.add_extra_line_between_files);
     }
 
@@ -187,9 +180,10 @@ mod tests {
     }
 
     #[test]
-    fn normalize_drops_bad_rules_and_non_positive_limits() {
+    fn normalize_drops_bad_rules_non_positive_limits_and_legacy_file_count_keys() {
         let s = normalize(&json!({
-            "fileCountLimit": 0,
+            "setMaxFileCount": true,
+            "fileCountLimit": 10,
             "maxFileSizeKB": -5,
             "maxNonTextFileSizeKB": 0,
             "headerFormat": "## $FILE_PATH",
@@ -201,9 +195,8 @@ mod tests {
                 { "type": "PATTERN", "action": "INCLUDE", "value": "*.rs", "enabled": false }
             ]
         }));
-        assert_eq!(s.file_count_limit, 30.0);
-        assert_eq!(s.max_file_size_kb, 500.0);
-        assert_eq!(s.max_non_text_file_size_kb, 2048.0);
+        assert_eq!(s.max_file_size_kb, 30_720.0);
+        assert_eq!(s.max_non_text_file_size_kb, 30_720.0);
         assert_eq!(normalize(&json!({ "maxNonTextFileSizeKB": 64 })).max_non_text_file_size_kb, 64.0);
         assert_eq!(s.header_format, "## $FILE_PATH");
         assert_eq!(s.filter_rules.len(), 1);
@@ -219,8 +212,6 @@ mod tests {
             "preText",
             "postText",
             "addExtraLineBetweenFiles",
-            "setMaxFileCount",
-            "fileCountLimit",
             "maxFileSizeKB",
             "maxNonTextFileSizeKB",
             "showCopyNotification",
@@ -231,8 +222,11 @@ mod tests {
         ] {
             assert!(v.get(key).is_some(), "missing {key}");
         }
+        assert!(v.get("setMaxFileCount").is_none());
+        assert!(v.get("fileCountLimit").is_none());
         assert_eq!(normalize(&v), Settings::default());
-        let parsed: Settings = serde_json::from_str(r#"{"fileCountLimit":0,"filterRules":[1]}"#).unwrap();
+        let parsed: Settings =
+            serde_json::from_str(r#"{"setMaxFileCount":true,"fileCountLimit":0,"filterRules":[1]}"#).unwrap();
         assert_eq!(parsed, Settings::default());
     }
 }
