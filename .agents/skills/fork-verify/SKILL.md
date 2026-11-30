@@ -139,13 +139,14 @@ Prefer the user's real path for the behavior under test (click the menu item, no
 From the repo (or worktree) root. `S` is this worktree's scratch directory for logs and throwaway fixtures, so parallel worktrees never share them:
 
 ```bash
-S=/tmp/oi-verify/$(basename "$(git rev-parse --show-toplevel)"); mkdir -p "$S"
+S=/private/tmp/oi-verify/$(basename "$(git rev-parse --show-toplevel)"); mkdir -p "$S"
 PATH="$HOME/.cargo/bin:$PATH" CARGO_PROFILE_DEV_DEBUG=0 pnpm dev:app > "$S/dev.log" 2>&1   # run_in_background
 ```
 
 Shell state does not carry over between Bash calls: start every call that uses `$S` (fixture scripts in `features/` included) with the same `S=…` line. Copy a `fixtures/` project (go-app, rust-app, ts-app, kotlin-gradle, polyglot) into `$S` before editing it; never commit the `.openidea/` state it creates.
 
 - The agent shell lacks `~/.cargo/bin`; without it the build dies at `cargo metadata`.
+- `S` is under `/private/tmp`, not `/tmp`: the app resolves the project root to the real path, and path checks such as tabs following a rename compare literally. A file opened once through `/tmp/…` kept a stale tab after a rename and was misread as a bug in the change (2026-12-01).
 - First build takes ~5–10 min. Wait in the background with `until pnpm -s dev:status >/dev/null 2>&1 || grep -q "^error" "$S/dev.log"; do sleep 5; done` (the log's `Running` line carries color codes, so a plain grep for it can miss).
 - Per-worktree identity `ai.l0ng.openidea.dev.w<hash>` with its own data dir `~/Library/Application Support/<identifier>/`; the installed OpenIDEA and its settings are untouched.
 - Vite hot-reloads frontend edits. Rust edits rebuild and restart the app, closing the windows you set up.
