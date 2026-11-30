@@ -1,5 +1,16 @@
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 
+const scrollHoldTheme = EditorView.baseTheme({
+  ".cm-openidea-scrollHold": {
+    position: "absolute",
+    top: "0",
+    width: "1px",
+    height: "1px",
+    pointerEvents: "none",
+    visibility: "hidden",
+  },
+});
+
 /**
  * Line-end hints (inline blame, line-end lenses, plugin messages) draw from a zero-width anchor,
  * so they widen the scroller without widening the content, and most of them leave on an edit and
@@ -52,14 +63,5 @@ export const horizontalScrollHold = [
       }
     },
   ),
-  EditorView.baseTheme({
-    ".cm-openidea-scrollHold": {
-      position: "absolute",
-      top: "0",
-      width: "1px",
-      height: "1px",
-      pointerEvents: "none",
-      visibility: "hidden",
-    },
-  }),
+  scrollHoldTheme,
 ];
