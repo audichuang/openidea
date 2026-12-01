@@ -1,6 +1,7 @@
 ---
 name: fork-verify
-description: Proves any OpenIDEA change in the running app in this fork (macOS); use it wherever a skill or tool says `verify` or `/verify`. Tauri MCP (`mcp__tauri__*`) drives and asserts everything inside the webview; real OS input that synthetic events cannot reach (⌘V and other native-menu shortcuts, real clicks, hover, drags, native menus and dialogs) goes through osascript and cliclick against the same `pnpm dev:app` process, with screencapture for pixels and AppKit chrome (project window tabs, fullscreen). lcu is not needed for the dev build. Lists Tauri MCP pitfalls on this app and the fork feature map (`features/`: Annotate, window tabs, incoming check, clipboard paste, themes, Git Graph, Git performance on a large repo, all-in-one diff scrolling).
+description: >-
+  Proves any OpenIDEA change in the running app in this fork (macOS); use it wherever a skill or tool says `verify` or `/verify`. Tauri MCP (`mcp__tauri__*`) drives and asserts everything inside the webview; real OS input that synthetic events cannot reach (⌘V and other native-menu shortcuts, real clicks, hover, drags, native menus and dialogs) goes through osascript and cliclick against the same `pnpm dev:app` process, with screencapture for pixels and AppKit chrome (project window tabs, fullscreen). lcu is not needed for the dev build. Lists Tauri MCP pitfalls on this app and the fork feature map (`features/`: Annotate, window tabs, incoming check, clipboard paste, themes, Git Graph, Git performance on a large repo, all-in-one diff scrolling).
 ---
 
 # Verify OpenIDEA in the real app (fork, macOS)
@@ -67,18 +68,20 @@ Do not accept a Tauri MCP event as proof for rows 2–3.
 
 ```bash
 P=$(pgrep -f "^$(git rev-parse --show-toplevel)/target/debug/openidea" | head -1)   # this worktree's dev process
-# keystroke into the app (focus the right window first, see below)
-osascript -e "tell application \"System Events\"" -e "set frontmost of (first process whose unix id is $P) to true" -e "delay 0.5" -e "keystroke \"v\" using command down" -e "end tell"
+# Set TITLE to this window's current title from dev:status (it may include the editor filename).
+guard_input() { swift .agents/skills/fork-verify/scripts/check-native-input.swift "$P" "$TITLE"; }
+guard_input && osascript -e 'tell application "System Events" to keystroke "v" using command down'
 # native menu: list items, then `click menu item "<name>" of menu "<menu>" of menu bar 1` (verified: Edit → Paste pasted a sentinel)
 osascript -e "tell application \"System Events\" to tell (first process whose unix id is $P) to get name of menu items of menu \"Window\" of menu bar 1"
 # window frames (screen points)
 osascript -e "tell application \"System Events\" to tell (first process whose unix id is $P) to get {name, position, size} of windows"
 # real click / drag / move (screen points)
-cliclick c:X,Y          # click
-swift .agents/skills/fork-verify/scripts/drag.swift X1 Y1 X2 Y2   # drag (cliclick `du:` sends an extra buttonless move that cancels tab drags)
-cliclick m:X,Y          # hover
+guard_input && cliclick c:X,Y          # click
+guard_input && swift .agents/skills/fork-verify/scripts/drag.swift X1 Y1 X2 Y2   # drag (cliclick `du:` sends an extra buttonless move that cancels tab drags)
+guard_input && cliclick m:X,Y          # hover
 ```
 
+- Inspect the real screen before OS input. A system permission dialog appeared over OpenIDEA while System Events reported the expected frontmost PID and window. The guard also checks WindowServer for on-screen prompts. Run it in the same call immediately before each input, including native menu clicks and wheel bursts. If a prompt is visible, leave it for the user and continue through the webview.
 - **Bring the target window forward first**: `manage_window action=focus windowId=project-N`. A window in a tab group, or on another Space (fullscreen), is invisible to System Events until then; only the selected tab of a group is an AX window.
 - **Coordinates**: screen point = window origin (from `osascript ... position`) + the element's CSS rect center (from `webview_find_element` or `getBoundingClientRect`). The webview fills the window (`titleBarStyle: Overlay`; the native `NSToolbar` from `src-tauri/src/titlebar.rs` is empty and only places the traffic lights), so no title-bar offset; recheck it once in windowed mode. In fullscreen keep the pointer off the top edge: there the menu bar and the 76pt native toolbar slide down over the page toolbar and tab row, and a click or capture lands on them.
 - Before a paste test, put a fresh sentinel on the clipboard (`printf 'SENTINEL-%s' $RANDOM | pbcopy`) and read the result through Tauri MCP. Copying inside OpenIDEA hides clipboard bugs.
