@@ -1588,7 +1588,7 @@ impl Documents {
                 doc,
                 encoding: st.encoding.clone(),
                 has_bom: st.has_bom,
-                line_ending: st.doc.line_ending().name().to_owned(),
+                line_ending: Some(st.doc.line_ending().name().to_owned()),
             });
         }
     }
