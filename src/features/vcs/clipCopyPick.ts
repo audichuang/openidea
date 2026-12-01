@@ -35,7 +35,7 @@ export interface PickTotals {
   tokens: number;
   /** Ticked folders whose content is still being read: their tokens are not counted yet. */
   unmeasured: number;
-  /** The largest ticked file (a folder not read yet counts whole: its largest file is no bigger). */
+  /** The largest ticked file; meaningful only when `unmeasured` is 0. */
   largest: number;
 }
 
