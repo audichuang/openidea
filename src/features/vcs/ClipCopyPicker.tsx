@@ -136,7 +136,12 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
           label: "Copy",
           role: "default",
           disabled: !chosen.length,
-          onClick: () => onDone({ paths: chosen, confirmed: sum && { files: sum.files, largest: sum.largest } }),
+          // A folder not read yet hides its largest file: then the large-copy confirm still applies.
+          onClick: () =>
+            onDone({
+              paths: chosen,
+              confirmed: sum && !sum.unmeasured ? { files: sum.files, largest: sum.largest } : null,
+            }),
         },
         { label: "Cancel", role: "cancel" },
       ]}
