@@ -9772,5 +9772,8 @@
   "Enter a file path.": "請輸入檔案路徑。",
   "Reset Destinations": "重設目的地",
   "Include {name} in the copy": "將 {name} 納入複製",
-  "(estimate; some folders not read)": "（估算；部分資料夾未讀取）"
+  "(estimate; some folders not read)": "（估算；部分資料夾未讀取）",
+  "Choose Destination Folder": "選擇目的資料夾",
+  "Browse for the destination folder": "瀏覽目的資料夾",
+  "Will create the folder {folder}": "將新建資料夾 {folder}"
 }

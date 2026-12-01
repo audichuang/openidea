@@ -5388,5 +5388,10 @@
   "Enter a file path.": "Enter a file path.",
   "Reset Destinations": "Reset Destinations",
   "Include {name} in the copy": "Include {name} in the copy",
-  "(estimate; some folders not read)": "(estimate; some folders not read)"
+  "(estimate; some folders not read)": "(estimate; some folders not read)",
+  "Choose Destination Folder": "Choose Destination Folder",
+  "Browse for the destination folder": "Browse for the destination folder",
+  "Will create the folder {folder}": "Will create the folder {folder}",
+  "OK": "OK",
+  "Browse…": "Browse…"
 }
