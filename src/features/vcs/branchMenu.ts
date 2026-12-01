@@ -1,6 +1,6 @@
 /** Branch context menu shared by the Branches popup and the Git Log Branches pane (IDEA's Git.Branch actions). */
 import type { Branch } from "@/bindings";
-import { executeAction } from "@/platform/actions";
+import { executeAction, getAction } from "@/platform/actions";
 import { showContextMenu, useContextMenuStore, type MenuItem } from "@/ui";
 import { isFavoriteBranch } from "./branches";
 import {
@@ -447,7 +447,7 @@ export function inRepo(root: string, items: MenuItem[]): MenuItem[] {
     if (item.kind === "separator" || item.kind === "header") return item;
     if (item.kind === "action")
       return {
-        label: item.label ?? item.action,
+        label: item.label ?? getAction(item.action)?.title ?? item.action,
         icon: item.icon ?? undefined,
         disabled: item.disabled,
         run: runInRepo(() => executeAction(item.action, item.arg)),
