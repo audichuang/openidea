@@ -43,7 +43,19 @@ struct UndoBlob {
     size: u64,
 }
 
+/// Rows already at the destination when a move began. Content hashes alone
+/// cannot distinguish revisions of two files with identical contents.
+#[derive(Default)]
+pub(crate) struct MoveHistory {
+    stationary: HashMap<blake3::Hash, usize>,
+}
+
 impl HistoryEntry {
+    fn revision_key(&self) -> IdeResult<blake3::Hash> {
+        let bytes = serde_json::to_vec(self).map_err(|e| IdeError::internal(e.to_string()))?;
+        Ok(blake3::hash(&bytes))
+    }
+
     fn snapshot(path: &Path, text: &str, label: &str, timestamp_ms: f64) -> Self {
         Self {
             id: blake3::hash(text.as_bytes()).to_hex().to_string(),
@@ -545,6 +557,15 @@ impl LocalHistory {
     /// file with history (or the moved file itself) gets a "Renaming …" / "Moving …"
     /// snapshot. Returns how many snapshots were recorded.
     pub fn follow_moves(&self, moves: &[FileMove]) -> IdeResult<usize> {
+        self.follow_moves_for_undo(moves, MoveHistory::default()).map(|(count, _)| count)
+    }
+
+    pub(crate) fn follow_moves_for_undo(
+        &self,
+        moves: &[FileMove],
+        mut previous: MoveHistory,
+    ) -> IdeResult<(usize, MoveHistory)> {
+        let mut undo = MoveHistory::default();
         let mut followed: Vec<PathBuf> = Vec::new();
         let mut seen: HashSet<PathBuf> = HashSet::new();
         {
@@ -554,7 +575,21 @@ impl LocalHistory {
             let mut changed = false;
             for e in &mut entries {
                 let to = moved_path(&e.path, moves);
-                if to != *e.path {
+                if to == *e.path {
+                    if moves.iter().any(|m| e.path.starts_with(&m.to)) {
+                        *undo.stationary.entry(e.revision_key()?).or_default() += 1;
+                    }
+                } else {
+                    if !previous.stationary.is_empty()
+                        && let std::collections::hash_map::Entry::Occupied(mut count) =
+                            previous.stationary.entry(e.revision_key()?)
+                    {
+                        *count.get_mut() -= 1;
+                        if *count.get() == 0 {
+                            count.remove();
+                        }
+                        continue;
+                    }
                     if e.kind == HistoryKind::Snapshot && seen.insert(to.clone()) {
                         followed.push(to.clone());
                     }
@@ -581,7 +616,7 @@ impl LocalHistory {
                 Err(e) => tracing::debug!("local history: {}: {e}", path.display()),
             }
         }
-        Ok(recorded)
+        Ok((recorded, undo))
     }
 
     /// Adds a label (user "Put Label…" or a system event) for everything under `scope`.
