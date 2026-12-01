@@ -2096,7 +2096,7 @@ export class EditorController implements SlotHost {
                   notifications().notify({
                     level: "error",
                     title: tx("Cannot reload from disk"),
-                    body: e instanceof Error ? e.message : String(e),
+                    body: tx(e instanceof Error ? e.message : String(e)),
                   }),
                 );
               },
@@ -2126,8 +2126,8 @@ export class EditorController implements SlotHost {
       } catch (e) {
         notifications().notify({
           level: "error",
-          title: "Cannot reload from disk",
-          body: e instanceof Error ? e.message : String(e),
+          title: tx("Cannot reload from disk"),
+          body: tx(e instanceof Error ? e.message : String(e)),
         });
       }
     }
