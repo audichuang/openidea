@@ -136,6 +136,7 @@ cancel_task                                  always             project_host bin
 clear_caches                                 always             desktop      bindings async
 clip_copy                                    trusted            project_host bindings async
 clip_copy_branch_series                      trusted            project_host bindings async
+clip_copy_scan                               trusted            project_host bindings async
 clip_paste_apply                             trusted            project_host bindings async
 clip_paste_branch_series                     trusted            project_host bindings async
 clip_paste_preview                           trusted            project_host bindings async
