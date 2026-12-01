@@ -68,11 +68,15 @@ fn read_moves(
         // Glob paths with a wildcard match files at this depth without recursing.
         for (end, _) in new.match_indices('/') {
             let mut escaped = String::new();
+            // Character classes keep metacharacters literal without introducing Windows path separators.
             for c in new[..end].chars() {
-                if matches!(c, '\\' | '*' | '?' | '[') {
-                    escaped.push('\\');
+                match c {
+                    '[' => escaped.push_str("[[]"),
+                    '*' => escaped.push_str("[*]"),
+                    '?' => escaped.push_str("[?]"),
+                    '\\' => escaped.push_str(r"[\\]"),
+                    _ => escaped.push(c),
                 }
-                escaped.push(c);
             }
             pathspecs.insert(format!(":(glob){escaped}*"));
         }
