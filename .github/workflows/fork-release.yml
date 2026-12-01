@@ -238,8 +238,20 @@ jobs:
         run: |
           # Why: the target cache carries bundle/ over from earlier versions' builds.
           rm -rf "target/$TARGET/release/bundle"
+          rm -f target/cargo-timings/cargo-timing.html
           config=$(jq -cn --arg v "$VERSION" --arg k "$UPDATER_PUBKEY" --arg e "$UPDATER_ENDPOINT" \
             '{version: $v, bundle: {createUpdaterArtifacts: true}, plugins: {updater: {pubkey: $k, endpoints: [$e]}}}')
+          if [ "$RUNNER_OS" = macOS ]; then
+            export RUSTC_WRAPPER="$PWD/.github/scripts/fork-rustc-serialize.sh"
+            sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string
+            # Keep samples in the job log even if Cargo never writes a completed timing report.
+            ( while sleep 120; do
+                sysctl vm.swapusage
+                ps -A -m -o rss=,pcpu=,comm= | awk 'NR <= 4 {print}'
+              done ) &
+            monitor=$!
+            trap 'kill "$monitor" 2>/dev/null || true' EXIT
+          fi
           # --timings: per-crate compile times in target/cargo-timings, uploaded below.
           pnpm tauri build --target "$TARGET" --bundles "${{ matrix.bundles }}" --config "$config" -- --timings
 
