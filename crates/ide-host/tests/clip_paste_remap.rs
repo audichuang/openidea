@@ -67,6 +67,11 @@ fn remapped_entries_land_where_chosen_and_never_outside_the_destination() {
     let f = git.files.iter().find(|f| f.source.as_deref() == Some("other/x.ts")).unwrap();
     assert_eq!(f.action, "skip");
 
+    // A path a deletion also names never moves, whatever the dialog sends.
+    let both = "// file: dup.ts\nnew\n// file: [DELETED] dup.ts\n// This file has been deleted in this change\n";
+    let p = paste_preview_remapped(&w, None, &[], both, false, &[], &[remap("dup.ts", "moved/dup.ts")], &s).unwrap();
+    assert!(p.files.iter().all(|f| !f.path.starts_with("moved/")), "{:?}", rows(&p));
+
     // Apply writes exactly the remapped preview.
     let moved = preview(&folder);
     let a = moved.files.iter().find(|f| f.path == "lib/feature/a.ts").unwrap();
