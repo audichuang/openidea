@@ -278,7 +278,13 @@ fn loaded(
     let jpeg = bytes.starts_with(&[0xff, 0xd8, 0xff])
         && (bytes.ends_with(&[0xff, 0xd9])
             || bytes.get(6..).is_some_and(|id| id.starts_with(b"JFIF\0") || id.starts_with(b"Exif\0\0")));
-    result.invalid_for_text_reload = jpeg || (had_errors && (enc == UTF_16LE || enc == UTF_16BE));
+    result.text_reload_issue = if jpeg {
+        Some(crate::TextReloadIssue::Jpeg)
+    } else if had_errors && (enc == UTF_16LE || enc == UTF_16BE) {
+        Some(crate::TextReloadIssue::LossyUtf16)
+    } else {
+        None
+    };
     result
 }
 
@@ -297,7 +303,7 @@ fn loaded_from(
         has_bom,
         binary,
         binary_hint: binary,
-        invalid_for_text_reload: false,
+        text_reload_issue: None,
         large: len > LARGE_FILE_THRESHOLD,
         too_large: len > READ_ONLY_THRESHOLD,
         mtime_ms,
