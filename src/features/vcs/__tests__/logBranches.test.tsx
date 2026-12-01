@@ -44,6 +44,7 @@ vi.mock("@/platform/actions", async (importOriginal) => ({
 
 import { ContextMenuHost, iconMarkup } from "@/ui";
 import syncStyles from "../BranchSync.module.css";
+import { registerClipActions } from "../clip";
 import { BranchesPanel } from "../log/BranchesPanel";
 import { FilterBar } from "../log/FilterBar";
 import { useBranchesPane } from "../logPaneActions";
@@ -363,6 +364,29 @@ describe("Git Log branches pane with several repositories", () => {
     } finally {
       repoData.noTags = new Set();
       useVcs.setState({ kinds: {} });
+    }
+  });
+
+  it("shows ClipCode action titles in a log scoped to a different repository", async () => {
+    const unregister = registerClipActions();
+    try {
+      useGitLog.setState({
+        shownLog: "scoped",
+        logTabs: [{ id: "scoped", kind: "external", target: "", repositories: ["/p/b"] }],
+      });
+      render(
+        <>
+          <BranchesPanel />
+          <ContextMenuHost />
+        </>,
+      );
+      fireEvent.contextMenu(await screen.findByText("other"));
+      expect(screen.getByRole("menuitem", { name: "ClipCode: Copy Branch Commits" })).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: "ClipCode: Copy Branch Commits (Entire History)" }),
+      ).toBeInTheDocument();
+    } finally {
+      unregister();
     }
   });
 
