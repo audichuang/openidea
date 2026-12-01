@@ -335,12 +335,13 @@ jobs:
       - if: runner.os == 'Linux'
         run: cargo test --doc -p ide-command
       # The remote backend's Docker Compose service (upstream's ci.yml since v0.1.51).
+      # Keep workspace feature unification to reuse the preceding test build.
       - name: Remote backend with Docker Compose
         if: runner.os == 'Linux'
         run: |
           docker pull busybox:latest
-          cargo nextest run -p ide-host --test remote_daemon --run-ignored only \
-            -E 'test(=compose_service_survives_disconnect_and_is_removed_on_stop)'
+          cargo nextest run --workspace --run-ignored only \
+            -E 'package(=ide-host) & binary(=remote_daemon) & test(=compose_service_survives_disconnect_and_is_removed_on_stop)'
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
