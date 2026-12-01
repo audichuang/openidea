@@ -226,9 +226,6 @@ jobs:
       - name: Build
         shell: bash
         working-directory: ${{ env.WORK }}
-        # Shorter than the job's limit: a timed-out step fails instead of cancelling the job, so the
-        # timings and the candidate's target cache below are still saved and the next run resumes.
-        timeout-minutes: 105
         env:
           APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
           APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
@@ -241,23 +238,22 @@ jobs:
         run: |
           # Why: the target cache carries bundle/ over from earlier versions' builds.
           rm -rf "target/$TARGET/release/bundle"
+          rm -f target/cargo-timings/cargo-timing.html
           config=$(jq -cn --arg v "$VERSION" --arg k "$UPDATER_PUBKEY" --arg e "$UPDATER_ENDPOINT" \
             '{version: $v, bundle: {createUpdaterArtifacts: true}, plugins: {updater: {pubkey: $k, endpoints: [$e]}}}')
           if [ "$RUNNER_OS" = macOS ]; then
-            chmod +x .github/scripts/fork-rustc-serialize.sh
             export RUSTC_WRAPPER="$PWD/.github/scripts/fork-rustc-serialize.sh"
             sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string
-            # Printed live, so a build that times out still leaves the memory trace in the log.
+            # Keep samples in the job log even if Cargo never writes a completed timing report.
             ( while sleep 120; do
-                echo "mem $(date -u +%H:%M) $(sysctl -n vm.swapusage)"
-                ps -Ao rss=,pcpu=,comm= -m | head -4 | awk '{printf "  %5d MB %5s%% %s\n", $1/1024, $2, $3}'
-                cat "$RUNNER_TEMP/fork-rustc-serialize.log" 2> /dev/null; : > "$RUNNER_TEMP/fork-rustc-serialize.log"
+                sysctl vm.swapusage
+                ps -A -m -o rss=,pcpu=,comm= | awk 'NR <= 4 {print}'
               done ) &
             monitor=$!
+            trap 'kill "$monitor" 2>/dev/null || true' EXIT
           fi
           # --timings: per-crate compile times in target/cargo-timings, uploaded below.
           pnpm tauri build --target "$TARGET" --bundles "${{ matrix.bundles }}" --config "$config" -- --timings
-          [ -z "${monitor:-}" ] || kill "$monitor"
 
       - name: Verify the signature and notarization
         if: runner.os == 'macOS'
