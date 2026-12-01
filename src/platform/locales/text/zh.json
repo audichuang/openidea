@@ -12478,5 +12478,8 @@
   "Enter a file path.": "请输入文件路径。",
   "Reset Destinations": "重置目标位置",
   "Include {name} in the copy": "将 {name} 纳入复制",
-  "(estimate; some folders not read)": "（估算；部分文件夹未读取）"
+  "(estimate; some folders not read)": "（估算；部分文件夹未读取）",
+  "Choose Destination Folder": "选择目标文件夹",
+  "Browse for the destination folder": "浏览目标文件夹",
+  "Will create the folder {folder}": "将新建文件夹 {folder}"
 }
