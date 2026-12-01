@@ -1224,13 +1224,22 @@ fn create_window_for(
         config.y = Some(pos.y + CASCADE);
         config.center = false;
     }
+    // macOS shows a new tab when it joins its group, already at the group's frame (`add_tabs`).
+    #[cfg(target_os = "macos")]
+    if tab_target.is_some() {
+        config.visible = false;
+    }
     app.state::<WindowsState>().set_launch(&label, launch);
     let window = build_project_window(app, config)?;
     drop(creating);
     // Opened after every window closed: it holds the session (its frontend asks on startup).
     hand_over_session(app, None);
     if let Some(target) = tab_target {
-        crate::window_groups::join(app, target.label(), window.label())?;
+        if let Err(e) = crate::window_groups::join(app, target.label(), window.label()) {
+            #[cfg(target_os = "macos")]
+            focus(&window);
+            return Err(e);
+        }
         return Ok(window);
     }
     focus(&window);
