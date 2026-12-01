@@ -261,3 +261,24 @@
 .warn {
   color: var(--warning);
 }
+/* Copy picker: the tree of what a folder copy takes. */
+.pickBody {
+  height: 55vh;
+  min-height: 240px;
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  overflow: hidden;
+}
+.pickBody > * {
+  flex: 1;
+}
+.pickTotals {
+  white-space: nowrap;
+}
+.nodeName[data-excluded] {
+  color: var(--fg-subtle);
+}
+.count[data-big] {
+  color: var(--warning);
+}
