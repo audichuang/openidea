@@ -42,13 +42,14 @@ jobs:
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
       web: ${{ steps.scope.outputs.web }}
+    env:
+      # A PR compares with its base; a develop push with the commit it moved develop from.
+      BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/develop' && github.event.before) || '' }}
     steps:
       - uses: actions/checkout@v5
+        if: env.BASE != '' && env.BASE != '0000000000000000000000000000000000000000'
         with: { fetch-depth: 0 }
       - id: scope
-        env:
-          # A PR compares with its base; a develop push with the commit it moved develop from.
-          BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/develop' && github.event.before) || '' }}
         run: |
           # rebase/** pushes, manual runs and a develop push without a usable parent check everything.
           if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
