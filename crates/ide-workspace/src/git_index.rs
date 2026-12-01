@@ -15,6 +15,13 @@ pub(crate) struct RepositoryMoves {
     paths: Vec<(String, String)>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum WorkspaceOrder {
+    Sequence,
+    /// Undo/redo already knows each staged file's two endpoints.
+    Endpoints,
+}
+
 struct IndexMove {
     /// `(mode, object id, old path, new path)`, paths relative to `root` with `/`.
     entries: Vec<(String, String, String, String)>,
@@ -23,30 +30,46 @@ struct IndexMove {
     intent_to_add: Vec<String>,
 }
 
-/// Only repositories whose root is in the project directory mappings are touched.
-pub(crate) fn plan(moves: &[FileMove], allowed: &[PathBuf]) -> Vec<RepositoryMoves> {
-    locate_moves(moves, allowed, &mut |dir, args| run(dir, args, None).map(|out| out.stdout))
+pub(crate) struct LocatedRename {
+    root: PathBuf,
+    old: String,
+    new: String,
 }
 
-fn locate_moves(
+/// Only repositories whose root is in the project directory mappings are touched.
+pub(crate) fn plan(moves: &[FileMove], allowed: &[PathBuf]) -> Vec<RepositoryMoves> {
+    group_locations(locate_ordered(moves, allowed).into_iter().flatten())
+}
+
+pub(crate) fn locate_ordered(moves: &[FileMove], allowed: &[PathBuf]) -> Vec<Option<LocatedRename>> {
+    locate_with(moves, allowed, &mut |dir, args| run(dir, args, None).map(|out| out.stdout))
+}
+
+fn locate_with(
     moves: &[FileMove],
     allowed: &[PathBuf],
     run: &mut impl FnMut(&Path, &[&str]) -> Option<Vec<u8>>,
-) -> Vec<RepositoryMoves> {
+) -> Vec<Option<LocatedRename>> {
     if allowed.is_empty() {
-        return Vec::new();
+        return std::iter::repeat_with(|| None).take(moves.len()).collect();
     }
-    // `locate` returns canonical roots; the project's may be spelled otherwise (/var vs /private/var).
+    // The project's configured roots can have a different spelling (/var vs /private/var).
     let allowed: Vec<_> = allowed.iter().map(|r| dunce::canonicalize(r).unwrap_or_else(|_| r.clone())).collect();
     let mut roots = HashMap::new();
+    moves
+        .iter()
+        .map(|m| {
+            let (root, old) = locate(&m.from, &allowed, &mut roots, run)?;
+            let (dest, new) = locate(&m.to, &allowed, &mut roots, run)?;
+            (root == dest && old != new).then_some(LocatedRename { root, old, new })
+        })
+        .collect()
+}
+
+pub(crate) fn group_locations(moves: impl Iterator<Item = LocatedRename>) -> Vec<RepositoryMoves> {
     let mut groups: Vec<RepositoryMoves> = Vec::new();
-    for m in moves {
-        let Some((root, old)) = locate(&m.from, &allowed, &mut roots, run) else { continue };
-        let Some((to_root, new)) = locate(&m.to, &allowed, &mut roots, run) else { continue };
-        if root != to_root || old == new {
-            continue;
-        }
-        if let Some(group) = groups.iter_mut().find(|group| group.root == root) {
+    for LocatedRename { root, old, new } in moves {
+        if let Some(group) = groups.iter_mut().find(|g| g.root == root) {
             group.paths.push((old, new));
         } else {
             groups.push(RepositoryMoves { root, paths: vec![(old, new)] });
@@ -55,9 +78,18 @@ fn locate_moves(
     groups
 }
 
+#[cfg(test)]
 fn read_moves(
     group: &RepositoryMoves,
     run: &mut impl FnMut(&Path, &[&str]) -> Option<Vec<u8>>,
+) -> std::io::Result<Vec<IndexMove>> {
+    read_repository_moves(group, run, None)
+}
+
+fn read_repository_moves(
+    group: &RepositoryMoves,
+    run: &mut impl FnMut(&Path, &[&str]) -> Option<Vec<u8>>,
+    workspace: Option<WorkspaceOrder>,
 ) -> std::io::Result<Vec<IndexMove>> {
     let mut planned = Vec::new();
     let mut pathspecs = std::collections::BTreeSet::new();
@@ -106,6 +138,11 @@ fn read_moves(
     let mut parsed: Vec<_> = outputs.iter().flat_map(|bytes| parse_entries(bytes)).collect();
     parsed.sort_unstable_by_key(|&(meta, path, flags)| (path, meta, flags));
     parsed.dedup();
+    if let Some(order) = workspace
+        && (group.paths.len() > 1 || matches!(order, WorkspaceOrder::Endpoints))
+    {
+        return workspace_entries(&group.paths, &parsed, order);
+    }
     let occupied = |path: &[u8]| parsed.binary_search_by_key(&path, |row| row.1).is_ok();
     for (old, new) in &group.paths {
         let selected: Vec<_> = parsed
@@ -129,12 +166,8 @@ fn read_moves(
         let entries: Vec<_> = selected
             .into_iter()
             .filter_map(|(meta, path, flags)| {
-                let mut meta = meta.split(' ');
-                let (mode, oid, stage) = (meta.next()?, meta.next()?, meta.next()?);
-                // Conflicted entries and gitlinks retain the existing per-entry exclusion.
-                if stage != "0" || mode == "160000" {
-                    return None;
-                }
+                // Conflicted entries and submodule links retain their index paths.
+                let (mode, oid) = stage_zero_blob(meta)?;
                 let target = format!("{new}{}", &path[old.len()..]);
                 if flags & INTENT_TO_ADD != 0 {
                     intent_to_add.push(target.clone());
@@ -157,6 +190,102 @@ fn read_moves(
         }
     }
     Ok(planned)
+}
+
+fn stage_zero_blob(meta: &str) -> Option<(&str, &str)> {
+    let mut fields = meta.split(' ');
+    let (mode, oid, stage) = (fields.next()?, fields.next()?, fields.next()?);
+    (stage == "0" && mode != "160000").then_some((mode, oid))
+}
+
+/// WorkspaceEdit renames are ordered. Follow each original index row through intermediate
+/// names in memory, so even an intent-to-add entry is written only at its final, existing path.
+fn workspace_entries(
+    paths: &[(String, String)],
+    rows: &[(&[u8], &[u8], u32)],
+    order: WorkspaceOrder,
+) -> std::io::Result<Vec<IndexMove>> {
+    use std::borrow::Cow;
+    use std::collections::BTreeSet;
+    struct Row<'a> {
+        original: &'a [u8],
+        current: Cow<'a, [u8]>,
+        meta: &'a [u8],
+        flags: u32,
+        stationary: bool,
+    }
+    let mut rows: Vec<_> = rows
+        .iter()
+        .map(|&(meta, path, flags)| Row {
+            original: path,
+            current: Cow::Borrowed(path),
+            meta,
+            flags,
+            stationary: false,
+        })
+        .collect();
+    let below = |path: &[u8], root: &str| {
+        path.strip_prefix(root.as_bytes()).is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(b"/"))
+    };
+    if matches!(order, WorkspaceOrder::Endpoints) {
+        let ends: HashMap<_, _> = paths.iter().map(|(old, new)| (old.as_bytes(), new)).collect();
+        for row in &mut rows {
+            if let Some(new) = ends.get(row.original)
+                && row.flags & (SKIP_WORKTREE | ASSUME_UNCHANGED) == 0
+                && std::str::from_utf8(row.meta).ok().and_then(stage_zero_blob).is_some()
+            {
+                row.current = Cow::Owned(new.as_bytes().to_vec());
+            }
+        }
+    } else {
+        for (old, new) in paths {
+            let excluded = rows.iter().filter(|r| !r.stationary && below(&r.current, old)).any(|r| {
+                r.flags & (SKIP_WORKTREE | ASSUME_UNCHANGED) != 0
+                    || std::str::from_utf8(&r.current).is_err()
+                    || std::str::from_utf8(r.meta).is_err()
+            });
+            for row in rows.iter_mut().filter(|r| !r.stationary) {
+                if below(&row.current, old) {
+                    // Conflicted entries and submodule links stay at their original paths.
+                    if excluded || std::str::from_utf8(row.meta).ok().and_then(stage_zero_blob).is_none() {
+                        row.stationary = true;
+                        continue;
+                    }
+                    let mut target = new.as_bytes().to_vec();
+                    target.extend_from_slice(&row.current[old.len()..]);
+                    row.current = Cow::Owned(target);
+                } else if below(&row.current, new) {
+                    // A staged entry left over at an absent destination never belonged to this file.
+                    row.stationary = true;
+                }
+            }
+        }
+    }
+    let mut occupied: BTreeSet<Vec<u8>> =
+        rows.iter().filter(|r| r.original == r.current.as_ref()).map(|r| r.original.to_owned()).collect();
+    let mut result = IndexMove { entries: Vec::new(), intent_to_add: Vec::new() };
+    for row in rows.into_iter().filter(|r| r.original != r.current.as_ref()) {
+        let target = String::from_utf8(row.current.into_owned()).map_err(std::io::Error::other)?;
+        let descendants = format!("{target}/").into_bytes();
+        if occupied.contains(target.as_bytes())
+            || target.match_indices('/').any(|(end, _)| occupied.contains(&target.as_bytes()[..end]))
+            || occupied.range(descendants.clone()..).next().is_some_and(|path| path.starts_with(&descendants))
+        {
+            return Err(std::io::Error::other(format!("existing index entry overlaps {target}")));
+        }
+        occupied.insert(target.as_bytes().to_owned());
+        let Some((mode, oid)) = std::str::from_utf8(row.meta).ok().and_then(stage_zero_blob) else { continue };
+        if row.flags & INTENT_TO_ADD != 0 {
+            result.intent_to_add.push(target.clone());
+        }
+        result.entries.push((
+            mode.to_owned(),
+            oid.to_owned(),
+            std::str::from_utf8(row.original).map_err(std::io::Error::other)?.to_owned(),
+            target,
+        ));
+    }
+    Ok(if result.entries.is_empty() { Vec::new() } else { vec![result] })
 }
 
 const COMMAND_UNIT_BUDGET: usize = 16 * 1024;
@@ -196,11 +325,24 @@ fn split_once_bytes<'a>(bytes: &'a [u8], separator: &[u8]) -> Option<(&'a [u8], 
 
 /// Applies all moves in each repository as one index transaction.
 pub(crate) fn apply(planned: &[RepositoryMoves]) {
+    apply_moves(planned, None);
+}
+
+/// Exact index entries committed for this edit, for its inverse. An untracked source or a
+/// failed index transaction must not later move someone else's staged destination on Undo.
+pub(crate) fn apply_workspace_moves(planned: &[RepositoryMoves], order: WorkspaceOrder) -> Vec<FileMove> {
+    apply_moves(planned, Some(order))
+}
+
+fn apply_moves(planned: &[RepositoryMoves], workspace: Option<WorkspaceOrder>) -> Vec<FileMove> {
+    let mut applied = Vec::new();
     for group in planned {
-        if let Err(error) = apply_repository(group) {
-            tracing::warn!("could not move index entries in {}: {error}", group.root.display());
+        match apply_repository(group, workspace) {
+            Ok(entries) => applied.extend(entries),
+            Err(error) => tracing::warn!("could not move index entries in {}: {error}", group.root.display()),
         }
     }
+    applied
 }
 
 struct IndexLock(Option<PathBuf>);
@@ -213,7 +355,7 @@ impl Drop for IndexLock {
     }
 }
 
-fn apply_repository(group: &RepositoryMoves) -> std::io::Result<()> {
+fn apply_repository(group: &RepositoryMoves, workspace: Option<WorkspaceOrder>) -> std::io::Result<Vec<FileMove>> {
     use std::io::{Error, ErrorKind};
 
     let root = &group.root;
@@ -222,7 +364,7 @@ fn apply_repository(group: &RepositoryMoves) -> std::io::Result<()> {
     let path = String::from_utf8(out.stdout).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
     let index = match dunce::canonicalize(root.join(path.trim_end_matches(['\n', '\r']))) {
         Ok(index) => index,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
     let mut lock_path = index.as_os_str().to_os_string();
@@ -231,10 +373,10 @@ fn apply_repository(group: &RepositoryMoves) -> std::io::Result<()> {
     // Hold Git's real lock throughout preparation, including intent-to-add writes.
     let mut lock = std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path)?;
     let mut guard = IndexLock(Some(lock_path.clone()));
-    let moves =
-        read_moves(group, &mut |dir, args| run_with_index(dir, args, None, Some(&index)).map(|out| out.stdout))?;
+    let mut read = |dir: &Path, args: &[&str]| run_with_index(dir, args, None, Some(&index)).map(|out| out.stdout);
+    let moves = read_repository_moves(group, &mut read, workspace)?;
     if moves.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let temporary = tempfile::NamedTempFile::new_in(index.parent().ok_or_else(failed)?)?;
     let metadata = std::fs::metadata(&index)?;
@@ -270,7 +412,13 @@ fn apply_repository(group: &RepositoryMoves) -> std::io::Result<()> {
     drop(lock);
     std::fs::rename(&lock_path, &index)?;
     guard.0 = None;
-    Ok(())
+    let mut applied = Vec::new();
+    if workspace.is_some() {
+        for (_, _, old, new) in moves.into_iter().flat_map(|m| m.entries) {
+            applied.push(FileMove { from: root.join(old).into(), to: root.join(new).into() });
+        }
+    }
+    Ok(applied)
 }
 
 /// The repository root containing `path` and `path` relative to it (`/`-separated).
@@ -647,7 +795,10 @@ mod batch_tests {
         allowed: &[PathBuf],
         run: &mut impl FnMut(&Path, &[&str]) -> Option<Vec<u8>>,
     ) -> Vec<IndexMove> {
-        locate_moves(moves, allowed, run).iter().flat_map(|group| read_moves(group, run).unwrap()).collect()
+        group_locations(locate_with(moves, allowed, run).into_iter().flatten())
+            .iter()
+            .flat_map(|group| read_moves(group, run).unwrap())
+            .collect()
     }
 
     #[test]
