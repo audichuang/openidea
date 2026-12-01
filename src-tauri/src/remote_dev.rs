@@ -1683,6 +1683,19 @@ mod tests {
     }
 
     #[test]
+    fn an_encoding_event_from_a_server_without_line_ending_still_arrives() {
+        let params = serde_json::json!({
+            "window": null,
+            "event": {"type": "docEncoding", "doc": 7, "encoding": "utf-16le", "hasBom": true}
+        });
+        let m: EventMessage = serde_json::from_value(with_old_server_defaults(params)).unwrap();
+        assert!(matches!(
+            m.event,
+            ide_core::IdeEvent::DocEncoding { encoding, has_bom: true, line_ending: None, .. } if encoding == "utf-16le"
+        ));
+    }
+
+    #[test]
     fn a_disk_conflict_from_a_server_without_deleted_still_arrives() {
         let params =
             serde_json::json!({"window": null, "event": {"type": "docDiskConflict", "doc": 7, "path": "/p/a.rs"}});
