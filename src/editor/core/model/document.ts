@@ -968,7 +968,7 @@ export class DocumentManager {
         (() => {}),
       this.backend.onEncoding?.((e) =>
         this.modelsOf(e.doc).forEach((m) =>
-          m.setMeta({ encoding: e.encoding, hasBom: e.hasBom, lineEnding: e.lineEnding }),
+          m.setMeta({ encoding: e.encoding, hasBom: e.hasBom, lineEnding: e.lineEnding ?? m.getMeta().lineEnding }),
         ),
       ) ?? (() => {}),
       this.backend.onDirty((e) => this.modelsOf(e.doc).forEach((m) => m.onBackendDirty(e))),

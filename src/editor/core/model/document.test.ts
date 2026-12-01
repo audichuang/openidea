@@ -917,6 +917,13 @@ describe("DocumentManager + slots", () => {
         hasBom: true,
         lineEnding: "crLf",
       });
+      // A legacy remote server only reports the encoding and BOM.
+      handler({ doc: model.doc, encoding: "utf-8", hasBom: false, lineEnding: null });
+      expect(useDocMeta.getState()["/p/a.txt"]).toMatchObject({
+        encoding: "utf-8",
+        hasBom: false,
+        lineEnding: "crLf",
+      });
     } finally {
       manager.releaseProjectDocuments();
       manager.stop();
