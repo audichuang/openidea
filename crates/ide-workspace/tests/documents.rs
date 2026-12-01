@@ -844,7 +844,7 @@ fn external_reload_tells_the_editor_the_new_encoding_and_line_ending() {
             _ => None,
         })
         .collect();
-    assert_eq!(seen, [("utf-16le".to_owned(), true, "lf".to_owned())]);
+    assert_eq!(seen, [("utf-16le".to_owned(), true, Some("lf".to_owned()))]);
 
     // A reload that changes none of them stays quiet.
     fs::write(&path, ide_vfs::encode("a\nb\nc\n", "utf-16le", true).unwrap()).unwrap();
