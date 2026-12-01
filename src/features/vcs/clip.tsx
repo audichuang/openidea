@@ -414,12 +414,15 @@ export function PastePreviewDialog({
   const existing = preview.commits.reduce((n, c) => n + c.files.filter((f) => f.overwrites).length, 0);
 
   const replan = async (on: boolean, nextRemaps: ReadonlyMap<string, string>) => {
+    // Restore stays off until the new plan is shown: the old one must not be applied meanwhile.
+    setBusy(true);
     const next = await loadPreview(
       text,
       target,
       on,
       [...nextRemaps].map(([from, to]) => ({ from, to })),
     );
+    setBusy(false);
     if (!next) return;
     setPreview(next);
     setRemaps(nextRemaps);
@@ -523,6 +526,7 @@ export function PastePreviewDialog({
             {preview.suggestion && (
               <Checkbox
                 checked={preview.adjusted}
+                disabled={busy}
                 onChange={(v) => void adjust(v)}
                 label={tx`Restore under ${preview.suggestion}`}
               />
