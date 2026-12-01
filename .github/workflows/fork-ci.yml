@@ -262,6 +262,7 @@ jobs:
       - uses: ./.github/actions/target-cache
         with:
           mode: restore
+          restore-previous-week: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/rebase/') }}
           name: test
           workdir: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
       - uses: taiki-e/install-action@nextest
