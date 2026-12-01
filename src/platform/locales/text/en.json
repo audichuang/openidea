@@ -5374,5 +5374,6 @@
   "Browse for the destination folder": "Browse for the destination folder",
   "Will create the folder {folder}": "Will create the folder {folder}",
   "OK": "OK",
-  "Browse…": "Browse…"
+  "Browse…": "Browse…",
+  "{path} is a file, not a folder.": "{path} is a file, not a folder."
 }

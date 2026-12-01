@@ -34,7 +34,7 @@ import { saveAll } from "./ops";
 import { refreshNow, useVcs } from "./store";
 import { ClipPastePane } from "./ClipPastePane";
 import { CheckMark } from "./ClipCheckMark";
-import { openCopyPicker } from "./ClipCopyPicker";
+import { openCopyPicker, type ConfirmedPick } from "./ClipCopyPicker";
 import { askDestination } from "./ClipDestinationDialog";
 import {
   askNonText,
@@ -123,10 +123,10 @@ function namedSkips(r: ClipCopyResult): string {
 }
 
 /**
- * Builds the payload for `source` and puts it on the clipboard, reporting what was copied. `picked`: the
- * copy picker already showed the sizes and was confirmed, so the large-copy confirm is skipped.
+ * Builds the payload for `source` and puts it on the clipboard, reporting what was copied. `confirmed`: what
+ * the copy picker showed when Copy was pressed; a copy within it skips the large-copy confirm.
  */
-export async function copyClip(source: ClipCopySource, picked = false): Promise<boolean> {
+export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick | null = null): Promise<boolean> {
   let result: ClipCopyResult;
   try {
     result = await call(commands.clipCopy(source, "exclude"));
@@ -162,7 +162,10 @@ export async function copyClip(source: ClipCopySource, picked = false): Promise<
     });
     return false;
   }
-  if (!picked && needsCopyConfirm(result)) {
+  // A folder copied whole is walked again: what appeared since the picker is confirmed like any copy.
+  const seen =
+    confirmed != null && result.files <= confirmed.files && (result.largestFileBytes ?? 0) <= confirmed.largest;
+  if (!seen && needsCopyConfirm(result)) {
     const files = result.files;
     const largest = formatBytes(result.largestFileBytes);
     const ok = await confirmDialog({
@@ -801,7 +804,9 @@ export function registerClipActions(): () => void {
           return;
         }
         // A folder or several paths: pick what to copy first (sizes, tokens, caches left out).
-        void openCopyPicker(paths).then((pick) => pick && copyClip({ kind: "files", paths: pick.paths }, pick.picked));
+        void openCopyPicker(paths).then(
+          (pick) => pick && copyClip({ kind: "files", paths: pick.paths }, pick.confirmed),
+        );
       },
     },
     {
