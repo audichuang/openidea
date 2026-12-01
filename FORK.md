@@ -19,6 +19,12 @@ Personal fork of OpenIDEA (`audichuang/openidea`, remote `fork`; upstream `l0ng-
 - Nobody pushes `develop` directly except a rebase: the auto-rebase's lease push, or the user's own verified rebase. `develop` and `main` have no branch protection on purpose, since rebases force-push them.
 - A branch cut from `develop` before a rebase moved it: `git rebase --onto fork/develop <its old merge-base>`. A plain rebase replays the old upstream range along with it.
 
+## Fork bug follow-ups
+
+- When review uncovers a separate bug, put the failing user action and expected result in the follow-up issue. Link it from the PR and name who will pick it up or what event should bring it back into the queue.
+- For an issue with several scenarios, record which already passed on the base, which the PR fixes and which still fail. Use `Refs #N` while any original scenario remains open, or link the follow-up that owns it before closing the original issue.
+- If the UI reports a different result from what the operation actually did, try the user's next likely action and check the affected data for a repeated edit or lost change before merging. In #400, a single Replace reported failure after editing the buffer. Retrying applied the replacement again, and #667 reverted the fix.
+
 ## Platform scope
 
 - Fork features must work on macOS, Windows and Linux, and a ClipCode payload copied on one OS must paste correctly on another (the user copies on the Mac and pastes on a Windows machine, and back). Paths inside a payload are always `/`-spelled; each OS converts at the edge. `crates/ide-clip/fixtures/clipboard-contract.json` is the shared contract and passes in the macOS, Linux and Windows test jobs.
