@@ -1072,11 +1072,13 @@ pub fn paste_preview_remapped(
     }
     let entries = ide_clip::format::parse_clipboard(text, header);
     // A deletion keeps its own place: moving one would delete a file the payload never named.
-    let movable: HashSet<&str> = entries
+    let deleted: HashSet<&str> = entries
         .iter()
-        .filter(|e| !e.change_types.contains(&ide_clip::format::ChangeType::Deleted))
+        .filter(|e| e.change_types.contains(&ide_clip::format::ChangeType::Deleted))
         .map(|e| e.path.as_str())
         .collect();
+    // The mapping is by path, so a path a deletion also names stays put.
+    let movable: HashSet<&str> = entries.iter().map(|e| e.path.as_str()).filter(|p| !deleted.contains(p)).collect();
     for r in remaps {
         if movable.contains(r.from.as_str()) {
             mapping.map_entry(r.from.clone(), primary.clone(), Some(r.to.trim_end_matches('/').to_string()));
@@ -1456,8 +1458,9 @@ pub struct ClipScanNode {
 
 /// What the picker shows for `paths` (absolute, as the copy takes them). It skips what a folder copy
 /// never takes: `.git`, nested repositories, symlinked folders and what the ClipCode filter rules drop.
-/// Cache folders, and with `honor_ignore` those `.gitignore` ignores, come back collapsed with their
-/// size and file count only; a selected path itself is never excluded.
+/// With `honor_ignore`, cache folders and what `.gitignore` ignores come back collapsed with their size and
+/// file count only; without it (a folder the user ticked) everything is listed. A selected path itself is
+/// never excluded.
 pub fn copy_scan(
     project: &Path,
     content_roots: &[PathBuf],
@@ -1522,6 +1525,9 @@ impl Scan<'_> {
     fn file(&self, p: &Path, name: String, size: u64, ignored: bool) -> ClipScanNode {
         let (tokens, flag) = if size > self.settings.max_text_file_bytes() {
             (0, Some("overLimit"))
+        } else if !std::fs::metadata(p).is_ok_and(|m| m.is_file()) {
+            // A FIFO or device would block the read; the copy refuses it too.
+            (0, Some("nonText"))
         } else {
             match ide_clip::fsutil::read_text_file(p) {
                 Ok(Some(text)) => (ide_clip::stats::estimate_tokens(&text), None),
@@ -1553,10 +1559,13 @@ impl Scan<'_> {
                     if e.name == ".git" || path.join(".git").exists() || self.filtered(&path, true) {
                         continue;
                     }
-                    let excluded = if CACHE_DIRS.contains(&e.name.as_str()) {
+                    // A folder the user opened is read whole: its own caches are what they asked for.
+                    let excluded = if !self.honor_ignore {
+                        None
+                    } else if CACHE_DIRS.contains(&e.name.as_str()) {
                         Some("cache")
                     } else {
-                        (self.honor_ignore && e.ignored).then_some("ignored")
+                        e.ignored.then_some("ignored")
                     };
                     match excluded {
                         Some(why) => self.collapsed(&path, e.name, why),

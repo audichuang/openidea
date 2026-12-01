@@ -83,7 +83,9 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (chosen:
           return out;
         });
       })
-      .catch(() => {})
+      .catch((e: unknown) =>
+        notifications().notify({ group: "clipcode", level: "warning", title: "ClipCode copy failed", body: String(e) }),
+      )
       .finally(() =>
         setOpening((s) => {
           const out = new Set(s);
@@ -127,7 +129,11 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (chosen:
             {pickSummary(sum.files, sum.bytes, sum.tokens)}
             <span className={styles.note}>
               {" "}
-              {sum.unmeasured ? tx("(estimate; still reading folders)") : tx("(estimate, file content only)")}
+              {opening.size
+                ? tx("(estimate; still reading folders)")
+                : sum.unmeasured
+                  ? tx("(estimate; some folders not read)")
+                  : tx("(estimate, file content only)")}
             </span>
           </span>
         )

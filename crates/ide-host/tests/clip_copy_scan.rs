@@ -71,6 +71,12 @@ fn scan_lists_what_a_folder_copy_takes_and_collapses_caches() {
     let files: u32 = root.children.iter().map(|c| c.files).sum();
     assert_eq!(root.files, files);
 
+    // Opening a cache on its own lists its nested caches too.
+    write(&w.join("node_modules/dep/node_modules/inner/i.js"), "let i = 1;\n");
+    let opened = copy_scan(&w, &[], &[w.join("node_modules")], false, &settings, &cancel).unwrap();
+    let inner = find(find(find(&opened[0], "dep").unwrap(), "node_modules").unwrap(), "inner").unwrap();
+    assert!(!inner.collapsed && inner.excluded.is_none());
+
     // Opening an ignored folder on its own: it is the selection now, and its own files are not ignored.
     let opened = copy_scan(&w, &[], &[w.join("gen")], false, &settings, &cancel).unwrap();
     let out = find(&opened[0], "out.ts").unwrap();
