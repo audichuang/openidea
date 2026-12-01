@@ -90,6 +90,8 @@ The user's pace since 2026-11-27: two PRs in flight at a time, and when both are
 
 ## After a merge
 
+Before closing out an upstream PR, the contributor responsible for it revisits its fork tracking issues. Close a fully resolved issue on the fork with one line of Chinese evidence once the fix is in `fork/develop`. If it has only landed upstream, leave the fork issue open and record the upstream PR number in plain text for the rebase owner. For a partial fix, name what remains. Keep suspected security issues in the private report.
+
 `pr`'s cleanup applies, without asking, with these differences. He squash-merges, so `wt-done` needs `--keep-branch`. Bundle the branch into `.agent-work/upstream-prs/branch-backup/`, `git fetch fork up/<name>` and check that tip equals the PR's `headRefOid` (he often pushes a `main` merge onto it) before deleting the local and fork branches. Never delete the fork's `pr-assets` branch: merged PR bodies keep linking its screenshots. Read the merge comment for follow-ups he names.
 
 ## Lessons
