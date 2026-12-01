@@ -21,7 +21,7 @@ import { call, commands, IpcError } from "@/platform/ipc";
 import { loadSettings, useProject } from "@/platform/project";
 import { workflowSettings, type ClipCodeSettingsValid } from "@/platform/workflowSettings";
 import { registerActions, type Action } from "@/platform/actions";
-import { Button, Checkbox, Dialog, T, Tree } from "@/ui";
+import { Button, Checkbox, Dialog, Icon, T, Tree } from "@/ui";
 import { copyText } from "@/ui/selectableText";
 import { editorService, notifications, registerMenuGroup } from "@/workbench/contributions";
 import { confirmDialog, openDialog, promptText } from "./dialogs";
@@ -35,6 +35,7 @@ import { refreshNow, useVcs } from "./store";
 import { ClipPastePane } from "./ClipPastePane";
 import { CheckMark } from "./ClipCheckMark";
 import { openCopyPicker } from "./ClipCopyPicker";
+import { askDestination } from "./ClipDestinationDialog";
 import {
   askNonText,
   errorLineText,
@@ -121,8 +122,11 @@ function namedSkips(r: ClipCopyResult): string {
   return out;
 }
 
-/** Builds the payload for `source` and puts it on the clipboard, reporting what was copied. */
-export async function copyClip(source: ClipCopySource): Promise<boolean> {
+/**
+ * Builds the payload for `source` and puts it on the clipboard, reporting what was copied. `picked`: the
+ * copy picker already showed the sizes and was confirmed, so the large-copy confirm is skipped.
+ */
+export async function copyClip(source: ClipCopySource, picked = false): Promise<boolean> {
   let result: ClipCopyResult;
   try {
     result = await call(commands.clipCopy(source, "exclude"));
@@ -158,7 +162,7 @@ export async function copyClip(source: ClipCopySource): Promise<boolean> {
     });
     return false;
   }
-  if (needsCopyConfirm(result)) {
+  if (!picked && needsCopyConfirm(result)) {
     const files = result.files;
     const largest = formatBytes(result.largestFileBytes);
     const ok = await confirmDialog({
@@ -348,17 +352,6 @@ export function remapsFor(node: PasteNode, to: string): [string, string][] {
   });
 }
 
-/** The typed destination as a path relative to `root`, or null when it leaves it. */
-export function destinationInput(value: string, root: string): string | null {
-  const norm = (p: string) => p.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-  let v = norm(value);
-  const r = norm(root);
-  if (v === r) v = "";
-  else if (v.startsWith(`${r}/`)) v = v.slice(r.length + 1);
-  if (/^(\/|[A-Za-z]:)/.test(v) || v.split("/").includes("..")) return null;
-  return v;
-}
-
 /** Folders open, and the first file to restore selected, so the pane shows something at once. */
 function initialSelection(files: readonly ClipPasteFile[]): string | null {
   const first = files.find((f) => f.action !== "skip") ?? files[0];
@@ -434,19 +427,7 @@ export function PastePreviewDialog({
 
   const changeDestination = async () => {
     if (!focusNode) return;
-    const root = preview.destination;
-    const result = await promptText({
-      title: "Change Destination",
-      label: "Path in the destination",
-      initial: nodePath(focusNode),
-      mono: true,
-      validate: (v) => {
-        const to = destinationInput(v, root);
-        if (to === null) return tx("Enter a path inside the destination.");
-        return focusNode.file && !to ? tx("Enter a file path.") : null;
-      },
-    });
-    const to = result && destinationInput(result.value, root);
+    const to = await askDestination(preview.destination, nodePath(focusNode), !!focusNode.file);
     if (to == null) return;
     await replan(preview.adjusted, new Map([...remaps, ...remapsFor(focusNode, to)]));
   };
@@ -617,6 +598,16 @@ export function PastePreviewDialog({
                         >
                           <NameText name={n.name} />
                         </span>
+                        {n.file?.source && remaps.has(n.file.source) && (
+                          <span
+                            className={styles.movedMark}
+                            title={movedFrom(n.file.source)}
+                            aria-label={movedFrom(n.file.source)}
+                            role="img"
+                          >
+                            <Icon name="arrow-right" size={12} />
+                          </span>
+                        )}
                       </span>
                       {n.file ? (
                         isCorruptRow(n.file) ? (
@@ -810,7 +801,7 @@ export function registerClipActions(): () => void {
           return;
         }
         // A folder or several paths: pick what to copy first (sizes, tokens, caches left out).
-        void openCopyPicker(paths).then((chosen) => chosen && copyClip({ kind: "files", paths: chosen }));
+        void openCopyPicker(paths).then((pick) => pick && copyClip({ kind: "files", paths: pick.paths }, pick.picked));
       },
     },
     {

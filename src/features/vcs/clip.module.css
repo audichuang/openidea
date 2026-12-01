@@ -282,3 +282,14 @@
 .count[data-big] {
   color: var(--warning);
 }
+/* Change Destination: a folder the paste will create (a typo shows here). */
+.newFolder {
+  color: var(--warning);
+  font-size: var(--fs-small);
+}
+.movedMark {
+  flex: none;
+  display: inline-flex;
+  color: var(--accent);
+  --icon-color: currentColor;
+}

@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { ClipPasteFile, ClipScanNode } from "@/bindings";
 import { defaultChecked, graft, pathsToCopy, totals } from "../clipCopyPick";
 import { buildPasteTree } from "../clipPasteTree";
-import { destinationInput, remapsFor } from "../clip";
+import { remapsFor } from "../clip";
+import { destinationFolder, destinationInput } from "../ClipDestinationDialog";
 
 const file = (path: string, size: number, tokens: number, extra: Partial<ClipScanNode> = {}): ClipScanNode => ({
   path,
@@ -103,5 +104,9 @@ describe("paste Change Destination", () => {
     expect(destinationInput("/elsewhere/x", "/w")).toBeNull();
     expect(destinationInput("../x", "/w")).toBeNull();
     expect(destinationInput("D:/x", "C:/w")).toBeNull();
+    // The folder a new-folder note names: a file's parent, a folder itself.
+    expect(destinationFolder("lib/x/a.ts", true)).toBe("lib/x");
+    expect(destinationFolder("a.ts", true)).toBe("");
+    expect(destinationFolder("lib/x", false)).toBe("lib/x");
   });
 });
