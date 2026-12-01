@@ -40,11 +40,33 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   };
 });
 
-import { executeAction } from "@/platform/actions";
+import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { menuGroupItems } from "@/workbench/contributions";
 import { copyClip, registerClipActions } from "../clip";
 import { useVcs } from "../store";
+
+it("keeps file actions available when Git is disabled, even with a repository still selected", () => {
+  const unregister = registerClipActions();
+  try {
+    const ctx = { vcsAvailable: true, gitDisabled: true };
+    for (const id of ["clip.copyFiles", "clip.paste", "clip.copyOpenTabs"]) {
+      expect(isActionEnabled(getAction(id)!, ctx), id).toBe(true);
+    }
+    for (const id of [
+      "clip.copyChanges",
+      "clip.copyCommitFiles",
+      "clip.copyLogChanges",
+      "clip.copyCommits",
+      "clip.copyBranchSeries",
+      "clip.copyBranchSeriesFull",
+    ]) {
+      expect(isActionEnabled(getAction(id)!, ctx), id).toBe(false);
+    }
+  } finally {
+    unregister();
+  }
+});
 
 describe("ClipCode: Copy to Clipboard without an argument", () => {
   let unregister: () => void;
