@@ -1,0 +1,65 @@
+name: Upstream macOS arm64 packaging trace
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-latest
+    timeout-minutes: 210
+    env:
+      CARGO_INCREMENTAL: "0"
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: l0ng-ai/openidea
+          ref: b895093f6b198d3ace0b59fb03e5191d7a487725
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
+        with: { version: 11 }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with: { node-version: 22 }
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with: { targets: aarch64-apple-darwin }
+      - run: pnpm install --frozen-lockfile
+      - name: Build upstream with Cargo timings
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string
+          rustc -vV
+          cargo -vV
+          test ! -e target/aarch64-apple-darwin/release/deps
+          umask 077
+          key="$RUNNER_TEMP/trace-updater.key"
+          trap 'rm -f "$key" "$key.pub"' EXIT
+          pnpm exec tauri signer generate --ci -p '' -w "$key" >/dev/null
+          config=$(jq -cn --arg pk "$(cat "$key.pub")" '{bundle:{macOS:{signingIdentity:"-"}},plugins:{updater:{pubkey:$pk}}}')
+          TAURI_SIGNING_PRIVATE_KEY="$key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD='' \
+            pnpm tauri build --target "$TARGET" --bundles app,dmg --config "$config" -- --timings
+      - name: Check bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="target/$TARGET/release/bundle"
+          app="$bundle/macos/OpenIDEA.app"
+          test "$(lipo -archs "$app/Contents/MacOS/openidea")" = arm64
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$(jq -r .version src-tauri/tauri.conf.json)"
+          codesign --verify --deep --strict "$app"
+          hdiutil verify "$bundle"/dmg/*.dmg
+          mount_dir="$RUNNER_TEMP/trace-dmg"
+          mkdir -p "$mount_dir" "$RUNNER_TEMP/trace-update"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$bundle"/dmg/*.dmg
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          cmp "$app/Contents/MacOS/openidea" "$mount_dir/OpenIDEA.app/Contents/MacOS/openidea"
+          tar -xzf "$bundle/macos/OpenIDEA.app.tar.gz" -C "$RUNNER_TEMP/trace-update"
+          cmp "$app/Contents/MacOS/openidea" "$RUNNER_TEMP/trace-update/OpenIDEA.app/Contents/MacOS/openidea"
+          test -s "$bundle/macos/OpenIDEA.app.tar.gz.sig"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: upstream-arm64-timings
+          path: target/cargo-timings/cargo-timing.html
+          if-no-files-found: error
+          retention-days: 14
