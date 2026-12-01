@@ -25,26 +25,38 @@ function pickSummary(count: number, bytes: number, estimate: number): string {
   return tx`${files} files · ${size} · ≈${tokens} tokens`;
 }
 
+export interface CopyPick {
+  paths: string[];
+  /** What the picker showed when Copy was pressed; null when no picker was shown (one file). */
+  confirmed: ConfirmedPick | null;
+}
+
+/** File count and largest file the user saw in the picker: a copy within them is not confirmed again. */
+export interface ConfirmedPick {
+  files: number;
+  largest: number;
+}
+
 /**
  * The paths to copy for a selection: the picker's choice for a folder or several paths, the selection itself
  * for one file. `null` when the user cancels or there is nothing to show.
  */
-export async function openCopyPicker(paths: string[]): Promise<string[] | null> {
+export async function openCopyPicker(paths: string[]): Promise<CopyPick | null> {
   if (paths.length === 1) {
     const kind = await call(commands.fsEntryKind(paths[0]!)).catch(() => null);
-    if (kind !== "dir") return paths;
+    if (kind !== "dir") return { paths, confirmed: null };
   }
   return new Promise((resolve) => {
     // One callback for the dialog's life: the scan effect depends on it.
-    const onDone = (chosen: string[] | null) => {
+    const onDone = (pick: CopyPick | null) => {
       close();
-      resolve(chosen);
+      resolve(pick);
     };
     const close = openDialog(() => <CopyPickerDialog paths={paths} onDone={onDone} />);
   });
 }
 
-function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (chosen: string[] | null) => void }) {
+function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: CopyPick | null) => void }) {
   const [roots, setRoots] = useState<ClipScanNode[] | null>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [opening, setOpening] = useState<Set<string>>(new Set());
@@ -120,7 +132,17 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (chosen:
       width={720}
       resizable="both"
       buttons={[
-        { label: "Copy", role: "default", disabled: !chosen.length, onClick: () => onDone(chosen) },
+        {
+          label: "Copy",
+          role: "default",
+          disabled: !chosen.length,
+          // A folder not read yet hides its largest file: then the large-copy confirm still applies.
+          onClick: () =>
+            onDone({
+              paths: chosen,
+              confirmed: sum && !sum.unmeasured ? { files: sum.files, largest: sum.largest } : null,
+            }),
+        },
         { label: "Cancel", role: "cancel" },
       ]}
       footerStart={
