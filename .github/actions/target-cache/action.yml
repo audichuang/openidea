@@ -31,6 +31,7 @@ runs:
       run: |
         # Week and rustc in the prefix: a new week or toolchain starts from a clean target instead
         # of growing one forever with artifacts nothing uses any more.
+        date() { /bin/date -v+7d "$@"; }
         rustc_hash=$(rustc -vV | git hash-object --stdin | cut -c1-8)
         prefix="tgt-${{ inputs.name }}-$RUNNER_OS-$(date -u +%G-%V)-$rustc_hash-"
         echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
