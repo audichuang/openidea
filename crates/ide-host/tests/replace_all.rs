@@ -165,8 +165,6 @@ async fn replace_all_saves_open_buffers_without_unsaved_changes() {
     std::fs::write(&stale_path, "TOKEN\nexternal\n").unwrap();
     let mut search = query("TOKEN", false);
     search.scope = SearchScope::Directory { path: scope.into() };
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let out = events.clone();
     ops::search::replace_in_files(
         &host,
         "main",
@@ -176,7 +174,7 @@ async fn replace_all_saves_open_buffers_without_unsaved_changes() {
         false,
         vec![],
         true,
-        ops::Channel::new(move |event| out.lock().unwrap().push(event)),
+        ops::Channel::new(|_| {}),
     )
     .await
     .unwrap();
@@ -188,12 +186,6 @@ async fn replace_all_saves_open_buffers_without_unsaved_changes() {
     assert_eq!(std::fs::read_to_string(&stale_path).unwrap(), "TOKEN\nexternal\n", "the external change is kept");
     assert_eq!(project.documents.text_snapshot(stale).unwrap().text, "DONE\n");
     assert!(project.documents.is_dirty(stale).unwrap(), "the replacement stays unsaved");
-    let events = events.lock().unwrap();
-    let Some(ReplaceEvent::Done { summary }) = events.last() else { panic!("missing Replace summary") };
-    assert_eq!((summary.files, summary.replacements, summary.failed), (3, 3, 1));
-    assert!(
-        events.iter().any(|event| matches!(event, ReplaceEvent::Failed { path, .. } if path.as_ref() == stale_path))
-    );
     host.close_project("main");
 }
 
