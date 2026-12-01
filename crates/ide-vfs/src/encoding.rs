@@ -93,14 +93,19 @@ pub fn encode_properties_ascii(text: &str) -> String {
 /// replaced with identical displayed text. Otherwise serialize the new buffer.
 /// Returns the mtime and the hash of the bytes the file holds for `text`.
 pub fn save_properties_text(path: &Path, text: &str) -> IdeResult<(f64, blake3::Hash)> {
+    save_properties_text_with_source_nul(path, text).map(|(mtime, hash, _)| (mtime, hash))
+}
+
+/// Also reports whether the preserved ASCII source already held a literal NUL.
+pub fn save_properties_text_with_source_nul(path: &Path, text: &str) -> IdeResult<(f64, blake3::Hash, bool)> {
     if let Ok(bytes) = fs::read(path)
         && bytes.is_ascii()
         && decode_properties_escapes(std::str::from_utf8(&bytes).expect("ASCII")) == text
     {
-        return Ok((mtime_ms(&fs::metadata(path)?), blake3::hash(&bytes)));
+        return Ok((mtime_ms(&fs::metadata(path)?), blake3::hash(&bytes), bytes.contains(&0)));
     }
     let bytes = encode_properties_ascii(text);
-    Ok((write_atomic(path, bytes.as_bytes())?, blake3::hash(bytes.as_bytes())))
+    Ok((write_atomic(path, bytes.as_bytes())?, blake3::hash(bytes.as_bytes()), false))
 }
 
 /// Detects BOM-less UTF-16 from the distribution of NUL bytes in mostly-ASCII text.
@@ -283,6 +288,7 @@ fn loaded_from(
         too_large: len > READ_ONLY_THRESHOLD,
         mtime_ms,
         content_hash: Some(hash),
+        properties_source_has_nul: None,
     }
 }
 
@@ -599,6 +605,18 @@ mod tests {
         assert_eq!(encode_properties_ascii(mixed), expected);
         assert_eq!(encode_properties_ascii(expected), expected);
         assert_eq!(decode_properties_escapes(expected), "raw=你好; native=你好😀");
+    }
+
+    #[test]
+    fn preserving_properties_spelling_reports_the_nul_in_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("messages.properties");
+        for (source, literal_nul) in [("value=a\0b", true), (r"value=a\u0000b", false)] {
+            fs::write(&path, source).unwrap();
+            let (_, _, source_has_nul) = save_properties_text_with_source_nul(&path, "value=a\0b").unwrap();
+            assert_eq!(source_has_nul, literal_nul);
+            assert_eq!(fs::read(&path).unwrap(), source.as_bytes());
+        }
     }
 
     #[test]
