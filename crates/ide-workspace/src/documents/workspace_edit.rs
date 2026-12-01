@@ -1,6 +1,9 @@
 //! Preflight, rollback and grouped undo for edits spanning documents and files.
 
 use super::{DocState, Documents, RegEntry, keys_for};
+use crate::git_index::{self, WorkspaceOrder};
+use crate::history::MoveHistory;
+use crate::{FileMove, LocalHistory};
 use ide_core::error::ErrorKind;
 use ide_core::{DocId, FileEdit, IdeError, IdeEvent, IdeResult, NullSink, WorkspaceEdit, WorkspaceEditPrecondition};
 use parking_lot::Mutex;
@@ -90,6 +93,106 @@ struct SavedPath {
     backup: Option<PathBuf>,
 }
 
+pub(super) struct ProjectMoves {
+    history: Arc<LocalHistory>,
+    content_roots: Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
+    git_roots: Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
+}
+
+#[derive(Default)]
+struct RenameUndo {
+    moves: Vec<FileMove>,
+    history: MoveHistory,
+    index: Vec<FileMove>,
+}
+
+fn inverse(m: FileMove) -> FileMove {
+    FileMove { from: m.to, to: m.from }
+}
+
+/// A chain that leaves the applicable roots cannot publish only its intermediate name.
+fn independent_renames(moves: &[FileMove], mut excluded: Vec<PathBuf>) -> Vec<bool> {
+    let mut keep = vec![true; moves.len()];
+    while let Some(path) = excluded.pop() {
+        for (m, keep) in moves.iter().zip(&mut keep) {
+            if *keep && [&*m.from, &*m.to].iter().any(|p| p.starts_with(&path) || path.starts_with(p)) {
+                *keep = false;
+                excluded.extend([m.from.to_path_buf(), m.to.to_path_buf()]);
+            }
+        }
+    }
+    keep
+}
+
+impl ProjectMoves {
+    fn exclusions(&self, moves: &[FileMove]) -> Vec<PathBuf> {
+        let roots = (self.content_roots)();
+        let contains = |path: &Path| roots.iter().any(|root| path.starts_with(root));
+        moves
+            .iter()
+            .filter(|m| !contains(&m.from) || !contains(&m.to))
+            .flat_map(|m| [m.from.to_path_buf(), m.to.to_path_buf()])
+            .collect()
+    }
+
+    fn prepare(&self, edit: &WorkspaceEdit) -> Vec<(usize, FileMove, Option<git_index::LocatedRename>)> {
+        let renames = edit.moves();
+        let mut excluded = self.exclusions(&renames);
+        excluded.extend(edit.files.iter().filter_map(|f| match f {
+            FileEdit::Create { path, .. } | FileEdit::Delete { path, .. } => Some(path.to_path_buf()),
+            _ => None,
+        }));
+        // Creation/deletion reuses names without preserving file identity. Leave that chain's
+        // metadata as it was, while independent renames in the same edit still participate.
+        let keep = independent_renames(&renames, excluded);
+        let (indices, moves): (Vec<_>, Vec<_>) =
+            renames.into_iter().enumerate().zip(keep).filter_map(|((i, m), keep)| keep.then_some((i, m))).unzip();
+        let located = git_index::locate_ordered(&moves, &(self.git_roots)());
+        let outside = moves
+            .iter()
+            .zip(&located)
+            .filter(|(_, loc)| loc.is_none())
+            .flat_map(|(m, _)| [m.from.to_path_buf(), m.to.to_path_buf()])
+            .collect();
+        let indexable = if located.iter().any(Option::is_some) {
+            independent_renames(&moves, outside)
+        } else {
+            vec![false; moves.len()]
+        };
+        let mut planned = Vec::with_capacity(moves.len());
+        for (i, (m, loc)) in moves.into_iter().zip(located).enumerate() {
+            planned.push((indices[i], m, loc.filter(|_| indexable[i])));
+        }
+        planned
+    }
+
+    fn follow(
+        &self,
+        mut moves: Vec<FileMove>,
+        previous: MoveHistory,
+        index: &[git_index::RepositoryMoves],
+        order: WorkspaceOrder,
+    ) -> RenameUndo {
+        let history = if moves.is_empty() {
+            MoveHistory::default()
+        } else {
+            match self.history.follow_moves_for_undo(&moves, previous) {
+                Ok((_, undo)) => undo,
+                Err(error) => {
+                    tracing::warn!("local history: {error}");
+                    moves.clear();
+                    MoveHistory::default()
+                }
+            }
+        };
+        RenameUndo {
+            moves: moves.into_iter().rev().map(inverse).collect(),
+            history,
+            index: git_index::apply_workspace_moves(index, order).into_iter().map(inverse).collect(),
+        }
+    }
+}
+
 struct Record {
     // Drop the lock before TempDir removes the directory on Windows.
     _owner: fs::File,
@@ -97,6 +200,7 @@ struct Record {
     created: SystemTime,
     bytes: u64,
     undone: bool,
+    renames: RenameUndo,
     paths: Vec<SavedPath>,
     documents: Vec<(DocId, DocState)>,
     after: Vec<WorkspaceEditPrecondition>,
@@ -259,6 +363,54 @@ fn paths(edit: &WorkspaceEdit) -> IdeResult<Vec<PathBuf>> {
     Ok(roots)
 }
 
+/// Both spellings of a case-only rename appear in the logical undo roots. On a
+/// case-insensitive volume they name one directory entry; back it up under its actual spelling.
+fn snapshot_roots(logical: &[PathBuf]) -> IdeResult<std::borrow::Cow<'_, [PathBuf]>> {
+    use std::borrow::Cow;
+    if logical.len() < 2 {
+        return Ok(Cow::Borrowed(logical));
+    }
+    let mut variants: HashMap<(&Path, String), Vec<usize>> = HashMap::new();
+    for (i, path) in logical.iter().enumerate() {
+        if let Some((parent, name)) = path.parent().zip(path.file_name().and_then(|n| n.to_str())) {
+            variants.entry((parent, name.to_lowercase())).or_default().push(i);
+        }
+    }
+    let mut physical = Cow::Borrowed(logical);
+    for ((parent, name), indices) in variants {
+        if indices.len() < 2 || !indices.iter().all(|&i| fs::symlink_metadata(&logical[i]).is_ok()) {
+            continue;
+        }
+        let mut matching = Vec::new();
+        for entry in fs::read_dir(parent)? {
+            let entry = entry?;
+            if entry.file_name().to_str().is_some_and(|n| n.to_lowercase() == name) {
+                matching.push(entry.path());
+            }
+        }
+        if let [actual] = matching.as_slice() {
+            for i in indices {
+                physical.to_mut()[i] = actual.clone();
+            }
+        }
+    }
+    if let Cow::Owned(paths) = &mut physical {
+        paths.sort();
+        paths.dedup();
+    }
+    Ok(physical)
+}
+
+fn has_exact_name(path: &Path) -> IdeResult<bool> {
+    let Some((parent, name)) = path.parent().zip(path.file_name()) else { return Ok(false) };
+    for entry in fs::read_dir(parent)? {
+        if entry?.file_name() == name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn hash_bytes(hash: &mut blake3::Hasher, bytes: &[u8]) {
     hash.update(&(bytes.len() as u64).to_le_bytes());
     hash.update(bytes);
@@ -415,6 +567,20 @@ impl Documents {
         self.apply_workspace_edit_inner(edit, true, &mut |_| Ok(()))
     }
 
+    /// Installs the project's Local History and its current allowed Git roots, shared by user and server refactorings.
+    pub fn track_workspace_renames(
+        &self,
+        history: Arc<LocalHistory>,
+        content_roots: impl Fn() -> Vec<PathBuf> + Send + Sync + 'static,
+        git_roots: impl Fn() -> Vec<PathBuf> + Send + Sync + 'static,
+    ) {
+        self.project_moves.get_or_init(|| ProjectMoves {
+            history,
+            content_roots: Box::new(content_roots),
+            git_roots: Box::new(git_roots),
+        });
+    }
+
     /// [`Self::apply_workspace_edit`] for an agent's edit (the MCP server's tools): undoable the
     /// same way, announced as an agent's (`by_agent`) rather than as a refactoring.
     pub fn apply_agent_workspace_edit(&self, edit: &WorkspaceEdit) -> IdeResult<()> {
@@ -442,6 +608,12 @@ impl Documents {
         by_agent: bool,
         before_operation: &mut dyn FnMut(usize) -> IdeResult<()>,
     ) -> IdeResult<()> {
+        let tracking = self
+            .project_moves
+            .get()
+            .filter(|_| remember && !by_agent && edit.files.iter().any(|f| matches!(f, FileEdit::Rename { .. })));
+        // FileMoves acquires the watcher guard before entering Documents for its reference edits.
+        let _history_operation = tracking.map(|t| t.history.file_move_guard());
         let _operation = self.operations.lock();
         if edit.files.is_empty() {
             return Ok(());
@@ -492,8 +664,10 @@ impl Documents {
         // A crash during commit can still need these files. Only a completed
         // commit turns this into an expendable undo snapshot.
         fs::write(record.directory.path().join("recovery"), b"commit in progress")?;
+        let planned = tracking.map_or_else(Vec::new, |t| t.prepare(&edit));
         let _active = ActiveEdit::new(&self.workspace_edit_active);
-        if let Err(error) = self.apply_sequence(&edit, before_operation) {
+        let mut performed = Vec::new();
+        if let Err(error) = self.apply_sequence(&edit, before_operation, tracking.map(|_| &mut performed)) {
             return Err(self.recover(record, error));
         }
         record.after = match self.fingerprints(&roots) {
@@ -506,6 +680,13 @@ impl Documents {
         };
         if let Err(error) = fs::remove_file(record.directory.path().join("recovery")) {
             return Err(self.recover(record, error.into()));
+        }
+        if let Some(t) = tracking {
+            // Preflight, every on-disk operation and the recovery commit must all have succeeded.
+            let (moves, locations): (Vec<_>, Vec<_>) =
+                planned.into_iter().filter_map(|(i, m, location)| performed[i].then_some((m, location))).unzip();
+            let index = git_index::group_locations(locations.into_iter().flatten());
+            record.renames = t.follow(moves, MoveHistory::default(), &index, WorkspaceOrder::Sequence);
         }
         if remember {
             let mut history = self.workspace_edits.lock();
@@ -539,7 +720,8 @@ impl Documents {
     }
 
     fn backup(&self, roots: &[PathBuf]) -> IdeResult<Record> {
-        let bytes = roots.iter().try_fold(0u64, |bytes, path| {
+        let physical = snapshot_roots(roots)?;
+        let bytes = physical.iter().try_fold(0u64, |bytes, path| {
             let size = if fs::symlink_metadata(path).is_ok() { snapshot_bytes(path)? } else { 0 };
             Ok::<_, IdeError>(bytes.saturating_add(size))
         })?;
@@ -555,7 +737,7 @@ impl Documents {
             .persist_noclobber(directory.path().join("owner.lock"))
             .map_err(|error| IdeError::from(error.error))?;
         let mut paths = Vec::new();
-        for (index, path) in roots.iter().enumerate() {
+        for (index, path) in physical.iter().enumerate() {
             let backup = match fs::symlink_metadata(path) {
                 Ok(_) => {
                     let backup = directory.path().join(format!("before-{index}"));
@@ -602,6 +784,7 @@ impl Documents {
             created: SystemTime::now(),
             bytes,
             undone: false,
+            renames: RenameUndo::default(),
             paths,
             documents,
             after: Vec::new(),
@@ -667,7 +850,7 @@ impl Documents {
                 }
             })
             .collect();
-        staged.apply_sequence(&WorkspaceEdit { files, preconditions: Vec::new() }, &mut |_| Ok(())).map_err(
+        staged.apply_sequence(&WorkspaceEdit { files, preconditions: Vec::new() }, &mut |_| Ok(()), None).map_err(
             |mut error| {
                 for root in &record.paths {
                     error.message = error
@@ -683,6 +866,7 @@ impl Documents {
         &self,
         edit: &WorkspaceEdit,
         before_operation: &mut dyn FnMut(usize) -> IdeResult<()>,
+        mut performed: Option<&mut Vec<bool>>,
     ) -> IdeResult<()> {
         for (index, file) in edit.files.iter().enumerate() {
             before_operation(index)?;
@@ -743,7 +927,13 @@ impl Documents {
                 }
                 FileEdit::Rename { from, to } => {
                     self.check_resource_buffers(from)?;
+                    let existing_destination = performed.is_some() && fs::symlink_metadata(to).is_ok();
                     ide_vfs::rename(from, to)?;
+                    // POSIX also succeeds when two distinct directory entries are hard links
+                    // to the same inode. A case-only move actually removes the old spelling.
+                    if let Some(performed) = performed.as_deref_mut() {
+                        performed.push(from != to && (!existing_destination || !has_exact_name(from)?));
+                    }
                 }
                 FileEdit::Delete { path, recursive } => {
                     self.check_resource_buffers(path)?;
@@ -919,6 +1109,8 @@ impl Documents {
     }
 
     fn workspace_edit_history(&self, id: u32, redo: bool) -> IdeResult<()> {
+        let tracking = self.project_moves.get();
+        let _history_operation = tracking.map(|t| t.history.file_move_guard());
         let _operation = self.operations.lock();
         let mut history = self.workspace_edits.lock();
         history.prune(SystemTime::now(), MAX_HISTORY_BYTES, MAX_HISTORY_AGE);
@@ -931,11 +1123,21 @@ impl Documents {
         if record.undone != redo {
             return Err(IdeError::invalid("the refactoring is already in the requested history state"));
         }
-        let roots = record.paths.iter().map(|p| p.path.clone()).collect::<Vec<_>>();
+        let roots = record.after.iter().map(|p| p.path.to_path_buf()).collect::<Vec<_>>();
         self.validate_external_writes(record, &roots)?;
         self.validate_preconditions(&record.after)?;
         let mut current = self.backup(&roots)?;
         fs::write(current.directory.path().join("recovery"), b"history restore in progress")?;
+        let scoped = |t: &ProjectMoves, moves: &[FileMove]| {
+            if moves.is_empty() {
+                return Vec::new();
+            }
+            let keep = independent_renames(moves, t.exclusions(moves));
+            moves.iter().zip(keep).filter_map(|(m, keep)| keep.then_some(m.clone())).collect::<Vec<_>>()
+        };
+        let index_moves = tracking
+            .filter(|_| !record.renames.index.is_empty())
+            .map_or_else(Vec::new, |t| git_index::plan(&scoped(t, &record.renames.index), &(t.git_roots)()));
         let _active = ActiveEdit::new(&self.workspace_edit_active);
         if let Err(error) = self.restore(record) {
             return Err(self.recover(current, error));
@@ -952,6 +1154,11 @@ impl Documents {
         current.created = record.created;
         if let Err(error) = fs::remove_file(current.directory.path().join("recovery")) {
             return Err(self.recover(current, error.into()));
+        }
+        if let Some(t) = tracking {
+            let previous = std::mem::take(&mut history.records[index].1.renames);
+            current.renames =
+                t.follow(scoped(t, &previous.moves), previous.history, &index_moves, WorkspaceOrder::Endpoints);
         }
         history.records[index].1 = current;
         history.prune(SystemTime::now(), MAX_HISTORY_BYTES, MAX_HISTORY_AGE);
@@ -1011,6 +1218,38 @@ fn copy_snapshot(from: &Path, to: &Path) -> IdeResult<()> {
 mod tests {
     use super::*;
     use ide_core::{ChangeSet, Pos, Range, TextChange, TextEdit};
+
+    #[test]
+    fn a_mid_commit_error_restores_the_file_without_moving_its_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap().join("project");
+        fs::create_dir(&root).unwrap();
+        let from = root.join("a");
+        let middle = root.join("b");
+        fs::write(&from, "working").unwrap();
+        let history = Arc::new(LocalHistory::open(&temp.path().join("history"), &root).unwrap());
+        history.record_event(&from, "original", "before").unwrap();
+        let docs = Documents::new(
+            Arc::new(NullSink),
+            Box::new(|_: &Path, _: Option<&str>| ide_core::LanguageId::plain_text()),
+        );
+        let scope = root.clone();
+        docs.track_workspace_renames(history.clone(), move || vec![scope.clone()], Vec::new);
+        let edit = WorkspaceEdit {
+            files: vec![
+                FileEdit::Rename { from: from.as_path().into(), to: middle.as_path().into() },
+                FileEdit::Rename { from: middle.as_path().into(), to: root.join("c").into() },
+            ],
+            ..Default::default()
+        };
+        let result = docs.apply_workspace_edit_inner(&edit, true, &mut |i| {
+            if i == 1 { Err(IdeError::internal("injected commit failure")) } else { Ok(()) }
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(&from).unwrap(), "working");
+        assert!(history.list(&from).unwrap().iter().any(|e| e.label == "before"));
+        assert!(history.list(&middle).unwrap().is_empty());
+    }
 
     #[test]
     fn snapshot_size_age_and_exit_cleanup_release_files() {

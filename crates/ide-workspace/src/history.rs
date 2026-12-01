@@ -1,4 +1,4 @@
-use crate::file_moves::{FileMove, moved_path};
+use crate::file_moves::FileMove;
 use ide_core::{IdeError, IdeResult, project_dir};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -574,7 +574,16 @@ impl LocalHistory {
             let mut entries = self.read_index()?;
             let mut changed = false;
             for e in &mut entries {
-                let to = moved_path(&e.path, moves);
+                let mut to = e.path.to_path_buf();
+                for m in moves {
+                    if let Ok(suffix) = to.strip_prefix(&m.from) {
+                        to = if suffix.as_os_str().is_empty() { m.to.to_path_buf() } else { m.to.join(suffix) };
+                    } else if to.starts_with(&m.to) {
+                        // This revision already belonged to the destination before the
+                        // incoming file reached it; it must not follow the file's next rename.
+                        break;
+                    }
+                }
                 if to == *e.path {
                     if moves.iter().any(|m| e.path.starts_with(&m.to)) {
                         *undo.stationary.entry(e.revision_key()?).or_default() += 1;
