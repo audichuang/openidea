@@ -4,7 +4,7 @@
 //! `git mv` does). Undo moves the files back and reverts the edits.
 
 use crate::documents::Documents;
-use crate::history::LocalHistory;
+use crate::history::{LocalHistory, MoveHistory};
 pub use ide_core::FileMove;
 use ide_core::{FileEdit, IdeError, IdeResult, WorkspaceEdit};
 use parking_lot::Mutex;
@@ -33,6 +33,7 @@ struct MoveRecord {
     id: u32,
     moves: Vec<FileMove>,
     edited: Vec<EditedFile>,
+    history: Option<MoveHistory>,
 }
 
 /// Undo stack of file refactorings for one project.
@@ -150,11 +151,13 @@ impl FileMoves {
             restore(documents, &paths, &before);
             return Err(e);
         }
-        if let Some(h) = history
-            && let Err(e) = h.follow_moves(moves)
-        {
-            tracing::warn!("local history: {e}");
-        }
+        let history = history.and_then(|h| match h.follow_moves_for_undo(moves, MoveHistory::default()) {
+            Ok((_, undo)) => Some(undo),
+            Err(e) => {
+                tracing::warn!("local history: {e}");
+                None
+            }
+        });
         crate::git_index::apply(&index);
         let mut edited = Vec::with_capacity(paths.len());
         for (p, before) in paths.iter().zip(before) {
@@ -168,7 +171,7 @@ impl FileMoves {
             *next
         };
         let mut records = self.records.lock();
-        records.push(MoveRecord { id, moves: moves.to_vec(), edited });
+        records.push(MoveRecord { id, moves: moves.to_vec(), edited, history });
         if records.len() > MAX_RECORDS {
             records.remove(0);
         }
@@ -213,8 +216,8 @@ impl FileMoves {
             self.records.lock().push(record);
             return Err(e);
         }
-        if let Some(h) = history
-            && let Err(e) = h.follow_moves(&back)
+        if let (Some(h), Some(undo)) = (history, record.history)
+            && let Err(e) = h.follow_moves_for_undo(&back, undo)
         {
             tracing::warn!("local history: {e}");
         }
@@ -257,6 +260,42 @@ mod tests {
 
     fn apply(documents: &Documents) -> impl Fn(&WorkspaceEdit) -> IdeResult<()> + '_ {
         move |edit| documents.apply_file_move_edits(edit)
+    }
+
+    #[test]
+    fn undo_keeps_previous_destination_history_at_destination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let history = LocalHistory::open(&root.join(".history"), root).unwrap();
+        let docs = documents();
+        let moves = FileMoves::new();
+        let old = root.join("old");
+        let new = root.join("new");
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("child"), "current").unwrap();
+        history.record_event(&old.join("child"), "shared content", "source revision").unwrap();
+        history.record_event(&new.join("child"), "shared content", "previous destination revision").unwrap();
+        history.put_label(&new, "previous folder").unwrap();
+        let id = moves
+            .perform(
+                &docs,
+                Some(&history),
+                &[FileMove { from: old.as_path().into(), to: new.as_path().into() }],
+                &WorkspaceEdit::default(),
+                "Rename",
+                None,
+                &apply(&docs),
+            )
+            .unwrap();
+        history.record_event(&new.join("child"), "updated", "after rename").unwrap();
+        moves.undo(&docs, Some(&history), None, id).unwrap();
+        let labels =
+            |dir: &Path| history.list(&dir.join("child")).unwrap().into_iter().map(|e| e.label).collect::<Vec<_>>();
+        assert!(labels(&new).contains(&"previous destination revision".to_string()));
+        assert!(labels(&new).contains(&"previous folder".to_string()));
+        assert!(!labels(&old).contains(&"previous destination revision".to_string()));
+        assert!(labels(&old).contains(&"source revision".to_string()));
+        assert!(labels(&old).contains(&"after rename".to_string()));
     }
 
     #[test]
@@ -784,7 +823,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn index_planning_precedes_snapshots_and_preserves_external_edits() {
+    fn repository_lookup_precedes_snapshots_and_preserves_external_edits() {
         use std::cell::Cell;
         use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
@@ -798,7 +837,7 @@ mod tests {
                 &shim,
                 r##"#!/bin/sh
 for arg in "$@"; do
-    if [ "$arg" = "ls-files" ] && [ -f MUTATE_REFERENCE ]; then
+    if [ "$arg" = "--show-toplevel" ] && [ -f MUTATE_REFERENCE ]; then
         if [ "$OPENIDEA_TEST_INDEX_SNAPSHOT_MODE" = "remove" ]; then
             rm main.ts
         else
@@ -813,7 +852,7 @@ exec git "$@"
             .unwrap();
             fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
             let test = format!(
-                "{}::index_planning_precedes_snapshots_and_preserves_external_edits",
+                "{}::repository_lookup_precedes_snapshots_and_preserves_external_edits",
                 module_path!().split_once("::").unwrap().1
             );
             for mode in ["write", "remove"] {

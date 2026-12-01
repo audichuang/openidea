@@ -9,9 +9,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-/// Index edits for one move, prepared before the files move and applied after.
-pub(crate) struct IndexMove {
+/// Resolve repository ownership before moving directories changes their ancestry.
+pub(crate) struct RepositoryMoves {
     root: PathBuf,
+    paths: Vec<(String, String)>,
+}
+
+struct IndexMove {
     /// `(mode, object id, old path, new path)`, paths relative to `root` with `/`.
     entries: Vec<(String, String, String, String)>,
     /// New paths of intent-to-add entries (`git add -N`): their index blob is a
@@ -19,115 +23,136 @@ pub(crate) struct IndexMove {
     intent_to_add: Vec<String>,
 }
 
-/// Plans a batch with bounded index reads per repository. Sparse / assume-unchanged
-/// entries leave their own move alone, without suppressing sibling moves.
-///
-/// Only repositories whose root is in `allowed` (the project's repositories, Directory
-/// Mappings applied) are touched.
-///
-/// Known unhandled race: `plan` reads the entries and `apply` writes them back later, so
-/// a concurrent `git add` on the same paths in between can be overwritten (rare, not fixed).
-pub(crate) fn plan(moves: &[FileMove], allowed: &[PathBuf]) -> Vec<IndexMove> {
-    plan_with(moves, allowed, &mut |dir, args| run(dir, args, None).map(|out| out.stdout))
+/// Only repositories whose root is in the project directory mappings are touched.
+pub(crate) fn plan(moves: &[FileMove], allowed: &[PathBuf]) -> Vec<RepositoryMoves> {
+    locate_moves(moves, allowed, &mut |dir, args| run(dir, args, None).map(|out| out.stdout))
 }
 
-fn plan_with(
+fn locate_moves(
     moves: &[FileMove],
     allowed: &[PathBuf],
     run: &mut impl FnMut(&Path, &[&str]) -> Option<Vec<u8>>,
-) -> Vec<IndexMove> {
+) -> Vec<RepositoryMoves> {
     if allowed.is_empty() {
         return Vec::new();
     }
     // `locate` returns canonical roots; the project's may be spelled otherwise (/var vs /private/var).
     let allowed: Vec<_> = allowed.iter().map(|r| dunce::canonicalize(r).unwrap_or_else(|_| r.clone())).collect();
     let mut roots = HashMap::new();
-    type LocatedMove = (usize, String, String);
-    let mut groups: Vec<(PathBuf, Vec<LocatedMove>)> = Vec::new();
-    for (i, m) in moves.iter().enumerate() {
+    let mut groups: Vec<RepositoryMoves> = Vec::new();
+    for m in moves {
         let Some((root, old)) = locate(&m.from, &allowed, &mut roots, run) else { continue };
         let Some((to_root, new)) = locate(&m.to, &allowed, &mut roots, run) else { continue };
-        if root != to_root {
+        if root != to_root || old == new {
             continue;
         }
-        let group = match groups.iter().position(|(r, _)| r == &root) {
-            Some(i) => &mut groups[i].1,
-            None => {
-                groups.push((root, Vec::new()));
-                &mut groups.last_mut().expect("group was inserted").1
-            }
-        };
-        group.push((i, old, new));
+        if let Some(group) = groups.iter_mut().find(|group| group.root == root) {
+            group.paths.push((old, new));
+        } else {
+            groups.push(RepositoryMoves { root, paths: vec![(old, new)] });
+        }
     }
+    groups
+}
+
+fn read_moves(
+    group: &RepositoryMoves,
+    run: &mut impl FnMut(&Path, &[&str]) -> Option<Vec<u8>>,
+) -> std::io::Result<Vec<IndexMove>> {
     let mut planned = Vec::new();
-    'repositories: for (root, group) in groups {
-        let pathspecs: Vec<_> = group.iter().map(|(_, old, _)| format!(":(literal){old}")).collect();
-        let mut outputs = Vec::new();
-        let mut remaining = pathspecs.as_slice();
-        while !remaining.is_empty() {
-            // Reserve room for Git's executable and fixed arguments. Paths use `/`,
-            // so two quotes and a separator cover their Windows argument overhead.
-            let mut units = FIXED_COMMAND_UNITS;
-            let count = remaining
-                .iter()
-                .take_while(|pathspec| {
-                    units += pathspec.encode_utf16().count() + 3;
-                    units <= COMMAND_UNIT_BUDGET
-                })
-                .count()
-                .max(1);
-            let mut args = vec!["ls-files", "--stage", "--debug", "-z", "--"];
-            args.extend(remaining[..count].iter().map(String::as_str));
-            // Reading flags directly avoids worktree diffs and their clean filters.
-            let Some(bytes) = run(&root, &args) else { continue 'repositories };
-            outputs.push(bytes);
-            remaining = &remaining[count..];
-        }
-        let parsed: Vec<_> = outputs.iter().flat_map(|bytes| parse_entries(bytes)).collect();
-        for (i, old, new) in group {
-            let selected: Vec<_> = parsed
-                .iter()
-                .filter(|(_, path, _)| {
-                    path.strip_prefix(old.as_bytes()).is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
-                })
-                .collect();
-            // One invalid path suppresses only its own move, as with separate reads.
-            let Some(selected): Option<Vec<_>> = selected
-                .into_iter()
-                .map(|(meta, path, flags)| {
-                    Some((std::str::from_utf8(meta).ok()?, std::str::from_utf8(path).ok()?, *flags))
-                })
-                .collect()
-            else {
-                continue;
-            };
-            if selected.iter().any(|(_, _, flags)| flags & (SKIP_WORKTREE | ASSUME_UNCHANGED) != 0) {
-                continue;
+    let mut pathspecs = std::collections::BTreeSet::new();
+    for (old, new) in &group.paths {
+        pathspecs.insert(format!(":(literal){old}"));
+        pathspecs.insert(format!(":(literal){new}"));
+        // A staged file can occupy a parent that is now a directory on disk.
+        // Glob paths with a wildcard match files at this depth without recursing.
+        for (end, _) in new.match_indices('/') {
+            let mut escaped = String::new();
+            for c in new[..end].chars() {
+                if matches!(c, '\\' | '*' | '?' | '[') {
+                    escaped.push('\\');
+                }
+                escaped.push(c);
             }
-            let mut intent_to_add = Vec::new();
-            let entries: Vec<_> = selected
-                .into_iter()
-                .filter_map(|(meta, path, flags)| {
-                    let mut meta = meta.split(' ');
-                    let (mode, oid, stage) = (meta.next()?, meta.next()?, meta.next()?);
-                    // Conflicted entries and gitlinks retain the existing per-entry exclusion.
-                    if stage != "0" || mode == "160000" {
-                        return None;
-                    }
-                    let target = format!("{new}{}", &path[old.len()..]);
-                    if flags & INTENT_TO_ADD != 0 {
-                        intent_to_add.push(target.clone());
-                    }
-                    Some((mode.to_owned(), oid.to_owned(), path.to_owned(), target))
-                })
-                .collect();
-            if !entries.is_empty() {
-                planned.push((i, IndexMove { root: root.clone(), entries, intent_to_add }));
-            }
+            pathspecs.insert(format!(":(glob){escaped}*"));
         }
     }
-    planned.sort_by_key(|(i, _)| *i);
-    planned.into_iter().map(|(_, m)| m).collect()
+    let pathspecs: Vec<_> = pathspecs.into_iter().collect();
+    let mut outputs = Vec::new();
+    let mut remaining = pathspecs.as_slice();
+    while !remaining.is_empty() {
+        // Reserve room for Git's executable and fixed arguments. Paths use `/`,
+        // so two quotes and a separator cover their Windows argument overhead.
+        let mut units = FIXED_COMMAND_UNITS;
+        let count = remaining
+            .iter()
+            .take_while(|pathspec| {
+                units += pathspec.encode_utf16().count() + 3;
+                units <= COMMAND_UNIT_BUDGET
+            })
+            .count()
+            .max(1);
+        let mut args = vec!["ls-files", "--stage", "--debug", "-z", "--"];
+        args.extend(remaining[..count].iter().map(String::as_str));
+        // Reading flags directly avoids worktree diffs and their clean filters.
+        let bytes = run(&group.root, &args).ok_or_else(|| std::io::Error::other("could not read index entries"))?;
+        outputs.push(bytes);
+        remaining = &remaining[count..];
+    }
+    let mut parsed: Vec<_> = outputs.iter().flat_map(|bytes| parse_entries(bytes)).collect();
+    parsed.sort_unstable_by_key(|&(meta, path, flags)| (path, meta, flags));
+    parsed.dedup();
+    let occupied = |path: &[u8]| parsed.binary_search_by_key(&path, |row| row.1).is_ok();
+    for (old, new) in &group.paths {
+        let selected: Vec<_> = parsed
+            .iter()
+            .filter(|(_, path, _)| {
+                path.strip_prefix(old.as_bytes()).is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+            })
+            .collect();
+        // One invalid path suppresses only its own move, as with separate reads.
+        let Some(selected): Option<Vec<_>> = selected
+            .into_iter()
+            .map(|(meta, path, flags)| Some((std::str::from_utf8(meta).ok()?, std::str::from_utf8(path).ok()?, *flags)))
+            .collect()
+        else {
+            continue;
+        };
+        if selected.iter().any(|(_, _, flags)| flags & (SKIP_WORKTREE | ASSUME_UNCHANGED) != 0) {
+            continue;
+        }
+        let mut intent_to_add = Vec::new();
+        let entries: Vec<_> = selected
+            .into_iter()
+            .filter_map(|(meta, path, flags)| {
+                let mut meta = meta.split(' ');
+                let (mode, oid, stage) = (meta.next()?, meta.next()?, meta.next()?);
+                // Conflicted entries and gitlinks retain the existing per-entry exclusion.
+                if stage != "0" || mode == "160000" {
+                    return None;
+                }
+                let target = format!("{new}{}", &path[old.len()..]);
+                if flags & INTENT_TO_ADD != 0 {
+                    intent_to_add.push(target.clone());
+                }
+                Some((mode.to_owned(), oid.to_owned(), path.to_owned(), target))
+            })
+            .collect();
+        for (_, _, _, target) in &entries {
+            let children = format!("{target}/");
+            let first = parsed.partition_point(|row| row.1 < children.as_bytes());
+            if occupied(target.as_bytes())
+                || target.match_indices('/').any(|(end, _)| occupied(&target.as_bytes()[..end]))
+                || parsed.get(first).is_some_and(|row| row.1.starts_with(children.as_bytes()))
+            {
+                return Err(std::io::Error::other(format!("existing index entry overlaps {target}")));
+            }
+        }
+        if !entries.is_empty() {
+            planned.push(IndexMove { entries, intent_to_add });
+        }
+    }
+    Ok(planned)
 }
 
 const COMMAND_UNIT_BUDGET: usize = 16 * 1024;
@@ -166,18 +191,10 @@ fn split_once_bytes<'a>(bytes: &'a [u8], separator: &[u8]) -> Option<(&'a [u8], 
 }
 
 /// Applies all moves in each repository as one index transaction.
-pub(crate) fn apply(planned: &[IndexMove]) {
-    let mut repositories: Vec<(&Path, Vec<&IndexMove>)> = Vec::new();
-    for m in planned {
-        if let Some((_, moves)) = repositories.iter_mut().find(|(root, _)| *root == m.root.as_path()) {
-            moves.push(m);
-        } else {
-            repositories.push((&m.root, vec![m]));
-        }
-    }
-    for (root, moves) in repositories {
-        if let Err(error) = apply_repository(root, &moves) {
-            tracing::warn!("could not move index entries in {}: {error}", root.display());
+pub(crate) fn apply(planned: &[RepositoryMoves]) {
+    for group in planned {
+        if let Err(error) = apply_repository(group) {
+            tracing::warn!("could not move index entries in {}: {error}", group.root.display());
         }
     }
 }
@@ -192,31 +209,41 @@ impl Drop for IndexLock {
     }
 }
 
-fn apply_repository(root: &Path, moves: &[&IndexMove]) -> std::io::Result<()> {
+fn apply_repository(group: &RepositoryMoves) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
 
+    let root = &group.root;
     let failed = || Error::other("git index update failed");
     let out = run(root, &["rev-parse", "--git-path", "index"], None).ok_or_else(failed)?;
     let path = String::from_utf8(out.stdout).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
-    let index = dunce::canonicalize(root.join(path.trim_end_matches(['\n', '\r'])))?;
+    let index = match dunce::canonicalize(root.join(path.trim_end_matches(['\n', '\r']))) {
+        Ok(index) => index,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
     let mut lock_path = index.as_os_str().to_os_string();
     lock_path.push(".lock");
     let lock_path = PathBuf::from(lock_path);
     // Hold Git's real lock throughout preparation, including intent-to-add writes.
     let mut lock = std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path)?;
     let mut guard = IndexLock(Some(lock_path.clone()));
+    let moves =
+        read_moves(group, &mut |dir, args| run_with_index(dir, args, None, Some(&index)).map(|out| out.stdout))?;
+    if moves.is_empty() {
+        return Ok(());
+    }
     let temporary = tempfile::NamedTempFile::new_in(index.parent().ok_or_else(failed)?)?;
     let metadata = std::fs::metadata(&index)?;
     std::fs::copy(&index, temporary.path())?;
     // Git uses the index timestamp to detect entries that need a racy-clean check.
     temporary.as_file().set_times(std::fs::FileTimes::new().set_modified(metadata.modified()?))?;
     let mut input = Vec::new();
-    for m in moves {
+    for m in &moves {
         for (_, oid, old, _) in &m.entries {
             input.extend_from_slice(format!("0 {}\t{old}\0", "0".repeat(oid.len())).as_bytes());
         }
     }
-    for m in moves {
+    for m in &moves {
         for (mode, oid, _, new) in &m.entries {
             if !m.intent_to_add.contains(new) {
                 input.extend_from_slice(format!("{mode} {oid}\t{new}\0").as_bytes());
@@ -225,7 +252,7 @@ fn apply_repository(root: &Path, moves: &[&IndexMove]) -> std::io::Result<()> {
     }
     run_with_index(root, &["update-index", "-z", "--index-info"], Some(&input), Some(temporary.path()))
         .ok_or_else(failed)?;
-    for m in moves {
+    for m in &moves {
         for new in &m.intent_to_add {
             let pathspec = format!(":(literal){new}");
             run_with_index(root, &["add", "-N", "-f", "--", &pathspec], None, Some(temporary.path()))
@@ -410,6 +437,54 @@ mod transaction_tests {
     }
 
     #[test]
+    fn rename_transfers_the_latest_staged_source() {
+        let temporary = repo();
+        let root = temporary.path();
+        let source = root.join("keep/base");
+        let target = root.join("keep/renamed");
+        let planned =
+            super::plan(&[FileMove { from: source.as_path().into(), to: target.as_path().into() }], &[root.to_owned()]);
+        std::fs::write(&source, "later staged").unwrap();
+        git(root, &["add", "keep/base"]);
+        std::fs::write(&source, "working copy").unwrap();
+        std::fs::rename(source, &target).unwrap();
+        super::apply(&planned);
+        assert_eq!(git(root, &["show", ":keep/renamed"]), "later staged");
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "working copy");
+    }
+
+    #[test]
+    fn rename_preserves_an_independently_staged_destination() {
+        let temporary = repo();
+        let root = temporary.path();
+        let source = root.join("keep/base");
+        let target = root.join("keep/renamed");
+        let planned =
+            super::plan(&[FileMove { from: source.as_path().into(), to: target.as_path().into() }], &[root.to_owned()]);
+        std::fs::write(&target, "destination revision").unwrap();
+        git(root, &["add", "keep/renamed"]);
+        std::fs::remove_file(&target).unwrap();
+        std::fs::rename(source, target).unwrap();
+        let before = std::fs::read(root.join(".git/index")).unwrap();
+        super::apply(&planned);
+        assert_eq!(git(root, &["show", ":keep/renamed"]), "destination revision");
+        assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), before);
+    }
+
+    #[test]
+    fn rename_keeps_a_staged_file_at_a_destination_ancestor() {
+        let temporary = repo();
+        let root = temporary.path();
+        let ancestor = root.join("other[1]");
+        std::fs::write(&ancestor, "previous file").unwrap();
+        git(root, &["add", ":(literal)other[1]"]);
+        std::fs::remove_file(&ancestor).unwrap();
+        perform(root, &[("keep/base", "other[1]/sub/new")]);
+        assert_eq!(git(root, &["show", ":other[1]"]), "previous file");
+        assert_eq!(git(root, &["show", ":keep/base"]), "base");
+    }
+
+    #[test]
     fn failed_intent_to_add_keeps_the_whole_repository_index_unchanged() {
         let temporary = repo();
         let root = temporary.path();
@@ -563,6 +638,14 @@ mod batch_tests {
         FileMove { from: root.join(from).into(), to: root.join(to).into() }
     }
 
+    fn plan_with(
+        moves: &[FileMove],
+        allowed: &[PathBuf],
+        run: &mut impl FnMut(&Path, &[&str]) -> Option<Vec<u8>>,
+    ) -> Vec<IndexMove> {
+        locate_moves(moves, allowed, run).iter().flat_map(|group| read_moves(group, run).unwrap()).collect()
+    }
+
     #[test]
     fn batch_reads_each_repository_once_and_preserves_move_order() {
         let tmp = tempfile::tempdir().unwrap();
@@ -613,6 +696,9 @@ mod batch_tests {
             let mut text = String::new();
             for pathspec in &args[5..] {
                 let path = pathspec.strip_prefix(":(literal)").unwrap();
+                if path.starts_with("new-") {
+                    continue;
+                }
                 text.push_str(&format!("100644 {} 0\t{path}\0  ctime: 0:0\n  size: 1\tflags: 0\n", "1".repeat(40)));
             }
             Some(text.into_bytes())
@@ -657,13 +743,14 @@ mod batch_tests {
             .unwrap();
         child.stdin.take().unwrap().write_all(&input).unwrap();
         assert!(child.wait().unwrap().success());
-        let planned = plan(
+        let planned = plan_with(
             &[
                 mv(root, "folder", "newfolder"),
                 mv(root, "ok", "renamed"),
                 mv(root, "replacement-\u{fffd}", "new-replacement"),
             ],
             &[root.to_path_buf()],
+            &mut |dir, args| run(dir, args, None).map(|out| out.stdout),
         );
         assert_eq!(planned.len(), 2);
         assert_eq!(planned[0].entries[0].2, "ok");
@@ -686,9 +773,10 @@ mod batch_tests {
         let other = tempfile::tempdir().unwrap();
         git(other.path(), &["init", "-q"]);
         let cross = FileMove { from: root.join("ok").into(), to: other.path().join("other").into() };
-        let result = plan(
+        let result = plan_with(
             &[mv(root, "dir", "new"), mv(root, "assumed", "renamed"), cross, mv(root, "ok", "good")],
             &[root.to_path_buf(), other.path().to_path_buf()],
+            &mut |dir, args| run(dir, args, None).map(|out| out.stdout),
         );
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].entries[0].3, "good");
