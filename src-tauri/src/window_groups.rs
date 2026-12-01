@@ -397,6 +397,18 @@ pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
     {
         let window = |label: &str| app.get_webview_window(label).ok_or_else(|| IdeError::not_found("Window closed"));
         let (anchor, new_window) = (window(anchor)?, window(new_window)?);
+        // A tab keeps its own frame in the group, which takes it whenever that tab is shown: give
+        // the new window the group's, queued after window-state and `window_frames` restored its
+        // saved one. Not a zoomed group's, which would become the tab's normal frame; a fullscreen
+        // group's Space frame comes from `match_tab_frames`.
+        let fullscreen = crate::macos::in_fullscreen_any_thread(app, vec![anchor.clone()]);
+        if !anchor.is_maximized().unwrap_or(true)
+            && !fullscreen.first().copied().unwrap_or(true)
+            && let (Ok(position), Ok(size)) = (anchor.outer_position(), anchor.inner_size())
+        {
+            let _ = new_window.set_position(position);
+            let _ = new_window.set_size(size);
+        }
         crate::macos::add_tabs(app, &anchor, &[anchor.clone(), new_window.clone()], &new_window)?;
         sync(app);
         // Joining a fullscreen group, the new tab enters the Space with a transition of its own
