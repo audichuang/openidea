@@ -510,6 +510,7 @@ export function PastePreviewDialog({
             {overwriteKeys.length > 0 && (
               <Checkbox
                 checked={overwriteKeys.every((k) => checked.has(k))}
+                disabled={busy}
                 onChange={(on) =>
                   setChecked((s) => {
                     const next = new Set(s);
@@ -603,7 +604,7 @@ export function PastePreviewDialog({
                         <CheckMark
                           checked={keys.length > 0 && on === keys.length}
                           indeterminate={on > 0 && on < keys.length}
-                          disabled={keys.length === 0}
+                          disabled={busy || keys.length === 0}
                           label={n.file ? tx`Restore ${n.file.path}` : tx`Restore the files in ${n.name}`}
                           onToggle={() => toggleFiles(files)}
                         />
