@@ -287,6 +287,7 @@ export class DocModel {
   readonly doc: DocId;
   /** File path, or the URI of a virtual (read-only, language-server provided) document. */
   path: string;
+  readonly aliases = new Set<string>();
   readonly virtual: boolean;
   readonly sync: DocSync;
   readonly slots = new Set<EditorSlot>();
@@ -390,13 +391,28 @@ export class DocModel {
     this.scheduleRefresh(0);
   }
 
+  /** Tab metadata follows the spelling used to open each tab; the buffer is shared by document id. */
+  private forPaths<T>(value: T): Record<string, T> {
+    const entries = { [this.path]: value };
+    for (const alias of this.aliases) entries[alias] = value;
+    return entries;
+  }
+
+  addAlias(path: string) {
+    if (path === this.path || this.aliases.has(path)) return;
+    this.aliases.add(path);
+    useDocMeta.setState({ [path]: this.meta });
+    const outline = useOutline.getState()[this.path];
+    if (outline) useOutline.setState({ [path]: outline });
+  }
+
   getMeta(): DocMeta {
     return this.meta;
   }
 
   setMeta(patch: Partial<DocMeta>) {
     this.meta = { ...this.meta, ...patch };
-    if (!this.closed) useDocMeta.setState({ [this.path]: this.meta });
+    if (!this.closed) useDocMeta.setState(this.forPaths(this.meta));
   }
 
   onBackendDirty(event: DocDirtyEvent) {
@@ -733,7 +749,7 @@ export class DocModel {
       for (const s of this.slots) s.reconfigure([setSyntaxHighlights.of(highlights.value)]);
     }
     if (outline.status === "fulfilled") {
-      useOutline.setState({ [this.path]: outline.value });
+      useOutline.setState(this.forPaths(outline.value));
       const lines = methodLines(outline.value);
       for (const s of this.slots) s.reconfigure([setMethodLines.of(lines)]);
     }
@@ -919,7 +935,7 @@ export interface ManagerHost {
 export class DocumentManager {
   readonly workspaceHistory = new WorkspaceHistory(
     async () => {
-      await Promise.all([...this.byPath.values()].map((m) => m.sync.whenIdle()));
+      await Promise.all([...this.byId.values()].map((m) => m.sync.whenIdle()));
     },
     (n) => this.notify(n),
   );
@@ -964,7 +980,7 @@ export class DocumentManager {
         if (s.contributions === prev) return;
         prev = s.contributions;
         this.contributionsVersion++;
-        for (const m of this.byPath.values()) for (const slot of m.slots) slot.syncContributions();
+        for (const m of this.byId.values()) for (const slot of m.slots) slot.syncContributions();
       }),
     );
     void loadLanguageInfos(this.backend);
@@ -1048,16 +1064,21 @@ export class DocumentManager {
               : this.backend.open(path),
           catalog,
         ]);
-        const raced = this.byPath.get(path);
-        if (raced) {
+        const shared = this.byId.get(info.id) ?? this.byPath.get(path);
+        if (shared) {
           void this.backend.close(info.id);
-          return raced;
+          shared.addAlias(path);
+          this.byPath.set(path, shared);
+          await shared.loadLanguage();
+          return shared;
         }
         const model = new DocModel(this, info);
-        // The first slot must include the lazy mode, not briefly render plain text.
-        await model.loadLanguage();
-        this.byPath.set(path, model);
+        // Another spelling can finish opening while the first slot is loading its language.
         this.remember(model);
+        await model.loadLanguage();
+        this.byPath.set(model.path, model);
+        model.addAlias(path);
+        this.byPath.set(path, model);
         _emitEditorEvent({ type: "docOpened", doc: model.doc, path, language: info.language });
         return model;
       })().finally(() => this.opening.delete(path));
@@ -1108,33 +1129,36 @@ export class DocumentManager {
    * discarded them). Untitled buffers follow the window and stay.
    */
   releaseProjectDocuments() {
-    for (const model of [...this.byPath.values()]) if (!isUntitledUri(model.path)) this.forget(model);
+    for (const model of [...this.byId.values()]) if (!isUntitledUri(model.path)) this.forget(model);
   }
 
   private forget(model: DocModel) {
     model.dispose();
+    for (const alias of model.aliases) this.byPath.delete(alias);
     this.byPath.delete(model.path);
     this.byId.delete(model.doc);
     this.forgetModel(model);
     useDocMeta.setState((s) => {
       const next = { ...s };
       delete next[model.path];
+      for (const alias of model.aliases) delete next[alias];
       return next;
     }, true);
     useOutline.setState((s) => {
       const next = { ...s };
       delete next[model.path];
+      for (const alias of model.aliases) delete next[alias];
       return next;
     }, true);
     _emitEditorEvent({ type: "docClosed", doc: model.doc, path: model.path });
   }
 
   applySettings() {
-    for (const m of this.byPath.values()) m.applySettings();
+    for (const m of this.byId.values()) m.applySettings();
   }
 
   resetRenderedDocs() {
-    for (const model of this.byPath.values()) {
+    for (const model of this.byId.values()) {
       model.renderedDocsOverride = null;
       model.applySettings();
     }
@@ -1150,7 +1174,7 @@ export class DocumentManager {
     const errors: unknown[] = [];
     const refused: string[] = [];
     await Promise.all(
-      [...this.byPath.values()]
+      [...this.byId.values()]
         .filter((m) => !(skipUntitled && isUntitledUri(m.path)))
         .map((m) =>
           m.save(reason, { overwrite: m === overwrite }).then(
