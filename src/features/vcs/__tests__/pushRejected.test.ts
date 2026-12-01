@@ -283,7 +283,7 @@ describe("push rounds", () => {
     { repo: "/c", op: push },
   ];
 
-  it("tries all selected roots and retries only rejections after updating the project once", async () => {
+  it("updates only the selected repositories and retries only the rejected pushes", async () => {
     useVcs.setState({ roots: ["/a", "/b", "/c", "/d"] });
     mocks.pushes = [REJECTED, null, REJECTED];
     mocks.ask.mockImplementation(() => {
