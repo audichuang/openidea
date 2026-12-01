@@ -35,7 +35,8 @@ pub use decode_stream::{DecodedReader, decode_stream};
 use encoding::SNIFF_LEN;
 pub use encoding::{
     Fallback, LARGE_FILE_THRESHOLD, MAX_OPEN_SIZE, READ_ONLY_THRESHOLD, decode_properties_escapes, encode,
-    encode_properties_ascii, save_properties_text, write_atomic, write_atomic_private, write_atomic_strict,
+    encode_properties_ascii, save_properties_text, save_properties_text_with_source_nul, write_atomic,
+    write_atomic_private, write_atomic_strict,
 };
 pub use private::create_private_dir;
 pub use rules::ExcludeMatcher;
@@ -242,6 +243,17 @@ pub struct LoadedText {
     /// baseline comes from here: a second read could see a later external write.
     #[serde(skip)]
     pub content_hash: Option<blake3::Hash>,
+    /// Only set when properties escapes were expanded. The displayed NUL alone cannot tell
+    /// whether the decoded source actually contained one.
+    #[serde(skip)]
+    pub properties_source_has_nul: Option<bool>,
+}
+
+impl LoadedText {
+    pub fn expand_properties_escapes(&mut self) {
+        self.properties_source_has_nul = Some(self.text.contains('\0'));
+        self.text = decode_properties_escapes(&self.text);
+    }
 }
 
 impl LoadedText {

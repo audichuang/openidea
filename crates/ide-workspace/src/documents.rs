@@ -158,6 +158,7 @@ struct DocState {
     encoding: String,
     has_bom: bool,
     native_to_ascii: bool,
+    properties_source_has_nul: Option<bool>,
     read_only: bool,
     large: bool,
     editorconfig: Option<EditorConfigProps>,
@@ -217,7 +218,8 @@ impl DocState {
     /// The buffer matches the file on disk again, read or written at `mtime`. `hash` is of
     /// the bytes that were decoded or written, never of a second read, which could see an
     /// external write the buffer does not hold.
-    fn synced(&mut self, mtime: f64, hash: Option<blake3::Hash>) {
+    fn synced(&mut self, mtime: f64, hash: Option<blake3::Hash>, properties_source_has_nul: Option<bool>) {
+        self.properties_source_has_nul = properties_source_has_nul;
         self.disk_mtime = mtime;
         self.disk_len = disk_len(&self.path);
         self.disk_hash = hash;
@@ -292,12 +294,12 @@ fn turned_binary(st: &DocState, loaded: &ide_vfs::LoadedText) -> IdeResult<bool>
 
 /// fork: [`turned_binary`] leaves UTF-16 alone. Without a BOM, a decoded NUL code unit (an empty
 /// ZIP under a chosen or remembered UTF-16LE, #533) is binary, as a NUL byte is in other encodings.
-/// A buffer already holding NUL (a `\u0000` escape in properties, text opened on purpose) is text.
+/// When properties escapes are expanded, only literal NULs in the source count on either side.
 fn utf16_binary(st: &DocState, loaded: &ide_vfs::LoadedText) -> bool {
     loaded.encoding.starts_with("utf-16")
         && !loaded.has_bom
-        && loaded.text.contains('\0')
-        && !st.doc.text().contains('\0')
+        && loaded.properties_source_has_nul.unwrap_or_else(|| loaded.text.contains('\0'))
+        && !st.properties_source_has_nul.unwrap_or_else(|| st.doc.rope().chunks().any(|chunk| chunk.contains('\0')))
 }
 
 /// fork: whether `bytes` are UTF-8 text that `encoding` decodes to other text.
@@ -395,7 +397,7 @@ impl Documents {
                 let loaded = Self::load_as(&st.path, &st.encoding, enabled)?;
                 self.replace_locked(id, st, &loaded.text)?;
                 st.native_to_ascii = enabled;
-                st.synced(loaded.mtime_ms, loaded.content_hash);
+                st.synced(loaded.mtime_ms, loaded.content_hash, loaded.properties_source_has_nul);
                 Ok(())
             });
             if let Err(e) = result {
@@ -426,7 +428,7 @@ impl Documents {
             ide_vfs::load_text_as(path, encoding)?
         };
         if native_to_ascii {
-            loaded.text = ide_vfs::decode_properties_escapes(&loaded.text);
+            loaded.expand_properties_escapes();
         }
         Ok(loaded)
     }
@@ -476,7 +478,7 @@ impl Documents {
         let mut loaded =
             ide_vfs::load_text_bounded(path, configured_fallback(&defaults, path, editorconfig.as_ref()), max_bytes)?;
         if !loaded.binary && defaults.native_to_ascii_for(path) {
-            loaded.text = ide_vfs::decode_properties_escapes(&loaded.text);
+            loaded.expand_properties_escapes();
         }
         Ok(loaded)
     }
@@ -506,7 +508,7 @@ impl Documents {
         let fallback = configured_fallback(defaults, path, editorconfig);
         let mut loaded = ide_vfs::load_text_with_fallback(path, fallback)?;
         if !loaded.binary && defaults.native_to_ascii_for(path) {
-            loaded.text = ide_vfs::decode_properties_escapes(&loaded.text);
+            loaded.expand_properties_escapes();
         }
         Ok((loaded, false))
     }
@@ -637,6 +639,7 @@ impl Documents {
             encoding,
             has_bom,
             native_to_ascii: !loaded.binary && defaults.native_to_ascii_for(path),
+            properties_source_has_nul: loaded.properties_source_has_nul,
             read_only: !observed || !writable,
             large: loaded.large,
             editorconfig,
@@ -716,6 +719,7 @@ impl Documents {
             encoding: encoding.into(),
             has_bom,
             native_to_ascii: false,
+            properties_source_has_nul: None,
             read_only: true,
             large,
             editorconfig: None,
@@ -779,6 +783,7 @@ impl Documents {
             encoding: defaults.encoding.clone(),
             has_bom: defaults.encoding == "utf-8" && defaults.utf8_bom,
             native_to_ascii: false,
+            properties_source_has_nul: None,
             read_only: false,
             large: false,
             editorconfig: None,
@@ -1123,13 +1128,14 @@ impl Documents {
                 return Ok(());
             }
             let text = st.doc.text_for_save();
-            let (mtime, hash) = if st.native_to_ascii {
-                ide_vfs::save_properties_text(&st.path, &text)?
+            let (mtime, hash, properties_source_has_nul) = if st.native_to_ascii {
+                let (mtime, hash, nul) = ide_vfs::save_properties_text_with_source_nul(&st.path, &text)?;
+                (mtime, hash, Some(nul))
             } else {
                 let bytes = ide_vfs::encode(&text, &st.encoding, st.has_bom)?;
-                (ide_vfs::write_atomic(&st.path, &bytes)?, blake3::hash(&bytes))
+                (ide_vfs::write_atomic(&st.path, &bytes)?, blake3::hash(&bytes), None)
             };
-            st.synced(mtime, Some(hash));
+            st.synced(mtime, Some(hash), properties_source_has_nul);
             self.set_dirty(doc, st, false);
             if st.observed {
                 let text = st.doc.text();
@@ -1213,7 +1219,7 @@ impl Documents {
             st.ui_mode = ui_mode;
             st.editorconfig = if defaults.editorconfig { self.editorconfig.resolve(&st.path) } else { None };
             st.native_to_ascii = defaults.native_to_ascii_for(&st.path);
-            st.synced(mtime, Some(hash));
+            st.synced(mtime, Some(hash), None);
             self.set_dirty(doc, st, false);
             let info = Self::info(doc, st);
             if st.observed {
@@ -1441,7 +1447,7 @@ impl Documents {
                 st.encoding_chosen = true;
                 st.has_bom = loaded.has_bom;
                 self.replace_locked(doc, st, &loaded.text)?;
-                st.synced(loaded.mtime_ms, loaded.content_hash);
+                st.synced(loaded.mtime_ms, loaded.content_hash, loaded.properties_source_has_nul);
                 // Reloading is not an edit: the buffer matches the file again.
                 self.set_dirty(doc, st, false);
                 return Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom });
@@ -1521,7 +1527,7 @@ impl Documents {
             st.has_bom = loaded.has_bom;
             st.encoding_unsaved = false;
             self.replace_locked(doc, st, &loaded.text)?;
-            st.synced(loaded.mtime_ms, loaded.content_hash);
+            st.synced(loaded.mtime_ms, loaded.content_hash, loaded.properties_source_has_nul);
             self.set_dirty(doc, st, false);
             self.announce_encoding(doc, st, before);
             Ok(())
@@ -1677,7 +1683,7 @@ impl Documents {
         let ec_eol = st.editorconfig.as_ref().and_then(|ec| ec.end_of_line);
         st.doc.set_line_ending(ec_eol.unwrap_or_else(|| LineEnding::detect(&loaded.text)));
         self.replace_locked(id, st, &loaded.text)?;
-        st.synced(loaded.mtime_ms, loaded.content_hash);
+        st.synced(loaded.mtime_ms, loaded.content_hash, loaded.properties_source_has_nul);
         self.announce_encoding(id, st, before);
         Ok(true)
     }
