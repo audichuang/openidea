@@ -17,7 +17,7 @@ const MAX_LISTED = 10;
 const PAYLOAD_CAP = "256 MiB";
 /** Confirm before writing the clipboard when copying more than 30 files or any carried file over 10 MiB. */
 const COPY_CONFIRM_FILES = 30;
-const COPY_CONFIRM_FILE_BYTES = 10 * 1024 * 1024;
+export const COPY_CONFIRM_FILE_BYTES = 10 * 1024 * 1024;
 
 export function needsCopyConfirm(result: Pick<ClipCopyResult, "files" | "largestFileBytes">): boolean {
   return result.files > COPY_CONFIRM_FILES || (result.largestFileBytes ?? 0) > COPY_CONFIRM_FILE_BYTES;

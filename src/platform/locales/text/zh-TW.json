@@ -9544,5 +9544,22 @@
   "GitHub CLI has multiple signed-in accounts. If Git uses gh for HTTPS credentials, check the remote URL or choose an account with access in GitHub settings, then retry.": "GitHub CLI 登入了多個帳號。如果 Git 透過 gh 取得 HTTPS 憑證，請檢查遠端 URL，或在 GitHub 設定中選擇有權限的帳號後重試。",
   "GitHub Settings": "GitHub 設定",
   "Copy large selection?": "要複製大量內容嗎？",
-  "Files to copy: {files}, largest file: {largest}. Copy to the clipboard?": "要複製的檔案：{files}，最大檔案：{largest}。是否複製到剪貼簿？"
+  "Files to copy: {files}, largest file: {largest}. Copy to the clipboard?": "要複製的檔案：{files}，最大檔案：{largest}。是否複製到剪貼簿？",
+  "{files} files · {size} · ≈{tokens} tokens": "{files} 個檔案 · {size} · ≈{tokens} tokens",
+  "(estimate; still reading folders)": "（估算；仍在讀取資料夾）",
+  "(estimate, file content only)": "（估算，只計檔案內容）",
+  "Files to copy": "要複製的檔案",
+  "cache": "快取",
+  "ignored": "已忽略",
+  "over size limit": "超過大小上限",
+  "non-text": "非文字",
+  "reading…": "讀取中…",
+  "Scanning…": "掃描中…",
+  "Change Destination": "變更目的地",
+  "Change Destination…": "變更目的地…",
+  "Path in the destination": "目的地中的路徑",
+  "Enter a path inside the destination.": "請輸入目的地內的路徑。",
+  "Enter a file path.": "請輸入檔案路徑。",
+  "Reset Destinations": "重設目的地",
+  "Include {name} in the copy": "將 {name} 納入複製"
 }

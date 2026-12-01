@@ -47,7 +47,7 @@ async fn restore_reloads_the_file_in_other_open_projects() {
     b.documents.edit(idb, 0, prefix("// b ")).unwrap();
 
     let text = "// file: x.txt\nrestored\n".to_string();
-    let preview = clip_paste_preview(&host, "wa", text, None, None, false, vec![]).await.unwrap();
+    let preview = clip_paste_preview(&host, "wa", text, None, None, false, vec![], vec![]).await.unwrap();
     clip_paste_apply(&host, "wa", ClipPasteApply { id: preview.id, overwrite: vec![0], ..Default::default() })
         .await
         .unwrap();
@@ -88,7 +88,7 @@ async fn restored_utf8_replaces_a_remembered_single_byte_encoding() {
 
     for name in ["open.txt", "closed.txt"] {
         let text = format!("// file: {name}\ncafé\n");
-        let preview = clip_paste_preview(&host, "wa", text, None, None, false, vec![]).await.unwrap();
+        let preview = clip_paste_preview(&host, "wa", text, None, None, false, vec![], vec![]).await.unwrap();
         clip_paste_apply(&host, "wa", ClipPasteApply { id: preview.id, overwrite: vec![0], ..Default::default() })
             .await
             .unwrap();

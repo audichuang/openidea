@@ -725,8 +725,10 @@ pub fn copy_in_with(
 pub struct ClipPasteFile {
     /// Index within its kind (creates / deletes), used to leave it out.
     pub index: u32,
-    /// The path in the payload.
+    /// Where it lands, relative to its destination root.
     pub path: String,
+    /// The entry path as the payload spells it, which a [`ClipPasteRemap`] names (`None` for a deletion).
+    pub source: Option<String>,
     /// Absolute target, when it resolves.
     pub target: Option<String>,
     /// `create`, `overwrite`, `delete` or `skip`.
@@ -923,6 +925,32 @@ pub fn paste_preview_into(
     repos: &[PathBuf],
     settings: &Settings,
 ) -> IdeResult<ClipPastePreview> {
+    paste_preview_remapped(dest, repo, content_roots, text, adjust_paths, repos, &[], settings)
+}
+
+/// A destination the user chose in the paste dialog: the payload entry `from` (its path as the payload
+/// spells it, [`ClipPasteFile::source`]) lands at `to`, relative to the destination root, whatever
+/// labels or the restore base say. Deletions have no source and stay where they resolve.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipPasteRemap {
+    pub from: String,
+    pub to: String,
+}
+
+/// [`paste_preview_into`] with the dialog's destination changes. A remapped path is still sanitised
+/// and checked by the import planner: one leaving the destination or naming `.git` is skipped.
+#[allow(clippy::too_many_arguments)]
+pub fn paste_preview_remapped(
+    dest: &Path,
+    repo: Option<&Path>,
+    content_roots: &[PathBuf],
+    text: &str,
+    adjust_paths: bool,
+    repos: &[PathBuf],
+    remaps: &[ClipPasteRemap],
+    settings: &Settings,
+) -> IdeResult<ClipPastePreview> {
     let opts = RunOptions::default();
     // The copy side caps the LF length; a CRLF pipe adds a byte per line (about 1.3% on wrapped
     // Base64) that must not push a payload that fit over the cap.
@@ -989,8 +1017,8 @@ pub fn paste_preview_into(
         CanonicalRootId::new(r).map_or_else(|_| r.starts_with(dest), |id| id.path().starts_with(&project_root))
     };
     let mut mapping = match suggestion.as_ref().filter(|_| adjust_paths) {
-        Some(s) => ImportMapping::from_restore_base(s, primary),
-        None => ImportMapping::with_primary(primary),
+        Some(s) => ImportMapping::from_restore_base(s, primary.clone()),
+        None => ImportMapping::with_primary(primary.clone()),
     };
     let mut roots = vec![dest.to_path_buf()];
     roots.extend(mapping.map_root_labels(dest, &others).map_err(err)?);
@@ -1035,13 +1063,34 @@ pub fn paste_preview_into(
             roots.push(repo.clone());
         }
     }
-    let plan = transfer::plan_import_with(text, header, &roots, &mapping, &opts).map_err(err)?;
+    for r in remaps {
+        let to = r.to.replace('\\', "/");
+        let absolute = to.starts_with('/') || to.as_bytes().get(1) == Some(&b':');
+        if absolute || to.split('/').any(|seg| seg == "..") {
+            return Err(IdeError::invalid(format!("{} is not a folder inside {}", r.to, dest.display())));
+        }
+    }
+    let entries = ide_clip::format::parse_clipboard(text, header);
+    // A deletion keeps its own place: moving one would delete a file the payload never named.
+    let movable: HashSet<&str> = entries
+        .iter()
+        .filter(|e| !e.change_types.contains(&ide_clip::format::ChangeType::Deleted))
+        .map(|e| e.path.as_str())
+        .collect();
+    for r in remaps {
+        if movable.contains(r.from.as_str()) {
+            mapping.map_entry(r.from.clone(), primary.clone(), Some(r.to.trim_end_matches('/').to_string()));
+        }
+    }
+    let sources: Vec<String> = entries.iter().map(|e| e.path.clone()).collect();
+    let (plan, ordinals) = transfer::plan_import_parsed_with(entries, &roots, &mapping, &opts).map_err(err)?;
     let restore = plan.restore_plan();
     let mut files = Vec::new();
     for (i, op) in restore.create_operations.iter().enumerate() {
         files.push(ClipPasteFile {
             index: n(i),
             path: op.relative_path.clone(),
+            source: ordinals.get(i).and_then(|&e| sources.get(e)).cloned(),
             target: Some(op.absolute_path.to_string_lossy().into_owned()),
             action: if op.existed { "overwrite" } else { "create" }.into(),
             reason: None,
@@ -1052,6 +1101,7 @@ pub fn paste_preview_into(
         files.push(ClipPasteFile {
             index: n(i),
             path: op.relative_path.clone(),
+            source: None,
             target: Some(op.absolute_path.to_string_lossy().into_owned()),
             action: "delete".into(),
             reason: None,
@@ -1062,6 +1112,7 @@ pub fn paste_preview_into(
         files.push(ClipPasteFile {
             index: n(i),
             path: op.relative_path.clone().unwrap_or_else(|| op.raw_path.clone()),
+            source: Some(op.raw_path.clone()),
             target: None,
             action: "skip".into(),
             reason: Some(op.reason.as_str().to_string()),
@@ -1360,6 +1411,208 @@ pub fn paste_branch_series(repo: &Path, text: &str, name: &str, on_head: bool) -
 }
 
 // ---------------------------------------------------------------------------
+// Copy picker
+
+/// Folders the copy picker lists unticked and unopened: build output, dependencies and caches.
+const CACHE_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "build",
+    "dist",
+    "out",
+    ".gradle",
+    ".next",
+    ".nuxt",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".pytest_cache",
+    ".cache",
+    "coverage",
+];
+
+/// One row of the copy picker: a file, or a folder with what is below it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipScanNode {
+    pub path: PathBuf,
+    pub name: String,
+    pub dir: bool,
+    /// Raw bytes (a folder: every file below it).
+    pub size: f64,
+    /// Files below a folder (1 for a file).
+    pub files: u32,
+    /// [`ide_clip::stats::estimate_tokens`] of the text content (0 for a non-text, oversized or
+    /// collapsed entry): the copy notification's estimator without the headers.
+    pub tokens: f64,
+    /// `cache` or `ignored`: unticked until the user ticks it.
+    pub excluded: Option<String>,
+    /// `overLimit` (over the text size limit: copied as a size placeholder) or `nonText`.
+    pub flag: Option<String>,
+    /// Listed without its children (a cache or ignored folder): scan it on its own to open it.
+    pub collapsed: bool,
+    pub children: Vec<ClipScanNode>,
+}
+
+/// What the picker shows for `paths` (absolute, as the copy takes them). It skips what a folder copy
+/// never takes: `.git`, nested repositories, symlinked folders and what the ClipCode filter rules drop.
+/// Cache folders, and with `honor_ignore` those `.gitignore` ignores, come back collapsed with their
+/// size and file count only; a selected path itself is never excluded.
+pub fn copy_scan(
+    project: &Path,
+    content_roots: &[PathBuf],
+    paths: &[PathBuf],
+    honor_ignore: bool,
+    settings: &Settings,
+    cancel: &ide_core::CancellationToken,
+) -> IdeResult<Vec<ClipScanNode>> {
+    let scan = Scan { project, content_roots, honor_ignore, settings, cancel };
+    let mut out = Vec::new();
+    for p in paths {
+        let meta = std::fs::metadata(p)?;
+        let name = p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+        out.push(if meta.is_dir() { scan.dir(p, name)? } else { scan.file(p, name, meta.len(), false) });
+    }
+    Ok(out)
+}
+
+struct Scan<'a> {
+    project: &'a Path,
+    content_roots: &'a [PathBuf],
+    honor_ignore: bool,
+    settings: &'a Settings,
+    cancel: &'a ide_core::CancellationToken,
+}
+
+impl Scan<'_> {
+    /// The path the filter rules see: project-relative, `<root name>/…` under another content root,
+    /// else absolute (the payload's spelling).
+    fn wire(&self, p: &Path) -> String {
+        let rel = if let Ok(r) = p.strip_prefix(self.project) {
+            r.to_path_buf()
+        } else if let Some((root, r)) =
+            self.content_roots.iter().find_map(|root| Some((root, p.strip_prefix(root).ok()?)))
+        {
+            root.file_name().map_or_else(|| r.to_path_buf(), |n| Path::new(n).join(r))
+        } else {
+            p.to_path_buf()
+        };
+        rel.to_string_lossy().replace('\\', "/")
+    }
+
+    fn filtered(&self, p: &Path, dir: bool) -> bool {
+        let s = self.settings;
+        if !s.use_filters {
+            return false;
+        }
+        let (wire, abs) = (self.wire(p), p.to_string_lossy());
+        if dir {
+            s.use_exclude_filters && ide_clip::filter::directory_excluded(&wire, &s.filter_rules, Some(&abs))
+        } else {
+            !ide_clip::filter::file_matches_filters(
+                &wire,
+                &s.filter_rules,
+                s.use_include_filters,
+                s.use_exclude_filters,
+                Some(&abs),
+            )
+        }
+    }
+
+    fn file(&self, p: &Path, name: String, size: u64, ignored: bool) -> ClipScanNode {
+        let (tokens, flag) = if size > self.settings.max_text_file_bytes() {
+            (0, Some("overLimit"))
+        } else {
+            match ide_clip::fsutil::read_text_file(p) {
+                Ok(Some(text)) => (ide_clip::stats::estimate_tokens(&text), None),
+                _ => (0, Some("nonText")),
+            }
+        };
+        ClipScanNode {
+            path: p.to_path_buf(),
+            name,
+            size: size as f64,
+            files: 1,
+            tokens: tokens as f64,
+            excluded: ignored.then(|| "ignored".into()),
+            flag: flag.map(Into::into),
+            ..Default::default()
+        }
+    }
+
+    fn dir(&self, p: &Path, name: String) -> IdeResult<ClipScanNode> {
+        if self.cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let mut node = ClipScanNode { path: p.to_path_buf(), name, dir: true, ..Default::default() };
+        for e in ide_vfs::read_dir(p, &[])? {
+            let path = e.path.to_path_buf();
+            let child = match (e.kind, e.target_kind) {
+                (ide_vfs::EntryKind::Dir, _) => {
+                    // A folder copy never enters these (`transfer::select`).
+                    if e.name == ".git" || path.join(".git").exists() || self.filtered(&path, true) {
+                        continue;
+                    }
+                    let excluded = if CACHE_DIRS.contains(&e.name.as_str()) {
+                        Some("cache")
+                    } else {
+                        (self.honor_ignore && e.ignored).then_some("ignored")
+                    };
+                    match excluded {
+                        Some(why) => self.collapsed(&path, e.name, why),
+                        None => self.dir(&path, e.name)?,
+                    }
+                }
+                // A symlinked folder is not followed by a folder copy.
+                (ide_vfs::EntryKind::Symlink, Some(ide_vfs::EntryKind::Dir)) => continue,
+                _ => {
+                    if self.filtered(&path, false) {
+                        continue;
+                    }
+                    let ignored = self.honor_ignore && e.ignored;
+                    self.file(&path, e.name, e.size, ignored)
+                }
+            };
+            if child.dir && child.files == 0 && !child.collapsed {
+                continue;
+            }
+            node.size += child.size;
+            node.files += child.files;
+            node.tokens += child.tokens;
+            node.children.push(child);
+        }
+        Ok(node)
+    }
+
+    /// A folder listed by its size and file count only (stat, no content read).
+    fn collapsed(&self, p: &Path, name: String, why: &str) -> ClipScanNode {
+        let mut node = ClipScanNode {
+            path: p.to_path_buf(),
+            name,
+            dir: true,
+            excluded: Some(why.into()),
+            collapsed: true,
+            ..Default::default()
+        };
+        let walk = ide_clip::fsutil::list_files_recursive(p, |d| {
+            !(d.file_name() == Some(".git".as_ref()) || d.join(".git").exists())
+        });
+        for item in walk {
+            if self.cancel.is_cancelled() {
+                break;
+            }
+            if let ide_clip::fsutil::WalkItem::File(f) = item
+                && let Ok(m) = std::fs::metadata(&f)
+            {
+                node.size += m.len() as f64;
+                node.files += 1;
+            }
+        }
+        node
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Commands
 
 /// The clipboard text for `source` (file or commit payload); the UI writes it. `non_text`
@@ -1376,10 +1629,30 @@ pub async fn clip_copy(
     blocking(move || copy_in_with(&project.root, &project.content_roots(), source, &settings, non_text)).await
 }
 
+/// The copy picker's tree for `paths` ([`copy_scan`]); cancellable through `request`.
+#[command(trust = trusted)]
+pub async fn clip_copy_scan(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    paths: Vec<PathBuf>,
+    honor_ignore: bool,
+) -> IdeResult<Vec<ClipScanNode>> {
+    let project = host.project(window)?;
+    let settings = clip_settings(&project.settings.effective().vcs.clip_code);
+    let cancel = host.begin_request(request);
+    let result =
+        blocking(move || copy_scan(&project.root, &project.content_roots(), &paths, honor_ignore, &settings, &cancel))
+            .await;
+    host.end_request(request);
+    result
+}
+
 /// Plans pasting `text`: files restore under `dest` (default: the project root),
 /// commits replay into `repo` (the selected repository; default: `dest`'s). Nothing
 /// is written; `repos` take the `<repo>/` prefixes of a payload copied from several
 /// repositories.
+#[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
 pub async fn clip_paste_preview(
     host: &Host,
@@ -1389,6 +1662,7 @@ pub async fn clip_paste_preview(
     repo: Option<PathBuf>,
     adjust_paths: bool,
     repos: Vec<PathBuf>,
+    #[default] remaps: Vec<ClipPasteRemap>,
 ) -> IdeResult<ClipPastePreview> {
     let project = host.project(window)?;
     let settings = clip_settings(&project.settings.effective().vcs.clip_code);
@@ -1397,7 +1671,7 @@ pub async fn clip_paste_preview(
         // The project's other roots resolve their labels only when restoring into the project itself.
         // Missing ones too: their labels must not fall through to `dest`.
         let content_roots = if same_dir(dest, &project.root) { project.declared_content_roots() } else { Vec::new() };
-        paste_preview_into(dest, repo.as_deref(), &content_roots, &text, adjust_paths, &repos, &settings)
+        paste_preview_remapped(dest, repo.as_deref(), &content_roots, &text, adjust_paths, &repos, &remaps, &settings)
     })
     .await
 }
@@ -1471,6 +1745,7 @@ pub async fn clip_paste_branch_series(
 ide_command::domain!(
     clip:
     clip_copy,
+    clip_copy_scan,
     clip_copy_branch_series,
     clip_paste_apply,
     clip_paste_branch_series,

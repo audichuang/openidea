@@ -35,6 +35,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       clipCopy: (source: unknown) => ({ source }),
       clipPastePreview: (...preview: unknown[]) => ({ preview }),
+      fsEntryKind: (entryKind: string) => ({ entryKind }),
     },
   };
 });
@@ -71,13 +72,15 @@ describe("ClipCode: Copy to Clipboard without an argument", () => {
   it("copies the focused editor's file", async () => {
     activePath = "/p/a.txt";
     await executeAction("clip.copyFiles");
-    expect(call).toHaveBeenCalledWith({ source: { kind: "files", paths: ["/p/a.txt"] } });
+    // One file copies at once; only a folder or several paths open the picker first.
+    expect(call).toHaveBeenCalledWith({ entryKind: "/p/a.txt" });
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith({ source: { kind: "files", paths: ["/p/a.txt"] } }));
   });
 
   it("prefers the paths it was given", async () => {
     activePath = "/p/a.txt";
     await executeAction("clip.copyFiles", ["/p/b.txt"]);
-    expect(call).toHaveBeenCalledWith({ source: { kind: "files", paths: ["/p/b.txt"] } });
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith({ source: { kind: "files", paths: ["/p/b.txt"] } }));
   });
 
   it("says so when there is no file either", async () => {
@@ -130,7 +133,7 @@ describe("ClipCode: Paste and Restore Files destination", () => {
     await executeAction("clip.paste");
     await vi.waitFor(() =>
       expect(call).toHaveBeenCalledWith({
-        preview: ["// file: repo/src/a.ts\na\n", "/m", "/m/other", false, ["/m/repo", "/m/other"]],
+        preview: ["// file: repo/src/a.ts\na\n", "/m", "/m/other", false, ["/m/repo", "/m/other"], []],
       }),
     );
   });
