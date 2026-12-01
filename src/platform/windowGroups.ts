@@ -27,8 +27,6 @@ export async function selectWindowTab(label: string) {
 }
 
 export async function cycleWindowTab(forward: boolean) {
-  // macOS: AppKit may have changed the group since the last refresh.
-  await refreshWindowGroup();
   const tabs = useWindowGroup.getState().tabs;
   if (tabs.length < 2) return;
   const index = tabs.findIndex((tab) => tab.current);
