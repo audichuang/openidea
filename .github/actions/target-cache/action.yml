@@ -15,6 +15,9 @@ inputs:
   workdir:
     description: Directory holding the workspace and its target/.
     required: true
+  restore-previous-week:
+    description: Let a read-only run use last week's target until develop saves this week's clean build.
+    default: "false"
   token:
     description: Token with actions:write, used by save to delete superseded entries.
     default: ""
@@ -28,12 +31,18 @@ runs:
       id: key
       shell: bash
       working-directory: ${{ inputs.workdir }}
+      env:
+        RESTORE_PREVIOUS_WEEK: ${{ inputs.restore-previous-week }}
       run: |
-        # Week and rustc in the prefix: a new week or toolchain starts from a clean target instead
-        # of growing one forever with artifacts nothing uses any more.
+        # Each writer starts a new week cold so unused artifacts cannot grow forever.
         rustc_hash=$(rustc -vV | git hash-object --stdin | cut -c1-8)
-        prefix="tgt-${{ inputs.name }}-$RUNNER_OS-$(date -u +%G-%V)-$rustc_hash-"
+        family="tgt-${{ inputs.name }}-$RUNNER_OS"
+        prefix="$family-$(date -u +%G-%V)-$rustc_hash-"
         echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+        if [[ "$RESTORE_PREVIOUS_WEEK" == true ]]; then
+          previous_week=$(date -u -d '7 days ago' +%G-%V 2>/dev/null || date -u -v-7d +%G-%V)
+          echo "previous=$family-$previous_week-$rustc_hash-" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Look up target cache
       if: inputs.mode == 'restore'
@@ -43,7 +52,9 @@ runs:
       with:
         path: ${{ inputs.workdir }}/target
         key: ${{ steps.key.outputs.prefix }}${{ github.sha }}
-        restore-keys: ${{ steps.key.outputs.prefix }}
+        restore-keys: |
+          ${{ steps.key.outputs.prefix }}
+          ${{ steps.key.outputs.previous }}
         lookup-only: true
 
     - name: Download target cache
