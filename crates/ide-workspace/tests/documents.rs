@@ -2511,6 +2511,56 @@ fn undo_after_binary_replaced_a_utf16_document_keeps_it_unsaved() {
     }
 }
 
+fn utf16_properties(source: &str) -> (Fixture, PathBuf, ide_core::DocId) {
+    let f = fixture();
+    let path = f.root.join("messages.properties");
+    let mut defaults = f.docs.file_defaults();
+    defaults.native_to_ascii = true;
+    f.docs.set_file_defaults(defaults);
+    encoding_mappings(&f, &[("messages.properties", "utf-16le")]);
+    fs::write(&path, ide_vfs::encode(source, "utf-16le", false).unwrap()).unwrap();
+    let doc = f.docs.open(&path).unwrap();
+    assert_eq!(doc.encoding, "utf-16le");
+    assert!(!doc.has_bom);
+    (f, path, doc.id)
+}
+
+#[test]
+fn utf16_properties_reloads_a_new_escaped_nul() {
+    let (f, path, doc) = utf16_properties("value=plain");
+    fs::write(&path, ide_vfs::encode(r"value=new\u0000text", "utf-16le", false).unwrap()).unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    assert_eq!(f.docs.snapshot(doc).unwrap().text, "value=new\0text");
+}
+
+#[test]
+fn utf16_properties_with_an_escaped_nul_keeps_its_text_on_binary_replacement() {
+    let (f, path, doc) = utf16_properties(r"value=old\u0000text");
+    assert_eq!(f.docs.snapshot(doc).unwrap().text, "value=old\0text");
+    let zip = [&b"PK\x05\x06"[..], &[0; 18]].concat();
+    fs::write(&path, &zip).unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    assert_eq!(f.docs.snapshot(doc).unwrap().text, "value=old\0text");
+    assert!(f.events.lock().iter().any(|e| matches!(e, IdeEvent::DocDiskConflict { doc: id, .. } if *id == doc)));
+    assert_eq!(fs::read(path).unwrap(), zip);
+}
+
+#[test]
+fn utf16_properties_keeps_literal_nul_text_until_saved_as_escapes() {
+    let (f, path, doc) = utf16_properties("value=one\0two");
+    fs::write(&path, ide_vfs::encode("other=three\0four", "utf-16le", false).unwrap()).unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    assert_eq!(f.docs.snapshot(doc).unwrap().text, "other=three\0four");
+
+    f.docs.replace_all(doc, "value=new\0text").unwrap();
+    f.docs.save(doc).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), r"value=new\u0000text");
+    let zip = [&b"PK\x05\x06"[..], &[0; 18]].concat();
+    fs::write(&path, &zip).unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    assert_eq!(f.docs.snapshot(doc).unwrap().text, "value=new\0text");
+}
+
 /// fork: the UTF-16 guard above leaves a BOM-less UTF-16 document alone whose text already holds
 /// NUL: it was opened as text on purpose, as upstream's `turned_binary` decides for other encodings.
 #[test]
