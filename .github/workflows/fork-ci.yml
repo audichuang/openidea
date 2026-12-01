@@ -147,7 +147,26 @@ jobs:
           path: ${{ runner.temp }}/jbuild-maven-repository
           key: ${{ steps.jbuild-maven-cache.outputs.cache-primary-key }}
       # --timings: per-crate build times in target/cargo-timings, uploaded below.
-      - run: cargo nextest run --workspace --no-fail-fast --timings ${{ matrix.partition && format('--partition slice:{0}', matrix.partition) || '' }} ${{ matrix.threads && format('--test-threads {0}', matrix.threads) || '' }} ${{ matrix.filter && format('-E ''{0}''', matrix.filter) || '' }}
+      - name: Record the runner hardware and current load
+        shell: bash
+        run: |
+          sysctl hw.ncpu hw.memsize machdep.cpu.brand_string vm.swapusage
+          uptime
+          python3 - <<'SPEED'
+          from hashlib import sha256
+          from statistics import median
+          from time import monotonic
+          block = bytes(1024 * 1024)
+          durations = []
+          for repeat in range(3):
+              start = monotonic()
+              for i in range(512):
+                  sha256(block).digest()
+              durations.append(monotonic() - start)
+          print("SHA256 512 MiB median seconds:", median(durations))
+          SPEED
+      - id: workspace-suite
+        run: cargo nextest run --workspace --no-fail-fast --timings ${{ matrix.partition && format('--partition slice:{0}', matrix.partition) || '' }} ${{ matrix.threads && format('--test-threads {0}', matrix.threads) || '' }} ${{ matrix.filter && format('-E ''{0}''', matrix.filter) || '' }}
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
       # nextest skips doctests; ide-command's are its compile-fail tests (upstream's ci.yml).
       - if: runner.os == 'Linux'
@@ -203,6 +222,7 @@ jobs:
 
 
       - name: Verify the changed test can fail with the restored target
+        if: ${{ !cancelled() && (steps.workspace-suite.outcome == 'success' || steps.workspace-suite.outcome == 'failure') }}
         shell: bash
         run: |
           set +e
