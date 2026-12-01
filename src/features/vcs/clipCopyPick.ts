@@ -35,16 +35,19 @@ export interface PickTotals {
   tokens: number;
   /** Ticked folders whose content is still being read: their tokens are not counted yet. */
   unmeasured: number;
+  /** The largest ticked file (a folder not read yet counts whole: its largest file is no bigger). */
+  largest: number;
 }
 
 export function totals(roots: readonly ClipScanNode[], checked: ReadonlySet<string>): PickTotals {
-  const t: PickTotals = { files: 0, bytes: 0, tokens: 0, unmeasured: 0 };
+  const t: PickTotals = { files: 0, bytes: 0, tokens: 0, unmeasured: 0, largest: 0 };
   for (const l of roots.flatMap(leaves)) {
     if (!checked.has(l.path)) continue;
     t.files += l.files;
     t.bytes += l.size ?? 0;
     t.tokens += l.tokens ?? 0;
     if (l.collapsed) t.unmeasured++;
+    t.largest = Math.max(t.largest, l.size ?? 0);
   }
   return t;
 }
