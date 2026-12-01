@@ -3,7 +3,7 @@ import type { ClipPasteFile, ClipScanNode } from "@/bindings";
 import { defaultChecked, graft, pathsToCopy, totals } from "../clipCopyPick";
 import { buildPasteTree } from "../clipPasteTree";
 import { remapsFor } from "../clip";
-import { destinationFolder, destinationInput } from "../ClipDestinationDialog";
+import { chosenFolder, destinationFolder, destinationInput } from "../ClipDestinationDialog";
 
 const file = (path: string, size: number, tokens: number, extra: Partial<ClipScanNode> = {}): ClipScanNode => ({
   path,
@@ -46,13 +46,13 @@ describe("copy picker selection", () => {
     expect([...checked].sort()).toEqual(["/p/app/src/a.ts", "/p/app/src/b.ts"]);
     // The fully ticked folder goes whole; the folder holding unticked caches goes by its ticked children.
     expect(pathsToCopy([app], checked)).toEqual(["/p/app/src"]);
-    expect(totals([app], checked)).toEqual({ files: 2, bytes: 30, tokens: 10, unmeasured: 0 });
+    expect(totals([app], checked)).toEqual({ files: 2, bytes: 30, tokens: 10, unmeasured: 0, largest: 20 });
   });
 
   it("copies a folder whose every leaf is ticked as the folder itself", () => {
     const all = new Set(["/p/app/src/a.ts", "/p/app/src/b.ts", "/p/app/node_modules", "/p/app/.env"]);
     expect(pathsToCopy([app], all)).toEqual(["/p/app"]);
-    expect(totals([app], all)).toMatchObject({ files: 33, bytes: 935, unmeasured: 1 });
+    expect(totals([app], all)).toMatchObject({ files: 33, bytes: 935, unmeasured: 1, largest: 900 });
     const partial = new Set(["/p/app/src/a.ts"]);
     expect(pathsToCopy([app], partial)).toEqual(["/p/app/src/a.ts"]);
   });
@@ -104,6 +104,12 @@ describe("paste Change Destination", () => {
     expect(destinationInput("/elsewhere/x", "/w")).toBeNull();
     expect(destinationInput("../x", "/w")).toBeNull();
     expect(destinationInput("D:/x", "C:/w")).toBeNull();
+    // A chosen folder is a real path: not trimmed; a Windows root compares without case.
+    expect(chosenFolder("/w/Reports ", "/w")).toBe("Reports ");
+    expect(chosenFolder("c:\\W\\lib", "C:\\w")).toBe("lib");
+    expect(chosenFolder("/W/lib", "/w")).toBeNull();
+    expect(chosenFolder("/w", "/w")).toBe("");
+    expect(chosenFolder("/wx/lib", "/w")).toBeNull();
     // The folder a new-folder note names: a file's parent, a folder itself.
     expect(destinationFolder("lib/x/a.ts", true)).toBe("lib/x");
     expect(destinationFolder("a.ts", true)).toBe("");

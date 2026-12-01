@@ -259,9 +259,16 @@ describe("copyClip large-selection confirmation", () => {
 
   it("a copy confirmed in the picker is not asked again, however large", async () => {
     call.mockResolvedValueOnce(result("PICKED", summary(), { files: 31, largestFileBytes: 12 * 1024 * 1024 }));
-    await expect(copyClip(source, true)).resolves.toBe(true);
+    await expect(copyClip(source, { files: 31, largest: 12 * 1024 * 1024 })).resolves.toBe(true);
     expect(confirm).not.toHaveBeenCalled();
     expect(copied).toHaveBeenCalledWith("PICKED");
+  });
+
+  it("a copy that grew past what the picker showed is asked again", async () => {
+    call.mockResolvedValueOnce(result("GREW", summary(), { files: 40, largestFileBytes: 100 }));
+    confirm.mockResolvedValueOnce(true);
+    await expect(copyClip(source, { files: 31, largest: 100 })).resolves.toBe(true);
+    expect(confirm).toHaveBeenCalledOnce();
   });
 
   it("Continue writes the clipboard and notifies as usual", async () => {
