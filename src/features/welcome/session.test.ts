@@ -197,6 +197,31 @@ describe("reopenLastProject", () => {
     expect(localStorage.getItem("openidea.session.openProject")).toBeNull();
   });
 
+  it("keeps the replacement project's session when a cancelled local reopen fails", async () => {
+    let failOpen!: () => void;
+    openProject.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          failOpen = () => reject(new Error("folder no longer exists"));
+        }),
+    );
+    provideStartupLaunch(Promise.resolve());
+    const stopTracking = trackSession();
+    try {
+      const reopening = reopenLastProject();
+      await flush();
+      cancelReopen();
+      useProject.setState({ project: { root: "/p/next" } as never });
+      failOpen();
+      await reopening;
+      expect(useProject.getState().project?.root).toBe("/p/next");
+      expect(lastSessionProject()).toBe("/p/next");
+      expect(sessionStorage.getItem("openidea.window.project")).toBe("/p/next");
+    } finally {
+      stopTracking();
+    }
+  });
+
   it("keeps a project the user opened after cancelling", async () => {
     let resolveOpen!: () => void;
     openProject.mockImplementation(
