@@ -357,6 +357,11 @@ jobs:
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
         run: |
           cargo test --workspace --no-run --locked --offline --message-format=json | node .github/actions/target-cache/artifacts.mjs record "$RUNNER_TEMP/target-artifacts.jsonl"
+          # The standalone Compose test uses a different Cargo feature graph from --workspace.
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cargo test -p ide-host --test remote_daemon --no-run --locked --offline --message-format=json |
+              node .github/actions/target-cache/artifacts.mjs record "$RUNNER_TEMP/target-artifacts.jsonl"
+          fi
           node .github/actions/target-cache/artifacts.mjs report target "$RUNNER_TEMP/target-artifacts.jsonl"
       - if: github.ref == 'refs/heads/develop' && steps.artifacts.outcome == 'success' && !cancelled() && (!matrix.partition || matrix.partition == '1/3')
         uses: ./.github/actions/target-cache
