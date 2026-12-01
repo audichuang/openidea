@@ -313,13 +313,13 @@ fn network_args(r: &Repo) -> Vec<String> {
     NETWORK_STAT_CONFIG.iter().flat_map(|(key, value)| ["-c".to_owned(), format!("{key}={value}")]).collect()
 }
 
-/// Runs `git status`; when rename detection needs a blob that cannot be fetched (Restricted Mode
-/// sets `GIT_NO_LAZY_FETCH`, or the promisor remote is unreachable), retries once without it.
-/// The message is stable because `cli::command` pins `LC_ALL=C`.
-/// fork: never lazily fetched, trusted or not: a background refresh must not wait on the network (#60).
+/// Background status may detect renames from local blobs, but must not fetch missing ones.
+/// Older Git ignores `GIT_NO_LAZY_FETCH`, so deny transports for this command too.
+/// The promisor diagnostic is stable because `cli::command` pins `LC_ALL=C`.
 fn run_status(r: &Repo, mut args: Vec<&str>) -> IdeResult<crate::cli::Output> {
     let [no_locks] = read_only();
-    let env = [no_locks, ("GIT_NO_LAZY_FETCH", std::ffi::OsStr::new("1"))];
+    let env =
+        [no_locks, ("GIT_NO_LAZY_FETCH", std::ffi::OsStr::new("1")), ("GIT_ALLOW_PROTOCOL", std::ffi::OsStr::new(""))];
     let out = crate::cli::run_raw_env(r.root(), &args, None, &env)?;
     if out.code == Some(0) {
         return Ok(out);
