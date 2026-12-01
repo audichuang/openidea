@@ -399,6 +399,24 @@ pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
         let (anchor, new_window) = (window(anchor)?, window(new_window)?);
         crate::macos::add_tabs(app, &anchor, &[anchor.clone(), new_window.clone()], &new_window)?;
         sync(app);
+        // Joining a fullscreen group, the new tab enters the Space with a transition of its own
+        // that ends just before `resized` fills it, so that fill is skipped and the tab keeps its
+        // windowed size: fill it once the transition has settled.
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            for _ in 0..crate::macos::TRANSITION_WAIT.as_millis() / 100 {
+                if !crate::macos::group_fullscreen_transition(new_window.app_handle(), &new_window) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            let window = new_window.clone();
+            let _ = new_window.run_on_main_thread(move || {
+                if !window.state::<WindowsState>().quitting() {
+                    crate::macos::match_tab_frames(&window);
+                }
+            });
+        });
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
