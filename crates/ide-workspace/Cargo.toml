@@ -12,8 +12,7 @@ ide-text.workspace = true
 ide-vfs.workspace = true
 ide-vcs.workspace = true
 serde.workspace = true
-# History revision keys include the on-disk timestamp across index rewrites.
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde_json.workspace = true
 specta.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
