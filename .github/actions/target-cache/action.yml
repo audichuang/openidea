@@ -35,6 +35,7 @@ runs:
         RESTORE_PREVIOUS_WEEK: ${{ inputs.restore-previous-week }}
       run: |
         # Each writer starts a new week cold so unused artifacts cannot grow forever.
+        date() { /bin/date -v+7d "$@"; }
         rustc_hash=$(rustc -vV | git hash-object --stdin | cut -c1-8)
         family="tgt-${{ inputs.name }}-$RUNNER_OS"
         prefix="$family-$(date -u +%G-%V)-$rustc_hash-"
