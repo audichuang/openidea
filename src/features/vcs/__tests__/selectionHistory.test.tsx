@@ -213,6 +213,31 @@ describe("History for Selection tab", () => {
     expect(vcsBlockHistoryRevisionsAt).not.toHaveBeenCalled();
   });
 
+  it("opens a legacy fork summary and fetches its next diff by revision index", async () => {
+    remoteSession.mockReturnValue({
+      commands: ["vcs_block_history_summary", "vcs_block_history_revisions", "vcs_block_history_revisions_at"],
+    });
+    const prefix = [first, second, revision("c", "Third", "before", "after"), revision("d", "Fourth", "a", "b")];
+    const fifth = revision("e", "Fifth", "old", "new");
+    const revisions = [...prefix, fifth].map(({ id, shortId, author, email, timeMs, summary }) => ({
+      id,
+      shortId,
+      author,
+      email,
+      timeMs,
+      summary,
+    }));
+    vcsBlockHistorySummary.mockReturnValue(ok({ anchor, head: history.head, revisions, diffs: prefix }));
+    vcsBlockHistoryRevisions.mockReturnValue(ok([fifth]));
+    open({ path: "/p/src/a.txt", lines: [1, 2], text: TEXT });
+    expect(await screen.findAllByText("Shout three")).toHaveLength(1);
+    expect(screen.getByTestId("diff").textContent).toContain("aaaaaaa: TWO");
+    fireEvent.click(screen.getByText("Fifth"));
+    await waitFor(() => expect(screen.getByTestId("diff").textContent).toContain("eeeeeee: new"));
+    expect(vcsBlockHistoryRevisions).toHaveBeenCalledWith(expect.any(Number), "/p/src/a.txt", anchor, 4, [fifth.id]);
+    expect(vcsBlockHistoryRevisionsAt).not.toHaveBeenCalled();
+  });
+
   it("says why there is nothing to show", async () => {
     vcsBlockHistorySummary.mockReturnValue(ok({ anchor: null, head: null, diffs: [], rest: [] }));
     const { unmount } = open({ path: "/p/a.txt", lines: [0, 0], text: "new\n" });
