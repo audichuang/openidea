@@ -50,6 +50,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 });
 vi.mock("@/workbench/messages", () => ({ ask: mocks.ask, showError: vi.fn() }));
 
+import { useProject } from "@/platform/project";
 import { provideNotificationService } from "@/workbench/contributions";
 import { pushTargets } from "../remoteUi";
 import { useVcs } from "../store";
@@ -97,16 +98,30 @@ beforeEach(() => {
 });
 
 describe("a push rejected because the remote has new commits", () => {
-  it("asks how to update, updates every repository and pushes again", async () => {
+  it("updates only the pushed repository before retrying", async () => {
     mocks.pushes = [REJECTED];
     mocks.ask.mockResolvedValue({ button: "rebase", checked: false });
     expect(await pushWithAutoUpdate(push, "main → origin/main", "/a")).toBe(true);
     expect(mocks.ask).toHaveBeenCalledTimes(1);
     expect(mocks.ask.mock.calls[0]![0].title).toBe("Push Rejected");
-    expect(kinds()).toEqual(["push", "pull:rebase", "pull:rebase", "push"]);
-    expect(mocks.ops.filter((o) => o.op.op === "pull").map((o) => o.repo)).toEqual(["/a", "/b"]);
+    expect(kinds()).toEqual(["push", "pull:rebase", "push"]);
+    expect(mocks.ops.filter((o) => o.op.op === "pull").map((o) => o.repo)).toEqual(["/a"]);
     // The chosen method becomes the update method; silent updates stay off.
     expect(mocks.settings).toEqual([["vcs.git.updateMethod", '"rebase"']]);
+  });
+
+  it("silently rebases only the selected repository after a rejection", async () => {
+    const previous = useProject.getState().settings;
+    useProject.setState({ settings: { vcs: { git: { autoUpdateOnPushRejected: true, updateMethod: "rebase" } } } });
+    try {
+      mocks.pushes = [REJECTED];
+      expect(await pushWithAutoUpdate(push, "", "/b")).toBe(true);
+      expect(mocks.ask).not.toHaveBeenCalled();
+      expect(kinds()).toEqual(["push", "pull:rebase", "push"]);
+      expect(mocks.ops.map(({ repo }) => repo)).toEqual(["/b", "/b", "/b"]);
+    } finally {
+      useProject.setState({ settings: previous });
+    }
   });
 
   it("keeps the chosen method while the push keeps being rejected, without asking again", async () => {
@@ -114,7 +129,7 @@ describe("a push rejected because the remote has new commits", () => {
     mocks.ask.mockResolvedValue({ button: "merge", checked: true });
     expect(await pushWithAutoUpdate(push, "", "/a")).toBe(true);
     expect(mocks.ask).toHaveBeenCalledTimes(1);
-    expect(kinds()).toEqual(["push", "pull:merge", "pull:merge", "push", "pull:merge", "pull:merge", "push"]);
+    expect(kinds()).toEqual(["push", "pull:merge", "push", "pull:merge", "push"]);
     expect(mocks.settings).toContainEqual(["vcs.git.autoUpdateOnPushRejected", "true"]);
   });
 
@@ -159,7 +174,7 @@ describe("a rejected push with a known divergence", () => {
     ];
     mocks.ask.mockResolvedValue({ button: "merge", checked: false });
     expect(await pushTargets([{ repo: "/a", op }])).toBe(true);
-    expect(kinds()).toEqual(["pushSelected", "pull:merge", "pull:merge", "pushSelected"]);
+    expect(kinds()).toEqual(["pushSelected", "pull:merge", "pushSelected"]);
     expect(mocks.ops.at(-1)?.op).toEqual(op);
     expect(notes.at(-1)).toMatchObject({
       title: "Pushed tag v1 to origin",
@@ -268,15 +283,16 @@ describe("push rounds", () => {
     { repo: "/c", op: push },
   ];
 
-  it("tries all selected roots and retries only rejections after updating the project once", async () => {
+  it("updates only the selected repositories and retries only the rejected pushes", async () => {
+    useVcs.setState({ roots: ["/a", "/b", "/c", "/d"] });
     mocks.pushes = [REJECTED, null, REJECTED];
     mocks.ask.mockImplementation(() => {
       expect(mocks.ops.map(({ repo }) => repo)).toEqual(["/a", "/b", "/c"]);
       return Promise.resolve({ button: "merge", checked: false });
     });
     expect(await pushTargets(targets)).toBe(true);
-    expect(mocks.ops.map(({ repo }) => repo)).toEqual(["/a", "/b", "/c", "/a", "/b", "/a", "/c"]);
-    expect(kinds()).toEqual(["push", "push", "push", "pull:merge", "pull:merge", "push", "push"]);
+    expect(mocks.ops.map(({ repo }) => repo)).toEqual(["/a", "/b", "/c", "/a", "/b", "/c", "/a", "/c"]);
+    expect(kinds()).toEqual(["push", "push", "push", "pull:merge", "pull:merge", "pull:merge", "push", "push"]);
   });
 
   it("reports partial failure and skips recovery if any repository has a different error", async () => {
@@ -299,7 +315,7 @@ describe("push rounds", () => {
     mocks.pullError = "Automatic merge failed";
     mocks.ask.mockResolvedValue({ button: "merge", checked: false });
     expect(await pushTargets(targets)).toBe(false);
-    expect(kinds()).toEqual(["push", "push", "push", "pull:merge", "pull:merge"]);
+    expect(kinds()).toEqual(["push", "push", "push", "pull:merge", "pull:merge", "pull:merge"]);
   });
 });
 

@@ -16,3 +16,5 @@
 
 - Clipboard (`pbpaste`) holds exactly the ticked files; the picker's tokens equal the payload's `estimate_tokens` minus header and `clipcode-root` lines, and the copy notification's `~tokens` equals the whole payload's.
 - After Restore, the files exist under the chosen folder on disk, the old layout's folder was not created, untouched files remain.
+- To check the Git integration switch, open a commit replay preview in a disposable repository, disable Git, then confirm. Compare HEAD and the payload file on disk. With Git still disabled, paste the same commit payload again, then restore a plain file. The first sequence checks confirmation of an existing preview; a fresh paste exercises a separate command.
+- To check branch action titles, keep A selected globally while the Git Log tab shows only B. Open the context menu of B’s local branch and read both ClipCode labels. Selecting B globally exercises a different menu path and can hide the issue.

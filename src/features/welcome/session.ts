@@ -149,6 +149,7 @@ export function lastSessionProject(): string | null {
 
 let attempted = false;
 let reopenEpoch = 0;
+let cancelRemoteReopen: (() => void) | null = null;
 
 /** Cancels an in-flight startup project reopen or remote connection and returns to the Welcome screen. */
 export function cancelReopen() {
@@ -161,6 +162,7 @@ export function cancelReopen() {
     useRemoteProgress.setState({ progress: null, location: null });
     useProject.setState({ opening: false, openingPath: null });
     if (isTauri()) void commands.remoteDisconnect().catch(() => {});
+    cancelRemoteReopen?.();
   }
 }
 
@@ -212,8 +214,15 @@ async function reopen(path: string) {
   useSession.setState({ reopening: path });
   try {
     const remote = await resolveRemoteLocation(path);
-    if (remote) await connectRemote(remote.target, remote.path);
-    else {
+    if (remote) {
+      if (reopenEpoch !== epoch) return;
+      // Disconnect invalidates the attempt, but its handshake can take until timeout to settle.
+      const cancelled = new Promise<void>((resolve) => {
+        cancelRemoteReopen = resolve;
+      });
+      await Promise.race([connectRemote(remote.target, remote.path), cancelled]);
+      if (reopenEpoch !== epoch) return;
+    } else {
       const project = await openProject(path);
       // Cancelled while opening: close it again unless the user has opened another project since.
       if (reopenEpoch !== epoch) {
@@ -225,9 +234,10 @@ async function reopen(path: string) {
     rememberSession(opened);
     windowProject(opened);
   } catch (e) {
+    if (reopenEpoch !== epoch) return;
     rememberSession(null);
     windowProject(null);
-    if (reopenEpoch !== epoch || isCancelled(e)) return;
+    if (isCancelled(e)) return;
     notifications().notify({
       level: "warning",
       title: `Cannot reopen ${name}`,
@@ -235,6 +245,7 @@ async function reopen(path: string) {
       key: "welcome.reopen",
     });
   } finally {
+    cancelRemoteReopen = null;
     if (reopenEpoch === epoch) useSession.setState({ reopening: null });
   }
 }

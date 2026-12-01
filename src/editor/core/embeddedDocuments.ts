@@ -29,7 +29,7 @@ export function activateEmbeddedDocuments() {
     if (s.settings !== prev.settings) manager.applySettings();
   });
   return {
-    dirty: () => [...manager.byPath.values()].some((model) => model.getMeta().dirty),
+    dirty: () => [...manager.byId.values()].some((model) => model.getMeta().dirty),
     // A refused document stays unsaved: callers (closing the window) must not go on as if saved.
     async save() {
       const refused = await manager.saveAll("explicit");
@@ -48,7 +48,7 @@ export function activateEmbeddedDocuments() {
       offColor();
       manager.stop();
       const results = await Promise.allSettled(
-        [...manager.byPath.values()].map(async (model) => {
+        [...manager.byId.values()].map(async (model) => {
           await model.sync.whenIdle();
           model.dispose();
           await ipcBackend.close(model.doc);
