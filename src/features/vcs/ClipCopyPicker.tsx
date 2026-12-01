@@ -25,20 +25,26 @@ function pickSummary(count: number, bytes: number, estimate: number): string {
   return tx`${files} files · ${size} · ≈${tokens} tokens`;
 }
 
+export interface CopyPick {
+  paths: string[];
+  /** Chosen in the picker, which already showed the sizes: no large-copy confirm after it. */
+  picked: boolean;
+}
+
 /**
  * The paths to copy for a selection: the picker's choice for a folder or several paths, the selection itself
  * for one file. `null` when the user cancels or there is nothing to show.
  */
-export async function openCopyPicker(paths: string[]): Promise<string[] | null> {
+export async function openCopyPicker(paths: string[]): Promise<CopyPick | null> {
   if (paths.length === 1) {
     const kind = await call(commands.fsEntryKind(paths[0]!)).catch(() => null);
-    if (kind !== "dir") return paths;
+    if (kind !== "dir") return { paths, picked: false };
   }
   return new Promise((resolve) => {
     // One callback for the dialog's life: the scan effect depends on it.
     const onDone = (chosen: string[] | null) => {
       close();
-      resolve(chosen);
+      resolve(chosen && { paths: chosen, picked: true });
     };
     const close = openDialog(() => <CopyPickerDialog paths={paths} onDone={onDone} />);
   });
