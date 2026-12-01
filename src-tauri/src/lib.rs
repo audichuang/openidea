@@ -7,6 +7,8 @@
 #![recursion_limit = "1024"]
 
 mod application_focus;
+#[cfg(target_os = "macos")]
+mod background_tab;
 mod cli;
 mod commands;
 #[cfg(debug_assertions)]
@@ -227,7 +229,6 @@ pub fn run() {
         builder.mount_events(app);
         #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
-            macos::init_window_tabbing(mtm);
             macos::observe_fullscreen_transitions(mtm);
         }
         #[cfg(windows)]
@@ -281,6 +282,10 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         macos::intercept_system_quit(app.handle());
         #[cfg(target_os = "macos")]
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            macos::prepare_window_tabbing(mtm);
+        }
+        #[cfg(target_os = "macos")]
         application_focus::observe(app.handle());
         app.manage(menu_state);
         cli::serve(app.handle(), &app.config().identifier);
@@ -317,14 +322,8 @@ pub fn run() {
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.focused(window.label());
             }
-            // AppKit (⌃Tab, Window menu) selects tabs without the app.
-            #[cfg(target_os = "macos")]
-            window_groups::sync(window.app_handle());
         }
         tauri::WindowEvent::Focused(false) => application_focus::changed(window.app_handle(), false),
-        #[cfg(target_os = "macos")]
-        tauri::WindowEvent::Resized(_) => window_groups::resized(window.app_handle(), window.label()),
-        #[cfg(not(target_os = "macos"))]
         tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
             window_groups::frame_changed(window.app_handle(), window.label());
         }
@@ -337,7 +336,11 @@ pub fn run() {
             }
             window_zoom::forget(window.label());
             #[cfg(target_os = "macos")]
-            page_swipe::forget(window.label());
+            {
+                page_swipe::forget(window.label());
+                macos::forget_background(window.label());
+                titlebar::forget(window);
+            }
             if windows::auxiliary_parent(window.label()).is_none() {
                 window_groups::destroyed(window.app_handle(), window.label());
                 windows::close_auxiliary_windows(window.app_handle(), window.label());
