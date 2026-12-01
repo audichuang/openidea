@@ -220,6 +220,55 @@ jobs:
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "Dev Drive: $line"
 
 
+      - name: Compare test profiles, feature fingerprints and Mach-O code
+        if: ${{ !cancelled() && (steps.workspace-suite.outcome == 'success' || steps.workspace-suite.outcome == 'failure') }}
+        shell: bash
+        run: |
+          python3 - <<'AUDIT'
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          root = Path("target/debug/build")
+          representative = {
+              ("ide-build", "test-lib-ide_build"): "ide_build",
+              ("ide-host", "test-lib-ide_host"): "ide_host",
+              ("ide-vcs", "test-lib-ide_vcs"): "ide_vcs",
+              ("ide-clip", "test-lib-ide_clip"): "ide_clip",
+              ("ide-host", "test-integration-test-java_build"): "java_build",
+              ("ide-mcp", "test-integration-test-server"): "server",
+          }
+          records = []
+          for file in sorted(root.glob("*/*/fingerprint/test-*.json")):
+              unit = file.parent.parent
+              crate = unit.parent.name
+              fp = json.loads(file.read_text())
+              record = [crate, file.stem, unit.name, fp["rustc"], fp["target"], fp["profile"], fp["features"], fp["rustflags"]]
+              records.append(record)
+              name = representative.get((crate, file.stem))
+              if not name:
+                  continue
+              for executable in sorted((unit / "out").glob(name + "-*")):
+                  if not executable.is_file() or not os.access(executable, os.X_OK):
+                      continue
+                  layout = subprocess.check_output(["otool", "-l", str(executable)], text=True)
+                  section = re.search(r"sectname __text\s+segname __TEXT\s+addr \S+\s+size (0x[0-9a-fA-F]+)\s+offset (\d+)", layout)
+                  if section is None:
+                      raise RuntimeError(f"missing __TEXT,__text in {executable}")
+                  data = executable.read_bytes()
+                  offset, length = int(section[2]), int(section[1], 16)
+                  print("CI_BINARY", json.dumps([crate, file.stem, unit.name, len(data), hashlib.sha256(data).hexdigest(),
+                                                 hashlib.sha256(data[offset:offset+length]).hexdigest(), "segname __DWARF" in layout]))
+          if not records:
+              raise RuntimeError("missing Cargo test fingerprints")
+          for record in records:
+              print("CI_UNIT", json.dumps(record, separators=(",", ":")))
+          print("CI_BUILD_ENV", json.dumps({k: os.environ.get(k) for k in
+              ("CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")}))
+          AUDIT
       - name: Verify the changed test can fail with the restored target
         if: ${{ !cancelled() && (steps.workspace-suite.outcome == 'success' || steps.workspace-suite.outcome == 'failure') }}
         shell: bash
