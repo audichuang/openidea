@@ -234,9 +234,10 @@ async function reopen(path: string) {
     rememberSession(opened);
     windowProject(opened);
   } catch (e) {
+    if (reopenEpoch !== epoch) return;
     rememberSession(null);
     windowProject(null);
-    if (reopenEpoch !== epoch || isCancelled(e)) return;
+    if (isCancelled(e)) return;
     notifications().notify({
       level: "warning",
       title: `Cannot reopen ${name}`,
