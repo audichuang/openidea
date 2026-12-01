@@ -95,7 +95,7 @@ Registered on this Mac at local scope (2026-11-04):
 claude mcp add tauri --scope local -- npx -y @hypothesi/tauri-mcp-server@0.13
 ```
 
-Keep the minor version equal to the crate (`tauri-plugin-mcp-bridge = "0.13"` in `src-tauri/Cargo.toml`). If the server dropped, ask the user to run `/mcp` to reconnect. A session that never had the tools (a subagent, `codex exec`) talks to the same bridge directly: `node .agents/skills/fork-verify/scripts/bridge-js.mjs <port> <windowLabel> '<script>'` runs `webview_execute_js`'s job; read the DOM through it and keep real input on osascript/cliclick.
+Keep the minor version equal to the crate (`tauri-plugin-mcp-bridge = "0.13"` in `src-tauri/Cargo.toml`). If the server dropped, ask the user to run `/mcp` to reconnect. A session that never had the tools (a subagent, `codex exec`) talks to the same bridge directly: `node .agents/skills/fork-verify/scripts/bridge-js.mjs <port> <windowLabel> '<script>'` runs `webview_execute_js`'s job; read the DOM through it and keep real input on osascript/cliclick. When native input is off limits (another session is using the screen), screenshot through the same bridge: `bridge-js.mjs <port> - '{"windowLabel":"main"}' capture_native_screenshot` returns the window as a PNG `dataUrl`, balloons included.
 
 Workflow:
 
@@ -156,7 +156,7 @@ Shell state does not carry over between Bash calls: start every call that uses `
 - The Mac mini is short on disk: build locally only to touch the UI; Rust tests/clippy go through `rust-remote`.
 - One real-input session per Mac: before launching, and again before real OS input (osascript/cliclick) or opening new windows, run `pgrep -fl "target/debug/openidea"` and read the listed paths (an agent whose prompt quotes the string matches too). Another worktree's dev app may be running real-input tests or a perf A/B, and focus stealing breaks both: wait for it to exit. Before each osascript/cliclick also check that the frontmost window belongs to your pid. Two agents clicking at once sent clicks into each other's windows (2026-11-09).
 - If the `pnpm dev:app` process exits while the app window stays open, Vite is gone and any webview reload shows an empty `#root`: stop that app and launch again.
-- The window shows "OpenIDEA 无法启动 / Could not load startup script", or a bridge `import()` fails with "Importing a module script failed", while Vite answers `504 Outdated Optimize Dep` (check a dep URL from a transformed module with `fetch`; seen after a Playwright run in the same worktree): stop this worktree's app, `rm -rf node_modules/.vite`, launch again.
+- The window shows "OpenIDEA 无法启动 / Could not load startup script", or a bridge `import()` fails with "Importing a module script failed", while Vite answers `504 Outdated Optimize Dep` (check a dep URL from a transformed module with `fetch`; seen after a Playwright run, and after `pnpm build` plus a full `pnpm test`, in the same worktree): stop this worktree's app, `rm -rf node_modules/.vite`, launch again.
 - `commands.appRestart()` (the updater's restart) ends the whole `pnpm dev:app` session and does not relaunch it. To test reopening, quit from the app menu (confirm Exit), then run `pnpm dev:app` again.
 
 ## Doctor
