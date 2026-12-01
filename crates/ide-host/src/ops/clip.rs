@@ -1200,6 +1200,10 @@ pub fn paste_apply(req: ClipPasteApply) -> IdeResult<ClipPasteResult> {
 /// Like [`paste_apply`], also returning the files the restore wrote (created
 /// or overwritten), so open documents can be reloaded from disk.
 pub fn paste_apply_with_paths(req: ClipPasteApply) -> IdeResult<(ClipPasteResult, Vec<PathBuf>)> {
+    apply_with_git_access(req, Ok(()))
+}
+
+fn apply_with_git_access(req: ClipPasteApply, git_access: IdeResult<()>) -> IdeResult<(ClipPasteResult, Vec<PathBuf>)> {
     let pending = {
         let mut guard = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         guard.as_mut().and_then(|m| m.remove(&req.id))
@@ -1249,6 +1253,7 @@ pub fn paste_apply_with_paths(req: ClipPasteApply) -> IdeResult<(ClipPasteResult
             Ok((result, written))
         }
         Pending::Commits(preview) => {
+            git_access?;
             preview.revalidate().map_err(|e| IdeError::invalid(e.paste_message()))?;
             if !req.overwrite_existing && !preview.plan().existing_writes().is_empty() {
                 return Err(IdeError::invalid("Files of the commits exist in the destination; allow overwriting"));
@@ -1635,6 +1640,9 @@ pub async fn clip_copy(
 ) -> IdeResult<ClipCopyResult> {
     let project = host.project(window)?;
     let settings = clip_settings(&project.settings.effective().vcs.clip_code);
+    if !matches!(source, ClipCopySource::Files { .. }) {
+        host.ensure_git_enabled(window)?;
+    }
     blocking(move || copy_in_with(&project.root, &project.content_roots(), source, &settings, non_text)).await
 }
 
@@ -1675,7 +1683,13 @@ pub async fn clip_paste_preview(
 ) -> IdeResult<ClipPastePreview> {
     let project = host.project(window)?;
     let settings = clip_settings(&project.settings.effective().vcs.clip_code);
+    let git_access = host.ensure_git_enabled(window);
     blocking(move || {
+        if let Err(disabled) = git_access
+            && commits::is_commit_payload(&text)
+        {
+            return Err(disabled);
+        }
         let dest = dest.as_deref().unwrap_or(&project.root);
         // The project's other roots resolve their labels only when restoring into the project itself.
         // Missing ones too: their labels must not fall through to `dest`.
@@ -1690,7 +1704,8 @@ pub async fn clip_paste_preview(
 pub async fn clip_paste_apply(host: &Host, window: &str, apply: ClipPasteApply) -> IdeResult<ClipPasteResult> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    let (result, written) = blocking(move || paste_apply_with_paths(apply)).await?;
+    let git_access = host.ensure_git_enabled(window);
+    let (result, written) = blocking(move || apply_with_git_access(apply, git_access)).await?;
     // The user confirmed the overwrite: open editors in every project and window show the restored
     // content, not their unsaved buffer (a stale one could save over it). Projects that do not have
     // a path open skip it. Text is written as UTF-8: a file kept in an encoding that misreads it
@@ -1731,6 +1746,7 @@ pub async fn clip_copy_branch_series(
     full: bool,
 ) -> IdeResult<ClipBranchSeries> {
     host.project(window)?;
+    host.ensure_git_enabled(window)?;
     blocking(move || copy_branch_series(&repo, &branch, base.as_deref(), full)).await
 }
 
@@ -1746,6 +1762,7 @@ pub async fn clip_paste_branch_series(
 ) -> IdeResult<ClipBranchRestore> {
     host.require_trust(window)?;
     let project = host.project(window)?;
+    host.ensure_git_enabled(window)?;
     let result = blocking(move || paste_branch_series(&repo, &text, &name, on_head)).await?;
     project.sink.emit(ide_core::IdeEvent::VcsChanged { root: project.root.clone().into() });
     Ok(result)
