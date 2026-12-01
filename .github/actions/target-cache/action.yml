@@ -146,7 +146,8 @@ runs:
       id: save
       uses: actions/cache/save@v4
       env:
-        ZSTD_CLEVEL: "1"
+        # Linux also retains the standalone Compose graph. Compress it more tightly for the 30 GB quota.
+        ZSTD_CLEVEL: ${{ runner.os == 'Linux' && inputs.name == 'test' && '6' || '1' }}
       with:
         path: ${{ inputs.workdir }}/target
         key: ${{ steps.key.outputs.prefix }}${{ github.sha }}

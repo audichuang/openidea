@@ -172,7 +172,17 @@ jobs:
         shell: bash
         run: |
           node .github/actions/target-cache/artifacts.mjs prune target "$RUNNER_TEMP/target-artifacts.jsonl"
-          tar -cf - target | zstd -1 -T0 -q -c | wc -c | tee "$RUNNER_TEMP/target-zstd-bytes"
+          df -h .
+      - name: Pack the pruned target as a Linux cache writer
+        env:
+          ZSTD_CLEVEL: "6"
+        run: |
+          tar --posix -cf "$RUNNER_TEMP/compose-target.tzst" --use-compress-program zstdmt target
+          stat -c %s "$RUNNER_TEMP/compose-target.tzst"
+      - name: Restore the archive before running the standalone test
+        run: |
+          rm -rf "$GITHUB_WORKSPACE/target"
+          tar -xf "$RUNNER_TEMP/compose-target.tzst" --use-compress-program "zstd -d -T0"
       - name: Run the original standalone Compose test after pruning
         shell: bash
         run: |
