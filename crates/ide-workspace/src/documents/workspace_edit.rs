@@ -813,13 +813,18 @@ impl Documents {
                     state.disk_mtime = meta.as_ref().map(ide_vfs::mtime_ms).unwrap_or(0.0);
                     state.disk_len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
                     state.disk_hash = before.disk_hash;
+                    state.properties_source_has_nul = before.properties_source_has_nul;
                     state.conflict = before.conflict;
                     state.clean_text = before.clean_text.clone();
                 } else {
                     // Compared equal to the disk: those bytes. Otherwise the buffer is the clean
                     // text it was, on the baseline it had then.
-                    let hash = if before.dirty { Some(blake3::hash(&saved_bytes(state)?)) } else { before.disk_hash };
-                    state.synced(meta.as_ref().map(ide_vfs::mtime_ms).unwrap_or(0.0), hash);
+                    let (hash, source_has_nul) = if before.dirty {
+                        (Some(blake3::hash(&saved_bytes(state)?)), state.native_to_ascii.then_some(false))
+                    } else {
+                        (before.disk_hash, before.properties_source_has_nul)
+                    };
+                    state.synced(meta.as_ref().map(ide_vfs::mtime_ms).unwrap_or(0.0), hash, source_has_nul);
                 }
                 self.set_dirty(*id, state, dirty);
                 Ok(())
@@ -871,7 +876,7 @@ impl Documents {
                 self.replace_locked(id, state, &loaded.text)?;
                 state.encoding = loaded.encoding;
                 state.has_bom = loaded.has_bom;
-                state.synced(loaded.mtime_ms, loaded.content_hash);
+                state.synced(loaded.mtime_ms, loaded.content_hash, loaded.properties_source_has_nul);
                 Ok(())
             })?;
         }
