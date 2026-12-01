@@ -35,8 +35,11 @@ impl ReplaceHost for DocumentsHost<'_> {
                 // just for this was read now.
                 if transient {
                     docs.save(doc)?;
-                } else if save {
-                    docs.autosave(doc)?;
+                } else if save && !docs.autosave(doc)? {
+                    return Err(ide_core::IdeError::new(
+                        ide_core::error::ErrorKind::OutOfSync,
+                        "The file changed on disk. The replacement is unsaved in the editor.",
+                    ));
                 }
                 return Ok(edits.len() as u32);
             }
