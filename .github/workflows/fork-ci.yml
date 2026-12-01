@@ -168,10 +168,9 @@ jobs:
       - name: Repeat the same-port restart test on the candidate target
         shell: bash
         run: |
-          cargo metadata --format-version 1 --offline --locked > "$RUNNER_TEMP/cargo.json"
-          cargo nextest list --workspace --locked --offline --list-type binaries-only --message-format json > "$RUNNER_TEMP/binaries.json"
+          cargo nextest list --workspace --locked --list-type binaries-only --message-format json > "$RUNNER_TEMP/binaries.json"
           binary=$(jq -er '."rust-binaries"["ide-mcp::server"]."binary-path"' "$RUNNER_TEMP/binaries.json")
           shasum -a 256 "$binary"
-          cargo nextest run --cargo-metadata "$RUNNER_TEMP/cargo.json" --binaries-metadata "$RUNNER_TEMP/binaries.json" \
+          cargo nextest run --binaries-metadata "$RUNNER_TEMP/binaries.json" \
             -E 'binary_id(=ide-mcp::server) & test(=the_bridge_picks_the_server_again_after_a_restart_on_the_same_port)' \
             --stress-count 50 --no-fail-fast
