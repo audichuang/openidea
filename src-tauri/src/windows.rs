@@ -1235,15 +1235,36 @@ fn create_window_for(
     // Opened after every window closed: it holds the session (its frontend asks on startup).
     hand_over_session(app, None);
     if let Some(target) = tab_target {
-        if let Err(e) = crate::window_groups::join(app, target.label(), window.label()) {
-            #[cfg(target_os = "macos")]
+        #[cfg(target_os = "macos")]
+        take_group_frame(app, &target, &window);
+        let joined = crate::window_groups::join(app, target.label(), window.label());
+        // Not joined, or joined to a group whose window has just closed: show it on its own.
+        #[cfg(target_os = "macos")]
+        if joined.is_err() || !window.is_visible().unwrap_or(false) {
             focus(&window);
-            return Err(e);
         }
-        return Ok(window);
+        return joined.map(|()| window);
     }
     focus(&window);
     Ok(window)
+}
+
+/// A tab keeps its own frame in the group, which takes it whenever that tab is shown: give a new
+/// tab `anchor`'s (in points, as the two may be on screens of different scale), queued after
+/// window-state and `window_frames` restored its saved one. Not a zoomed group's, which would become
+/// the tab's normal frame; a fullscreen group's Space frame comes from `match_tab_frames`.
+#[cfg(target_os = "macos")]
+fn take_group_frame(app: &AppHandle, anchor: &WebviewWindow, window: &WebviewWindow) {
+    let fullscreen = crate::macos::in_fullscreen_any_thread(app, vec![anchor.clone()]);
+    if anchor.is_maximized().unwrap_or(true) || fullscreen.first().copied().unwrap_or(true) {
+        return;
+    }
+    let (Ok(scale), Ok(position), Ok(size)) = (anchor.scale_factor(), anchor.outer_position(), anchor.inner_size())
+    else {
+        return;
+    };
+    let _ = window.set_position(position.to_logical::<f64>(scale));
+    let _ = window.set_size(size.to_logical::<f64>(scale));
 }
 
 /// `create_window` off the event-loop thread (building a window from a
