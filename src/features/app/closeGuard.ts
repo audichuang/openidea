@@ -17,7 +17,6 @@ import { call, IpcError, commands, isCancelled, isTauri, onIdeEvent, type Settin
 import { t, tx } from "@/platform/i18n";
 import { closeProject, provideLeaveProjectGuard, useProject } from "@/platform/project";
 import { isRemoteWindow, shutdownRemoteBackend, useRemote } from "@/platform/remote";
-import { useWindowGroup } from "@/platform/windowGroups";
 import { workflowSettings } from "@/platform/workflowSettings";
 import {
   maybeEditorService,
@@ -88,8 +87,6 @@ export interface CloseInput {
 export interface CloseDeps {
   ask: Ask;
   saveAll: () => Promise<void>;
-  /** Documents still unsaved after `saveAll`: their files changed on disk and were kept. */
-  unsavedAfterSave?: () => number;
   disableConfirmExit: () => Promise<void>;
   disableConfirmTerminate: () => Promise<void>;
   disableConfirmTerminateAgents?: () => Promise<void>;
@@ -108,18 +105,12 @@ export interface CloseDeps {
   prepareClose?: () => Promise<EditorCloseSession | undefined>;
   /** Applies a Don't Save decision when the document host outlives the window. */
   discardChanges?: () => Promise<void>;
-  /** Shows this window before a prompt: closing a background tab asks in a window nobody sees. */
-  reveal?: () => Promise<void>;
 }
 
 /** Asks whatever must be asked; resolves true when the window may close. */
 export async function decideClose(input: CloseInput, deps: CloseDeps): Promise<boolean> {
-  const ask: Ask = async (request) => {
-    await deps.reveal?.();
-    return deps.ask(request);
-  };
   if (!input.quitting && input.windows <= 1 && input.confirmExit) {
-    const r = await ask({
+    const r = await deps.ask({
       title: t("app.exit.title"),
       body: t("app.exit.body"),
       buttons: [{ id: "exit", label: t("app.exit.confirm"), primary: true }],
@@ -131,7 +122,7 @@ export async function decideClose(input: CloseInput, deps: CloseDeps): Promise<b
   let terminateNames: readonly string[] = [];
   if (input.confirmTerminate && input.processes.length > 0) {
     const names = input.processes;
-    const r = await ask({
+    const r = await deps.ask({
       title:
         names.length === 1
           ? t("app.terminateProcesses.titleOne", { name: names[0]! })
@@ -182,7 +173,7 @@ export async function decideClose(input: CloseInput, deps: CloseDeps): Promise<b
     session = await deps.prepareClose?.();
     const dirty = input.dirty + (session?.dirty ?? 0);
     if (dirty > 0) {
-      const r = await ask({
+      const r = await deps.ask({
         title: t("app.unsaved.title"),
         body: t("app.unsaved.body", { count: dirty, project: input.project ?? t("app.title.default") }),
         buttons: [
@@ -191,15 +182,8 @@ export async function decideClose(input: CloseInput, deps: CloseDeps): Promise<b
         ],
         icon: "warning",
       });
-      if (r.button === "save") {
-        await deps.saveAll();
-        if ((deps.unsavedAfterSave?.() ?? 0) > 0)
-          throw new Error(
-            tx(
-              "Some files changed on disk and were not saved. Save them from their editors or reload them, then close again.",
-            ),
-          );
-      } else if (r.button === "discard") {
+      if (r.button === "save") await deps.saveAll();
+      else if (r.button === "discard") {
         await session?.discard();
         await deps.discardChanges?.();
       } else return false;
@@ -226,14 +210,7 @@ const defaultDeps: CloseDeps = {
   saveAll: async () => {
     await maybeEditorService()?.saveAll();
   },
-  unsavedAfterSave: () => maybeEditorService()?.dirtyDocumentIds?.().length ?? 0,
   prepareClose: async () => maybeEditorService()?.prepareClose?.(),
-  reveal: async () => {
-    const { tabs } = useWindowGroup.getState();
-    const own = tabs.find((tab) => tab.current);
-    // An error result (the group just changed) must not stop the prompt.
-    if (tabs.length > 1 && own) await commands.windowGroupSelect(own.label).catch(() => {});
-  },
   disableConfirmExit: async () => {
     const r = await commands.settingsSet("global", "general.confirmExit", "false");
     if (r.status === "ok") useProject.setState({ settings: r.data });
@@ -327,8 +304,12 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   closing = true;
   let forgot = false;
   let quitting = false;
+  let promptHeld = false;
+  let batchAborted = false;
   const cancel = async () => {
-    await (quitting ? commands.appCancelQuit() : commands.windowGroupCancelClose());
+    if (!batchAborted) {
+      await (quitting ? commands.appCancelQuit() : commands.windowGroupCancelClose());
+    }
     return false;
   };
   const undoForget = () => {
@@ -339,16 +320,32 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   try {
     const ctx = await commands.windowCloseContext();
     quitting = ctx.quitting;
-    // Each window of a quit asks about its own processes and unsaved changes, if it has any.
-    if (quitting) deps = raisingBeforeAsk(deps);
-    if (!(await closeDocumentWindows())) return await cancel();
+    // In a quit or multi-tab close, windows check in parallel; only a window that needs to ask
+    // acquires the prompt turn and comes forward so prompts still run one at a time.
+    if (quitting || ctx.batch) {
+      const baseAsk = deps.ask;
+      deps = {
+        ...deps,
+        ask: async (request) => {
+          if (!promptHeld) {
+            const proceed = await commands.windowBeginPrompt();
+            if (!proceed) {
+              batchAborted = true;
+              return { button: "cancel", checked: false };
+            }
+            promptHeld = true;
+          }
+          await raiseWindowForPrompts();
+          return baseAsk(request);
+        },
+      };
+    }
+    if (ctx.hasDocumentWindows !== false && !(await closeDocumentWindows())) return await cancel();
     const s = useProject.getState();
     const welcome = returnsToWelcome(quitting, ctx.windows, !!(s.project || s.lightEdit), s.settings);
     const remote = useRemote.getState();
     let stop = false;
     if (remote.session && !remote.lost) {
-      // A background tab asks in a window nobody sees: show it first, as decideClose does.
-      await deps.reveal?.();
       const r = await deps.ask({
         title: tx("Close Remote Development Window"),
         body: createElement(RemoteCloseMessage, { session: remote.session }),
@@ -400,6 +397,12 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       forgot = false;
       return await cancel();
     }
+    if (!(await commands.windowReadyToClose())) {
+      batchAborted = true;
+      undoForget();
+      maybeEditorService()?.cancelClose?.();
+      return false;
+    }
     return true;
   } catch (e) {
     undoForget();
@@ -408,6 +411,10 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
     deps.onSaveFailed(e);
     return false;
   } finally {
+    if (promptHeld) {
+      promptHeld = false;
+      void commands.windowEndPrompt().catch(() => {});
+    }
     closing = false;
   }
 }

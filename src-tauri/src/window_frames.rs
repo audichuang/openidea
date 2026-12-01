@@ -190,6 +190,10 @@ mod runtime {
     /// [`reapply`]. Called from window-ready, before the webview is attached, so it works on the
     /// `Window`; the window is not in a fullscreen Space or a tab group yet.
     fn restore(app: &AppHandle, window: &tauri::Window) {
+        // A new tab takes its group's frame (`windows::JOINING_GROUP`), not its label's.
+        if !crate::windows::keeps_window_state(window.label()) {
+            return;
+        }
         let Some(known) = app.state::<Frames>().0.lock().get(key(window.label())).copied() else { return };
         let (Ok(size), Ok(position)) = (window.inner_size(), window.outer_position()) else { return };
         let live = Frame { x: position.x, y: position.y, width: size.width, height: size.height };
