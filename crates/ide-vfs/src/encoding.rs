@@ -331,10 +331,15 @@ pub(crate) fn load_text_with_fallback(path: &Path, fallback: Option<Fallback<'_>
         }
         Err(bytes) => bytes,
     };
-    Ok(loaded_with_fallback(&bytes, fallback, mtime_ms))
+    loaded_with_fallback(&bytes, fallback, mtime_ms, usize::MAX)
 }
 
-fn loaded_with_fallback(bytes: &[u8], fallback: Option<Fallback<'_>>, mtime_ms: f64) -> LoadedText {
+fn loaded_with_fallback(
+    bytes: &[u8],
+    fallback: Option<Fallback<'_>>,
+    mtime_ms: f64,
+    max_decoded_bytes: usize,
+) -> IdeResult<LoadedText> {
     let (mut text, mut enc, has_bom, binary, mut had_errors) = decode_checked(bytes);
     match resolve(&text, enc, has_bom, binary, fallback) {
         Resolution::Keep => {}
@@ -346,7 +351,10 @@ fn loaded_with_fallback(bytes: &[u8], fallback: Option<Fallback<'_>>, mtime_ms: 
             enc = fallback;
         }
     }
-    loaded(bytes, text, enc, has_bom, binary, mtime_ms, had_errors)
+    if text.len() > max_decoded_bytes {
+        return Err(IdeError::invalid("decoded document is too large"));
+    }
+    Ok(loaded(bytes, text, enc, has_bom, binary, mtime_ms, had_errors))
 }
 
 /// Bounded disk snapshots for background consumers that share editor decoding.
@@ -370,11 +378,7 @@ pub(crate) fn load_text_bounded(
     if bytes.len() > max_bytes {
         return Err(IdeError::invalid("document is too large"));
     }
-    let result = loaded_with_fallback(&bytes, fallback, mtime_ms(&meta));
-    if result.text.len() > max_bytes {
-        return Err(IdeError::invalid("decoded document is too large"));
-    }
-    Ok(result)
+    loaded_with_fallback(&bytes, fallback, mtime_ms(&meta), max_bytes)
 }
 
 /// Loads `path` decoded as `encoding` (a WHATWG label) instead of detecting it
