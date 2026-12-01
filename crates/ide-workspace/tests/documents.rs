@@ -1409,21 +1409,26 @@ fn utf16_reload_preserves_the_editor_when_the_decoder_reports_data_loss() {
 fn utf16_document_keeps_its_text_when_a_jpeg_header_decodes_without_errors() {
     // The JFIF header has neither an unpaired UTF-16BE surrogate nor a NUL code unit.
     let jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x02\x01\x01\x2c\x01\x2c";
-    let f = fixture();
-    let path = f.root.join("notes.txt");
-    fs::write(&path, ide_vfs::encode("original", "utf-16be", false).unwrap()).unwrap();
-    encoding_mappings(&f, &[("notes.txt", "utf-16be")]);
-    let before = f.docs.open(&path).unwrap();
-    fs::write(&path, jpeg).unwrap();
-    f.docs.on_disk_changed(std::slice::from_ref(&path));
-    assert_eq!(f.docs.snapshot(before.id).unwrap().text, before.text);
-    assert_eq!(disk_conflicts(&f, &path), 1);
-    assert!(f.docs.discard_and_reload(before.id).is_err());
-    assert_eq!(fs::read(&path).unwrap(), jpeg);
-    let text = "\u{ffd8}\u{ffdd} text";
-    fs::write(&path, ide_vfs::encode(text, "utf-16be", false).unwrap()).unwrap();
-    f.docs.discard_and_reload(before.id).unwrap();
-    assert_eq!(f.docs.snapshot(before.id).unwrap().text, text);
+    for remembered in [false, true] {
+        let f = fixture();
+        let path = f.root.join("notes.txt");
+        fs::write(&path, ide_vfs::encode("original", "utf-16be", false).unwrap()).unwrap();
+        if remembered {
+            encoding_mappings(&f, &[("notes.txt", "utf-16be")]);
+        }
+        let before = f.docs.open(&path).unwrap();
+        assert_eq!(before.encoding, "utf-16be");
+        fs::write(&path, jpeg).unwrap();
+        f.docs.on_disk_changed(std::slice::from_ref(&path));
+        assert_eq!(f.docs.snapshot(before.id).unwrap().text, before.text);
+        assert_eq!(disk_conflicts(&f, &path), 1);
+        assert!(f.docs.discard_and_reload(before.id).is_err());
+        assert_eq!(fs::read(&path).unwrap(), jpeg);
+        let text = "\u{ffd8}\u{ffdd} text";
+        fs::write(&path, ide_vfs::encode(text, "utf-16be", false).unwrap()).unwrap();
+        f.docs.discard_and_reload(before.id).unwrap();
+        assert_eq!(f.docs.snapshot(before.id).unwrap().text, text);
+    }
 }
 
 #[test]
