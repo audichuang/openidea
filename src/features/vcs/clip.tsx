@@ -11,6 +11,7 @@ import type {
   ClipCopySource,
   ClipPasteFile,
   ClipPastePreview,
+  ClipPasteRemap,
   ClipPasteResult,
   Commit,
 } from "@/bindings";
@@ -20,7 +21,7 @@ import { call, commands, IpcError } from "@/platform/ipc";
 import { loadSettings, useProject } from "@/platform/project";
 import { workflowSettings, type ClipCodeSettingsValid } from "@/platform/workflowSettings";
 import { registerActions, type Action } from "@/platform/actions";
-import { Checkbox, Dialog, Icon, T, Tree } from "@/ui";
+import { Button, Checkbox, Dialog, T, Tree } from "@/ui";
 import { copyText } from "@/ui/selectableText";
 import { editorService, notifications, registerMenuGroup } from "@/workbench/contributions";
 import { confirmDialog, openDialog, promptText } from "./dialogs";
@@ -32,6 +33,8 @@ import { commitsArg } from "./historyActions";
 import { saveAll } from "./ops";
 import { refreshNow, useVcs } from "./store";
 import { ClipPastePane } from "./ClipPastePane";
+import { CheckMark } from "./ClipCheckMark";
+import { openCopyPicker } from "./ClipCopyPicker";
 import {
   askNonText,
   errorLineText,
@@ -248,14 +251,21 @@ export async function pasteClip(target: PasteTarget = pasteTarget()) {
   // Save dirty editors first: the preview snapshots the targets' freshness, and the blur autosave
   // when the dialog takes focus would otherwise change them and fail Restore's revalidation.
   await saveAll();
-  const preview = await loadPreview(text, target, false);
+  const preview = await loadPreview(text, target, false, []);
   if (!preview) return;
   openDialog((close) => <PastePreviewDialog text={text} target={target} initial={preview} onClose={close} />);
 }
 
-async function loadPreview(text: string, target: PasteTarget, adjust: boolean): Promise<ClipPastePreview | null> {
+async function loadPreview(
+  text: string,
+  target: PasteTarget,
+  adjust: boolean,
+  remaps: ClipPasteRemap[],
+): Promise<ClipPastePreview | null> {
   try {
-    return await call(commands.clipPastePreview(text, target.dest, target.repo, adjust, [...useVcs.getState().roots]));
+    return await call(
+      commands.clipPastePreview(text, target.dest, target.repo, adjust, [...useVcs.getState().roots], remaps),
+    );
   } catch (e) {
     notifications().notify({ group: "clipcode", level: "warning", title: "Nothing to paste", body: String(e) });
     return null;
@@ -291,6 +301,10 @@ export function reportPaste(r: ClipPasteResult, commits: boolean) {
   });
 }
 
+function movedFrom(path: string): string {
+  return tx`from ${path}`;
+}
+
 const ACTION_LABEL: Record<string, string> = {
   create: "Create",
   overwrite: "Overwrite",
@@ -298,42 +312,52 @@ const ACTION_LABEL: Record<string, string> = {
   skip: "Skip",
 };
 
-function CheckMark({
-  checked,
-  indeterminate,
-  disabled,
-  label,
-  onToggle,
-}: {
-  checked: boolean;
-  indeterminate: boolean;
-  disabled: boolean;
-  label: string;
-  onToggle: () => void;
-}) {
-  return (
-    <span
-      role="checkbox"
-      aria-checked={indeterminate ? "mixed" : checked}
-      aria-disabled={disabled}
-      aria-label={label}
-      className={clsx(styles.check, (checked || indeterminate) && styles.checkOn)}
-      onMouseDown={(e) => {
-        // Toggling does not move the selection, as in the commit tree.
-        if (e.button !== 0) return;
-        e.stopPropagation();
-        e.preventDefault();
-        if (!disabled) onToggle();
-      }}
-      onDoubleClick={(e) => e.stopPropagation()}
-    >
-      {indeterminate ? <Icon name="minus" size={10} /> : checked ? <Icon name="check" size={10} /> : null}
-    </span>
+/**
+ * Rows on until chosen otherwise: new files, deletions and unchanged targets (never overwrites). Once a
+ * destination was changed, deletions are off too: they stay where the payload put them.
+ */
+const defaultChecks = (files: readonly ClipPasteFile[], moved: boolean) =>
+  new Set(
+    files
+      .filter((f) => f.action === "create" || (f.action === "delete" && !moved) || isUnchanged(f))
+      .map((f) => rowKey(f.action, f.index)),
   );
+
+function findNode(nodes: readonly PasteNode[], key: string | null): PasteNode | null {
+  for (const n of nodes) {
+    if (n.key === key) return n;
+    const hit = n.children ? findNode(n.children, key) : null;
+    if (hit) return hit;
+  }
+  return null;
 }
 
-/** Rows on until chosen otherwise: new files, deletions and unchanged targets (never overwrites). */
-const defaultChecked = (f: ClipPasteFile) => f.action === "create" || f.action === "delete" || isUnchanged(f);
+/** Where a tree node sits now, relative to the destination root. */
+const nodePath = (n: PasteNode) => n.file?.path ?? n.key.slice(1);
+
+/**
+ * The remaps that move `node` to `to` (relative to the destination root): each payload entry below it keeps
+ * its place relative to the node. Deletions have no source and stay.
+ */
+export function remapsFor(node: PasteNode, to: string): [string, string][] {
+  const base = nodePath(node);
+  return filesUnder(node).flatMap((f): [string, string][] => {
+    if (!f.source || f.action === "delete") return [];
+    const rest = node.file ? "" : f.path.slice(base.length + 1);
+    return [[f.source, rest ? (to ? `${to}/${rest}` : rest) : to]];
+  });
+}
+
+/** The typed destination as a path relative to `root`, or null when it leaves it. */
+export function destinationInput(value: string, root: string): string | null {
+  const norm = (p: string) => p.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  let v = norm(value);
+  const r = norm(root);
+  if (v === r) v = "";
+  else if (v.startsWith(`${r}/`)) v = v.slice(r.length + 1);
+  if (/^(\/|[A-Za-z]:)/.test(v) || v.split("/").includes("..")) return null;
+  return v;
+}
 
 /** Folders open, and the first file to restore selected, so the pane shows something at once. */
 function initialSelection(files: readonly ClipPasteFile[]): string | null {
@@ -358,13 +382,17 @@ export function PastePreviewDialog({
 }) {
   const [preview, setPreview] = useState(initial);
   // Overwrites are off until chosen, as in ClipCode; new files and deletions are on.
-  const [checked, setChecked] = useState<Set<string>>(
-    () => new Set(initial.files.filter(defaultChecked).map((f) => rowKey(f.action, f.index))),
-  );
+  const [checked, setChecked] = useState<Set<string>>(() => defaultChecks(initial.files, false));
+  // Payload entry → destination path the user chose (Change Destination).
+  const [remaps, setRemaps] = useState<ReadonlyMap<string, string>>(new Map());
   const [allowOverwrite, setAllowOverwrite] = useState(false);
   const [busy, setBusy] = useState(false);
   const tree = useMemo(() => buildPasteTree(preview.files), [preview.files]);
   const [selectedKey, setSelectedKey] = useState(() => initialSelection(initial.files));
+  // The row Change Destination acts on: a file or a folder.
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+  const focusNode = findNode(tree, focusKey ?? selectedKey);
+  const movable = focusNode ? remapsFor(focusNode, "").length > 0 : false;
   const selectedFile = preview.files.find((f) => fileKey(f) === selectedKey) ?? null;
   const toggleFiles = (files: readonly ClipPasteFile[]) =>
     setChecked((s) => {
@@ -385,12 +413,39 @@ export function PastePreviewDialog({
   const overwriteCount = overwriteKeys.length;
   const existing = preview.commits.reduce((n, c) => n + c.files.filter((f) => f.overwrites).length, 0);
 
-  const adjust = async (on: boolean) => {
-    const next = await loadPreview(text, target, on);
+  const replan = async (on: boolean, nextRemaps: ReadonlyMap<string, string>) => {
+    const next = await loadPreview(
+      text,
+      target,
+      on,
+      [...nextRemaps].map(([from, to]) => ({ from, to })),
+    );
     if (!next) return;
     setPreview(next);
+    setRemaps(nextRemaps);
     setSelectedKey(initialSelection(next.files));
-    setChecked(new Set(next.files.filter(defaultChecked).map((f) => rowKey(f.action, f.index))));
+    setFocusKey(null);
+    setChecked(defaultChecks(next.files, nextRemaps.size > 0));
+  };
+  const adjust = (on: boolean) => replan(on, remaps);
+
+  const changeDestination = async () => {
+    if (!focusNode) return;
+    const root = preview.destination;
+    const result = await promptText({
+      title: "Change Destination",
+      label: "Path in the destination",
+      initial: nodePath(focusNode),
+      mono: true,
+      validate: (v) => {
+        const to = destinationInput(v, root);
+        if (to === null) return tx("Enter a path inside the destination.");
+        return focusNode.file && !to ? tx("Enter a file path.") : null;
+      },
+    });
+    const to = result && destinationInput(result.value, root);
+    if (to == null) return;
+    await replan(preview.adjusted, new Map([...remaps, ...remapsFor(focusNode, to)]));
   };
 
   const apply = async () => {
@@ -472,6 +527,14 @@ export function PastePreviewDialog({
                 label={tx`Restore under ${preview.suggestion}`}
               />
             )}
+            <Button size="small" disabled={busy || !movable} onClick={() => void changeDestination()}>
+              Change Destination…
+            </Button>
+            {remaps.size > 0 && (
+              <Button size="small" disabled={busy} onClick={() => void replan(preview.adjusted, new Map())}>
+                Reset Destinations
+              </Button>
+            )}
           </>
         )
       }
@@ -520,8 +583,9 @@ export function PastePreviewDialog({
                 getChildren={(n) => n.children}
                 isExpandable={(n) => !!n.children}
                 defaultExpanded={folderKeys(tree)}
-                selected={new Set(selectedKey ? [selectedKey] : [])}
+                selected={new Set(focusNode ? [focusNode.key] : [])}
                 onSelectionChange={(_, lead) => {
+                  setFocusKey(lead?.key ?? null);
                   if (lead?.file) setSelectedKey(lead.key);
                 }}
                 aria-label={tx("Files")}
@@ -568,6 +632,11 @@ export function PastePreviewDialog({
                         )
                       ) : (
                         <span className={styles.count}>{files.length}</span>
+                      )}
+                      {n.file?.source && remaps.has(n.file.source) && (
+                        <span className={styles.nodeNote} title={n.file.source}>
+                          {movedFrom(n.file.source)}
+                        </span>
                       )}
                       {n.file && pasteRowNote(n.file) && (
                         <span className={styles.nodeNote} title={pasteRowTitle(n.file) ?? undefined}>
@@ -735,7 +804,8 @@ export function registerClipActions(): () => void {
           notifications().notify({ group: "clipcode", level: "info", title: "No files selected." });
           return;
         }
-        void copyClip({ kind: "files", paths });
+        // A folder or several paths: pick what to copy first (sizes, tokens, caches left out).
+        void openCopyPicker(paths).then((chosen) => chosen && copyClip({ kind: "files", paths: chosen }));
       },
     },
     {

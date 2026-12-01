@@ -8,6 +8,7 @@ import { buildPasteTree, filesUnder, type PasteNode } from "../clipPasteTree";
 const file = (path: string, action: string, index: number, reason: string | null = null): ClipPasteFile => ({
   index,
   path,
+  source: null,
   target: `/p/${path}`,
   action,
   reason,
