@@ -37,7 +37,7 @@ import { runOp } from "./ops";
 import { confirmDialog, promptText } from "./dialogs";
 import { GraphBranchFilterPopup } from "./gitGraphBranchFilter";
 import { call, commands } from "@/platform/ipc";
-import { executeAction, getAction } from "@/platform/actions";
+import { executeAction } from "@/platform/actions";
 
 /** The Git Log changes menu's ClipCode entry reads the log's selection; point it at the graph's. */
 export function retargetClipItems(items: MenuItem[], commits: GraphCommit[]): MenuItem[] {
@@ -94,16 +94,6 @@ export function applyPushGuard(
   const canPushHere = !!head && (outgoing ? outgoing.has(commit.id) : true);
   return items.map((item) =>
     item.kind === "action" && item.action === "vcs.log.pushUpToHere" ? { ...item, disabled: !canPushHere } : item,
-  );
-}
-
-/**
- * `inRepo` turns action entries into plain ones labelled with the action id when they carry
- * no label; give them the action's title first so the menu reads "ClipCode: …", not an id.
- */
-export function withActionLabels(items: MenuItem[]): MenuItem[] {
-  return items.map((i) =>
-    i.kind === "action" && !i.label ? { ...i, label: getAction(i.action)?.title ?? i.action } : i,
   );
 }
 
@@ -179,12 +169,10 @@ export function createGitGraphBridge(): GitGraphBridge {
       const current = useVcs.getState().heads[repo]?.head ?? null;
       return inRepo(
         repo,
-        withActionLabels(
-          branchMenu(branch, current, undefined, {
-            repo,
-            headCommit: useVcs.getState().heads[repo]?.headCommit ?? null,
-          }),
-        ),
+        branchMenu(branch, current, undefined, {
+          repo,
+          headCommit: useVcs.getState().heads[repo]?.headCommit ?? null,
+        }),
       );
     },
     BranchFilterPopup: GraphBranchFilterPopup,
@@ -192,7 +180,7 @@ export function createGitGraphBridge(): GitGraphBridge {
       const { tagMenu, inRepo } = await import("./branchMenu");
       // Built for the graph's repository: upstream's tag actions capture the repository when the menu is made.
       // No remotes: the graph adds its own Push Tag items (`tagExtras`), so none stays "Loading…".
-      return inRepo(repo, withActionLabels(tagMenu(tag, undefined, { repo, remotes: [] })));
+      return inRepo(repo, tagMenu(tag, undefined, { repo, remotes: [] }));
     },
     async filesMenu(commit, files) {
       const { changesMenu } = await import("./log/CommitDetails");
