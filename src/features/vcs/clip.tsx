@@ -770,7 +770,7 @@ async function ignorePaths(paths: readonly string[]) {
 // ---------------------------------------------------------------------------
 // Actions
 
-const VCS = "vcsAvailable";
+const VCS = "vcsAvailable && !gitDisabled";
 
 /** Paths an action got as its argument: a path or a list of them. */
 function pathsArg(arg: unknown): string[] {
