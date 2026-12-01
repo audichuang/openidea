@@ -156,7 +156,7 @@ Shell state does not carry over between Bash calls: start every call that uses `
 - The Mac mini is short on disk: build locally only to touch the UI; Rust tests/clippy go through `rust-remote`.
 - One real-input session per Mac: before launching, and again before real OS input (osascript/cliclick) or opening new windows, run `pgrep -fl "target/debug/openidea"` and read the listed paths (an agent whose prompt quotes the string matches too). Another worktree's dev app may be running real-input tests or a perf A/B, and focus stealing breaks both: wait for it to exit. Before each osascript/cliclick also check that the frontmost window belongs to your pid. Two agents clicking at once sent clicks into each other's windows (2026-11-09).
 - If the `pnpm dev:app` process exits while the app window stays open, Vite is gone and any webview reload shows an empty `#root`: stop that app and launch again.
-- The window shows "OpenIDEA 无法启动 / Could not load startup script" while Vite answers `504 Outdated Optimize Dep`: stop this worktree's app, `rm -rf node_modules/.vite`, launch again.
+- The window shows "OpenIDEA 无法启动 / Could not load startup script", or a bridge `import()` fails with "Importing a module script failed", while Vite answers `504 Outdated Optimize Dep` (check a dep URL from a transformed module with `fetch`; seen after a Playwright run in the same worktree): stop this worktree's app, `rm -rf node_modules/.vite`, launch again.
 - `commands.appRestart()` (the updater's restart) ends the whole `pnpm dev:app` session and does not relaunch it. To test reopening, quit from the app menu (confirm Exit), then run `pnpm dev:app` again.
 
 ## Doctor
