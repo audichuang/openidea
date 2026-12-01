@@ -37,6 +37,7 @@ describe("long names keep their end visible", () => {
     const file: ClipPasteFile = {
       index: 0,
       path,
+      source: null,
       target: `/p/${path}`,
       action: "skip",
       reason: "NON_UTF8_TARGET",
@@ -55,6 +56,7 @@ describe("long names keep their end visible", () => {
     const files: ClipPasteFile[] = names.map((n, i) => ({
       index: i,
       path: `static/${n}`,
+      source: null,
       target: null,
       action: "create",
       reason: null,
