@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::utils::config::{Color, WindowConfig};
 use tauri::{AppHandle, Emitter, Manager, Theme, WebviewWindow, WebviewWindowBuilder};
@@ -371,15 +372,16 @@ pub struct WindowsState {
     last_focused: Mutex<Option<String>>,
     /// The window recording the project reopened on the next launch, see [`SessionOwner`].
     session_owner: Mutex<SessionOwner>,
-    /// Set by Quit while windows close one by one.
+    /// Set by Quit while windows close in parallel.
     quitting: AtomicBool,
     /// The last closed project opted out of Welcome; macOS keeps its app in the Dock.
     #[cfg(target_os = "macos")]
     pub keep_alive: AtomicBool,
-    /// Windows asked to close whose close guards have not finished. AppKit closes a whole native
-    /// tab group at once (the red close button), so its members ask together.
-    close_requests: Mutex<Vec<String>>,
-    /// Project tabs closing one by one (Close Other Tabs and friends).
+    /// Coordinates parallel window/tab-group closes so clean tabs hide together in one frame
+    /// and interactive prompts still run one at a time.
+    close: Mutex<CloseState>,
+    pub close_notify: Arc<tokio::sync::Notify>,
+    /// Project tabs closing in parallel (Close Other Tabs and friends).
     pub tab_closes: Mutex<Option<crate::window_groups::TabCloses>>,
     /// Relaunch once the quit completes (after installing an update).
     restart: AtomicBool,
@@ -409,21 +411,180 @@ pub(crate) struct AuxGeometry {
     pub maximized: bool,
 }
 
+#[derive(Default)]
+struct CloseState {
+    /// Windows asked to close whose guards have not finished. AppKit closes a whole tab group at
+    /// once, so its members ask together; Quit and Close Other Tabs also close members in parallel.
+    pending: Vec<String>,
+    /// Members that passed their close guard and are waiting at the batch barrier before destroying.
+    ready: HashSet<String>,
+    /// Members whose batch was cancelled while they waited; they stay open.
+    aborted: HashSet<String>,
+    /// Windows already hidden as part of their closing cohort so hiding only runs once per batch.
+    hidden: HashSet<String>,
+    /// Window currently showing an interactive close dialog (at most one across a batch).
+    prompt_holder: Option<String>,
+}
+
 impl WindowsState {
     pub fn close_requested(&self, label: &str) {
-        let mut requests = self.close_requests.lock();
-        if !requests.iter().any(|l| l == label) {
-            requests.push(label.to_owned());
+        let mut close = self.close.lock();
+        close.aborted.remove(label);
+        close.ready.remove(label);
+        close.hidden.remove(label);
+        if !close.pending.iter().any(|l| l == label) {
+            close.pending.push(label.to_owned());
         }
     }
 
-    /// `label`'s close guard finished without closing it (cancelled, or back to the welcome screen).
     pub fn close_settled(&self, label: &str) {
-        self.close_requests.lock().retain(|l| l != label);
+        {
+            let mut close = self.close.lock();
+            close.pending.retain(|l| l != label);
+            close.ready.remove(label);
+            close.aborted.remove(label);
+            close.hidden.remove(label);
+            if close.prompt_holder.as_deref() == Some(label) {
+                close.prompt_holder = None;
+            }
+        }
+        self.close_notify.notify_waiters();
     }
 
     pub fn pending_closes(&self) -> Vec<String> {
-        self.close_requests.lock().clone()
+        self.close.lock().pending.clone()
+    }
+
+    pub fn is_closing(&self, label: &str) -> bool {
+        let in_close = {
+            let close = self.close.lock();
+            close.pending.iter().any(|l| l == label) || close.ready.contains(label)
+        };
+        in_close || self.in_tab_close_batch(label)
+    }
+
+    pub fn has_other_pending_closes(&self, exclude: &str) -> bool {
+        let other_pending = self.close.lock().pending.iter().any(|l| l != exclude);
+        other_pending || self.tab_closes.lock().as_ref().is_some_and(|b| b.has_other(exclude))
+    }
+
+    pub fn in_tab_close_batch(&self, label: &str) -> bool {
+        self.tab_closes.lock().as_ref().is_some_and(|b| b.contains(label))
+    }
+
+    /// Marks `label` ready to destroy. Returns `false` if its batch was already cancelled.
+    pub fn mark_ready(&self, label: &str) -> bool {
+        let ok = {
+            let mut close = self.close.lock();
+            if close.aborted.remove(label) {
+                close.pending.retain(|l| l != label);
+                close.ready.remove(label);
+                close.hidden.remove(label);
+                if close.prompt_holder.as_deref() == Some(label) {
+                    close.prompt_holder = None;
+                }
+                false
+            } else {
+                if close.prompt_holder.as_deref() == Some(label) {
+                    close.prompt_holder = None;
+                }
+                close.ready.insert(label.to_owned());
+                true
+            }
+        };
+        self.close_notify.notify_waiters();
+        ok
+    }
+
+    pub fn is_ready(&self, label: &str) -> bool {
+        self.close.lock().ready.contains(label)
+    }
+
+    pub fn take_aborted(&self, label: &str) -> bool {
+        let mut close = self.close.lock();
+        if close.aborted.remove(label) {
+            close.pending.retain(|l| l != label);
+            close.ready.remove(label);
+            close.hidden.remove(label);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Marks `labels` as hidden once and returns those newly claimed for hiding.
+    pub fn claim_hide(&self, labels: &[String]) -> Vec<String> {
+        let mut close = self.close.lock();
+        labels.iter().filter(|l| close.hidden.insert((*l).clone())).cloned().collect()
+    }
+
+    /// Marks `labels` as aborted so peers waiting at the close barrier or prompt turn stay open.
+    pub fn abort_batch(&self, labels: impl IntoIterator<Item = String>) {
+        {
+            let mut close = self.close.lock();
+            for label in labels {
+                close.ready.remove(&label);
+                close.hidden.remove(&label);
+                close.pending.retain(|l| l != &label);
+                close.aborted.insert(label);
+            }
+            close.prompt_holder = None;
+        }
+        self.close_notify.notify_waiters();
+    }
+
+    /// Aborts every in-flight close except `initiator` (used when cancelling Quit).
+    pub fn abort_all_closing(&self, initiator: Option<&str>) {
+        {
+            let mut close = self.close.lock();
+            let mut targets: Vec<String> = std::mem::take(&mut close.pending);
+            for label in close.ready.drain() {
+                if !targets.iter().any(|l| l == &label) {
+                    targets.push(label);
+                }
+            }
+            close.hidden.clear();
+            close.prompt_holder = None;
+            for label in targets {
+                if initiator != Some(label.as_str()) {
+                    close.aborted.insert(label);
+                }
+            }
+        }
+        self.close_notify.notify_waiters();
+    }
+
+    /// Tries to acquire the interactive prompt turn. `Err(())` means this close was aborted.
+    pub fn try_acquire_prompt(&self, label: &str) -> Result<bool, ()> {
+        let mut close = self.close.lock();
+        if close.aborted.contains(label) {
+            return Err(());
+        }
+        if close.prompt_holder.is_none() || close.prompt_holder.as_deref() == Some(label) {
+            close.prompt_holder = Some(label.to_owned());
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub fn release_prompt(&self, label: &str) {
+        let released = {
+            let mut close = self.close.lock();
+            if close.prompt_holder.as_deref() == Some(label) {
+                close.prompt_holder = None;
+                true
+            } else {
+                false
+            }
+        };
+        if released {
+            self.close_notify.notify_waiters();
+        }
+    }
+
+    pub fn has_prompt_holder(&self) -> bool {
+        self.close.lock().prompt_holder.is_some()
     }
 
     pub fn set_launch(&self, label: &str, launch: Launch) {
@@ -566,8 +727,6 @@ impl WindowsState {
             *self.tab_closes.lock() = None;
         } else {
             self.restart.store(false, Ordering::SeqCst);
-            // The window that vetoed the quit stays open; no close it asked for is pending anymore.
-            self.close_requests.lock().clear();
         }
     }
 
@@ -758,11 +917,20 @@ pub fn settings_label(parent: &str) -> String {
 /// Held from choosing a project window's label until the window exists.
 static CREATING: Mutex<()> = Mutex::new(());
 
-/// Whether the window-state plugin restores and tracks `label`'s geometry. Auxiliary windows
-/// store logical sizes in `auxiliary-windows.json` and place themselves over their parent,
-/// avoiding physical-pixel scale drift and async restore races across mixed-DPI displays.
+/// Windows being built to join a window group, which takes their frame from the group.
+#[cfg(target_os = "macos")]
+static JOINING_GROUP: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether the window-state plugin restores and tracks `label`'s geometry. A window joining a
+/// group takes the group's frame instead; auxiliary windows store logical sizes in
+/// `auxiliary-windows.json` and place themselves over their parent, avoiding physical-pixel
+/// scale drift and async restore races across mixed-DPI displays.
 #[cfg(any(target_os = "macos", test))]
 pub fn keeps_window_state(label: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    if JOINING_GROUP.lock().iter().any(|l| l == label) {
+        return false;
+    }
     auxiliary_parent(label).is_none() && !AuxKind::ALL.iter().any(|k| k.name() == label)
 }
 
@@ -806,25 +974,6 @@ fn order_key(label: &str) -> (u8, u64, String) {
     } else {
         (2, 0, label.to_owned())
     }
-}
-
-/// How many project windows `caller`'s close guard should count as open. Windows asking to close
-/// together (a native tab group) are one window closing: the first of them in label order is the
-/// last window left (it returns to the welcome screen); the others just close.
-pub fn close_window_count(all: &[String], pending: &[String], caller: &str) -> usize {
-    let closing = sorted_labels(pending.iter().map(String::as_str).filter(|l| all.iter().any(|a| a == l)));
-    match closing.first() {
-        Some(keeper) if closing.len() > 1 && keeper == caller => all.len() - closing.len() + 1,
-        _ => all.len(),
-    }
-}
-
-/// The window, other than `caller`, whose close guard is still running (its prompt may be waiting
-/// for the user): the first open one in label order.
-pub fn still_closing(all: &[String], pending: &[String], caller: &str) -> Option<String> {
-    sorted_labels(pending.iter().map(String::as_str).filter(|l| *l != caller && all.iter().any(|a| a == l)))
-        .into_iter()
-        .next()
 }
 
 pub fn sorted_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<String> {
@@ -925,22 +1074,68 @@ pub fn focus(window: &WebviewWindow) {
     let _ = window.set_focus();
 }
 
-/// Present one project's save prompt at a time, including hidden group members.
-pub fn continue_quit(app: &AppHandle, closed: Option<&str>) {
-    if !app.state::<WindowsState>().quitting() {
+pub fn hide_windows(windows: Vec<WebviewWindow>) {
+    #[cfg(target_os = "macos")]
+    crate::macos::hide_windows(windows);
+    #[cfg(not(target_os = "macos"))]
+    for window in windows {
+        let _ = window.hide();
+    }
+}
+
+/// Closes every project window in parallel without flipping focus across clean tabs.
+/// Windows that need user confirmation acquire the prompt turn one at a time via `begin_prompt`.
+pub fn start_quit(app: &AppHandle) {
+    let state = app.state::<WindowsState>();
+    let labels = project_window_labels(app);
+    if labels.is_empty() {
+        app.exit(0);
         return;
     }
-    let next = project_window_labels(app)
-        .into_iter()
-        .filter(|label| Some(label.as_str()) != closed)
-        .find_map(|label| app.get_webview_window(&label));
-    if let Some(window) = next {
-        focus(&window);
-        if window.close().is_err() {
-            app.state::<WindowsState>().set_quitting(false);
+    for label in &labels {
+        state.close_requested(label);
+    }
+    let mut any_sent = false;
+    for label in labels {
+        if let Some(window) = app.get_webview_window(&label)
+            && window.close().is_ok()
+        {
+            any_sent = true;
+            continue;
         }
-    } else {
+        state.close_settled(&label);
+    }
+    if !any_sent {
+        if project_window_labels(app).is_empty() {
+            app.exit(0);
+        } else {
+            state.set_quitting(false);
+        }
+    }
+}
+
+/// Exits once every project window has finished closing during Quit.
+pub fn continue_quit(app: &AppHandle, closed: Option<&str>) {
+    let state = app.state::<WindowsState>();
+    if !state.quitting() {
+        return;
+    }
+    let remaining: Vec<String> =
+        project_window_labels(app).into_iter().filter(|label| Some(label.as_str()) != closed).collect();
+    if remaining.is_empty() {
         app.exit(0);
+        return;
+    }
+    // Close any window that appeared after Quit began and was not yet asked to close.
+    for label in remaining {
+        if !state.is_closing(&label)
+            && let Some(window) = app.get_webview_window(&label)
+        {
+            state.close_requested(&label);
+            if window.close().is_err() {
+                state.close_settled(&label);
+            }
+        }
     }
 }
 
@@ -1224,48 +1419,44 @@ fn create_window_for(
         config.y = Some(pos.y + CASCADE);
         config.center = false;
     }
-    // macOS shows a new tab when it joins its group (`add_tabs`), not first as a window of its own.
-    // The group's frame (`take_group_frame`) is applied asynchronously, possibly after it shows.
+    app.state::<WindowsState>().set_launch(&label, launch);
     #[cfg(target_os = "macos")]
     if tab_target.is_some() {
+        JOINING_GROUP.lock().push(label.clone());
+        // Selecting it in the group shows it; shown before, a window opened over a fullscreen
+        // group lands on the desktop and takes the screen there.
         config.visible = false;
     }
-    app.state::<WindowsState>().set_launch(&label, launch);
-    let window = build_project_window(app, config)?;
+    let window = build_project_window(app, config);
     drop(creating);
+    // Plugins hear of the window from the main thread's queue; forget it after them.
+    #[cfg(target_os = "macos")]
+    if tab_target.is_some() {
+        let joined = label.clone();
+        let _ = app.run_on_main_thread(move || JOINING_GROUP.lock().retain(|l| *l != joined));
+    }
+    let window = window?;
     // Opened after every window closed: it holds the session (its frontend asks on startup).
     hand_over_session(app, None);
     if let Some(target) = tab_target {
-        #[cfg(target_os = "macos")]
-        take_group_frame(app, &target, &window);
         let joined = crate::window_groups::join(app, target.label(), window.label());
         // Not joined, or joined to a group whose window has just closed: show it on its own.
         #[cfg(target_os = "macos")]
         if joined.is_err() || !window.is_visible().unwrap_or(false) {
             focus(&window);
         }
+        if joined.is_ok() {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = crate::window_groups::persist(&app).await {
+                    tracing::warn!("cannot save window groups: {}", e.message);
+                }
+            });
+        }
         return joined.map(|()| window);
     }
     focus(&window);
     Ok(window)
-}
-
-/// A tab keeps its own frame in the group, which takes it whenever that tab is shown: give a new
-/// tab `anchor`'s (in points, as the two may be on screens of different scale), queued after
-/// window-state and `window_frames` restored its saved one. Not a zoomed group's, which would become
-/// the tab's normal frame; a fullscreen group's Space frame comes from `match_tab_frames`.
-#[cfg(target_os = "macos")]
-fn take_group_frame(app: &AppHandle, anchor: &WebviewWindow, window: &WebviewWindow) {
-    let fullscreen = crate::macos::in_fullscreen_any_thread(app, vec![anchor.clone()]);
-    if anchor.is_maximized().unwrap_or(true) || fullscreen.first().copied().unwrap_or(true) {
-        return;
-    }
-    let (Ok(scale), Ok(position), Ok(size)) = (anchor.scale_factor(), anchor.outer_position(), anchor.inner_size())
-    else {
-        return;
-    };
-    let _ = window.set_position(position.to_logical::<f64>(scale));
-    let _ = window.set_size(size.to_logical::<f64>(scale));
 }
 
 /// `create_window` off the event-loop thread (building a window from a
@@ -2773,8 +2964,8 @@ fn disable_macos_text_input_selection_updates(preferences: &objc2_web_kit::WKPre
 /// suppresses the affordance even if `NSTextInputContext` queries the view directly.
 #[cfg(target_os = "macos")]
 fn suppress_window_writing_tools_affordance(window: &WebviewWindow) {
-    let _ = window.with_webview(|webview| unsafe {
-        let ptr = webview.inner().cast::<objc2::runtime::AnyObject>();
+    let _ = crate::macos::with_web_view(window, |webview| unsafe {
+        let ptr = webview.cast::<objc2::runtime::AnyObject>();
         if !ptr.is_null() {
             let cls = (*ptr).class();
             suppress_webview_class_writing_tools_affordance(cls);
@@ -3164,56 +3355,6 @@ mod tests {
             sorted_labels(["project-10", "project-2", "main", "x"]),
             s(&["main", "project-2", "project-10", "x"])
         );
-    }
-
-    // A tab group closing as a whole counts as one window: its first member (label order) is the
-    // last window left when nothing else is open, the others close; open windows outside it count.
-    #[test]
-    fn tab_group_closing_together_counts_as_one_window() {
-        let group = s(&["main", "project-2", "project-10"]);
-        assert_eq!(close_window_count(&group, &s(&["project-10", "main", "project-2"]), "main"), 1);
-        assert_eq!(close_window_count(&group, &group, "project-2"), 3);
-        assert_eq!(close_window_count(&group, &group, "project-10"), 3);
-
-        let with_standalone = s(&["main", "project-2", "project-10", "project-3"]);
-        assert_eq!(close_window_count(&with_standalone, &group, "main"), 2);
-        assert_eq!(close_window_count(&with_standalone, &group, "project-2"), 4);
-
-        // One window closing alone, or none recorded: every open project window counts.
-        assert_eq!(close_window_count(&s(&["main"]), &s(&["main"]), "main"), 1);
-        assert_eq!(close_window_count(&group, &s(&["project-2"]), "project-2"), 3);
-        assert_eq!(close_window_count(&group, &[], "main"), 3);
-        // Requests from windows already gone (or auxiliary ones) are ignored.
-        assert_eq!(close_window_count(&s(&["project-2"]), &s(&["main", "project-2"]), "project-2"), 1);
-    }
-
-    // After a group member settles (back to the welcome screen, or cancelled), a member whose close
-    // guard still runs is shown again; nothing is focused when no other close is pending.
-    #[test]
-    fn settled_member_hands_focus_to_a_member_still_closing() {
-        let all = s(&["main", "project-2", "project-10"]);
-        assert_eq!(still_closing(&all, &s(&["project-10", "main", "project-2"]), "main"), Some("project-2".into()));
-        assert_eq!(still_closing(&all, &s(&["project-10", "main"]), "main"), Some("project-10".into()));
-        assert_eq!(still_closing(&all, &s(&["main", "project-2"]), "project-2"), Some("main".into()));
-        // Only the caller, nothing, or windows already gone.
-        assert_eq!(still_closing(&all, &s(&["main"]), "main"), None);
-        assert_eq!(still_closing(&all, &[], "main"), None);
-        assert_eq!(still_closing(&s(&["main"]), &s(&["main", "project-2"]), "main"), None);
-    }
-
-    // A window that vetoed Quit stays open: its close request must not count when a later window closes.
-    #[test]
-    fn cancelled_quit_settles_close_requests() {
-        let st = WindowsState::default();
-        st.close_requested("project-2");
-        st.close_requested("project-2");
-        assert_eq!(st.pending_closes(), s(&["project-2"]));
-        st.set_quitting(true);
-        st.set_quitting(false);
-        assert!(st.pending_closes().is_empty());
-        st.close_requested("main");
-        st.forget("main");
-        assert!(st.pending_closes().is_empty());
     }
 
     #[test]
@@ -3998,5 +4139,39 @@ mod tests {
         assert_eq!(menu_settings_launch("main", false, false, "file.settings", None), None);
         assert_eq!(menu_settings_launch("main", true, true, "file.settings", None), None);
         assert_eq!(menu_settings_launch("main", false, true, "file.openProject", None), None);
+    }
+
+    #[test]
+    fn parallel_close_coordination_tracks_ready_prompt_and_abort() {
+        let st = WindowsState::default();
+        st.close_requested("main");
+        st.close_requested("project-1");
+        assert!(st.is_closing("main"));
+        assert!(st.has_other_pending_closes("main"));
+
+        // Prompt turn allows only one holder at a time.
+        assert_eq!(st.try_acquire_prompt("main"), Ok(true));
+        assert_eq!(st.try_acquire_prompt("project-1"), Ok(false));
+        assert!(st.has_prompt_holder());
+
+        // Marking ready releases the prompt turn.
+        assert!(st.mark_ready("main"));
+        assert!(!st.has_prompt_holder());
+        assert_eq!(st.try_acquire_prompt("project-1"), Ok(true));
+
+        // Cancelling the batch aborts waiting ready peers and clears the prompt holder.
+        st.abort_all_closing(Some("project-1"));
+        assert!(!st.has_prompt_holder());
+        assert!(st.take_aborted("main"));
+        assert!(!st.is_closing("main"));
+        assert!(!st.take_aborted("project-1"));
+
+        // A fresh close clears any stale aborted state and claims hide once per cohort.
+        st.close_requested("main");
+        assert_eq!(
+            st.claim_hide(&["main".into(), "project-1".into()]),
+            vec!["main".to_string(), "project-1".to_string()]
+        );
+        assert!(st.claim_hide(&["main".into(), "project-1".into()]).is_empty());
     }
 }
