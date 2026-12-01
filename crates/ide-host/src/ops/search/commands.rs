@@ -9,11 +9,7 @@ use std::path::{Path, PathBuf};
 struct DocumentsHost<'a>(&'a Documents);
 
 impl ReplaceHost for DocumentsHost<'_> {
-    fn edit_file(
-        &self,
-        path: &Path,
-        compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>,
-    ) -> IdeResult<(u32, bool)> {
+    fn edit_file(&self, path: &Path, compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>) -> IdeResult<u32> {
         let docs = self.0;
         let (doc, transient) = match docs.by_path(path) {
             Some(doc) => (doc, false),
@@ -28,7 +24,7 @@ impl ReplaceHost for DocumentsHost<'_> {
                 let snap = docs.text_snapshot(doc)?;
                 let edits = compute(&snap.text)?;
                 if edits.is_empty() {
-                    return Ok((0, false));
+                    return Ok(0);
                 }
                 if docs.text_snapshot(doc)?.version != snap.version {
                     continue;
@@ -37,13 +33,15 @@ impl ReplaceHost for DocumentsHost<'_> {
                 // An open tab's file may have changed on disk before the watcher reported it:
                 // autosave keeps that change and leaves the replacement unsaved. A file opened
                 // just for this was read now.
-                let disk_conflict = if transient {
+                if transient {
                     docs.save(doc)?;
-                    false
-                } else {
-                    save && !docs.autosave(doc)?
-                };
-                return Ok((edits.len() as u32, disk_conflict));
+                } else if save && !docs.autosave(doc)? {
+                    return Err(ide_core::IdeError::new(
+                        ide_core::error::ErrorKind::OutOfSync,
+                        "The file changed on disk. The replacement is unsaved in the editor.",
+                    ));
+                }
+                return Ok(edits.len() as u32);
             }
             Err(ide_core::IdeError::unavailable("the file kept changing during Replace"))
         })();
