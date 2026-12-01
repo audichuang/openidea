@@ -5,7 +5,7 @@
 import { useEffect, useId, useState } from "react";
 import { choosePath } from "@/platform/choosePath";
 import { tx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, isErrorKind } from "@/platform/ipc";
 import { Button, Dialog, Input, T } from "@/ui";
 import { openDialog } from "./dialogs";
 import styles from "./common.module.css";
@@ -20,6 +20,20 @@ export function destinationInput(value: string, root: string): string | null {
   else if (v.startsWith(`${r}/`)) v = v.slice(r.length + 1);
   if (/^(\/|[A-Za-z]:)/.test(v) || v.split("/").includes("..")) return null;
   return v;
+}
+
+/**
+ * A path the folder chooser returned, relative to `root`, or null outside it. Unlike typed text it is a real
+ * path: nothing is trimmed, and a Windows drive or UNC root compares without case.
+ */
+export function chosenFolder(picked: string, root: string): string | null {
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+  const [v, r] = [norm(picked), norm(root)];
+  const windows = /^([A-Za-z]:|\/\/)/.test(r);
+  const same = (a: string, b: string) => (windows ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (same(v, r)) return "";
+  const head = v.slice(0, r.length + 1);
+  return same(head, `${r}/`) ? v.slice(r.length + 1) : null;
 }
 
 /** The folder a destination puts its files in: the path itself for a folder, its parent for a file. */
@@ -54,37 +68,49 @@ function DestinationDialog({
 }) {
   const id = useId();
   const [value, setValue] = useState(current);
-  // The last folder checked on disk, and whether it is missing.
-  const [checked, setChecked] = useState<{ folder: string; missing: boolean } | null>(null);
+  // The last folder checked on disk: missing (the paste creates it), a file in the way, or a folder.
+  const [checked, setChecked] = useState<{ folder: string; kind: "missing" | "file" | "dir" } | null>(null);
+  // Bumped after the chooser returns: it may have created the folder.
+  const [recheck, setRecheck] = useState(0);
   const to = destinationInput(value, root);
-  const error =
-    to === null ? tx("Enter a path inside the destination.") : file && !to ? tx("Enter a file path.") : null;
   const folder = to === null ? null : destinationFolder(to, file);
+  const state = folder && checked?.folder === folder ? checked.kind : null;
+  const error =
+    to === null
+      ? tx("Enter a path inside the destination.")
+      : file && !to
+        ? tx("Enter a file path.")
+        : state === "file"
+          ? notAFolder(folder ?? "")
+          : null;
 
   // A folder that does not exist yet is created by the paste: say so, so a typo shows at once.
   useEffect(() => {
     if (!folder) return;
     let live = true;
     call(commands.fsEntryKind(joinRoot(root, folder)))
-      .then((kind) => live && setChecked({ folder, missing: kind !== "dir" }))
-      .catch(() => live && setChecked({ folder, missing: true }));
+      .then((kind) => live && setChecked({ folder, kind: kind === "dir" ? "dir" : "file" }))
+      // Only a path that is not there is "will create"; any other failure says nothing.
+      .catch((e: unknown) => live && isErrorKind(e, "notFound") && setChecked({ folder, kind: "missing" }));
     return () => {
       live = false;
     };
-  }, [root, folder]);
-  const missing = folder && checked?.folder === folder && checked.missing ? folder : null;
+  }, [root, folder, recheck]);
+  const missing = state === "missing" ? folder : null;
 
   const browse = async () => {
     const start = folder != null && missing !== folder ? joinRoot(root, folder) : root;
     const picked = await choosePath({ directory: true, title: tx("Choose Destination Folder"), defaultPath: start });
     if (!picked) return;
-    const rel = destinationInput(picked, root);
+    setRecheck((n) => n + 1);
+    const rel = chosenFolder(picked, root);
     if (rel === null) {
       setValue(picked);
       return;
     }
-    // A file keeps its name in the chosen folder.
-    const name = current.split("/").pop() ?? "";
+    // A file keeps the name in the field (its original one when the field has none).
+    const typed = to?.split("/").pop();
+    const name = typed || (current.split("/").pop() ?? "");
     setValue(file ? (rel ? `${rel}/${name}` : name) : rel);
   };
 
@@ -138,6 +164,10 @@ function DestinationDialog({
       </form>
     </Dialog>
   );
+}
+
+function notAFolder(path: string): string {
+  return tx`${path} is a file, not a folder.`;
 }
 
 function willCreate(folder: string): string {
