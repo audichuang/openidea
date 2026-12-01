@@ -6,6 +6,220 @@ use parking_lot::Mutex;
 use serde_json::json;
 use std::sync::Arc;
 
+mod rename_tracking {
+    use super::*;
+    use ide_core::FileEdit;
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        process::Command,
+    };
+
+    fn git(root: &Path, args: &[&str]) -> String {
+        let out = Command::new("git").current_dir(root).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    struct Fixture {
+        _tmp: tempfile::TempDir,
+        root: PathBuf,
+        host: Host,
+        events: Arc<Mutex<Vec<IdeEvent>>>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+            fs::create_dir(&root).unwrap();
+            git(&root, &["init", "-q"]);
+            let events: Arc<Mutex<Vec<IdeEvent>>> = Arc::default();
+            let capture = events.clone();
+            let sink: SharedSink = Arc::new(move |event| capture.lock().push(event));
+            let host =
+                Host::new(HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(tmp.path()) });
+            host.trust.decide(&root, true, false).unwrap();
+            host.open_project("main", &root).unwrap().refresh_repositories();
+            Self { _tmp: tmp, root, host, events }
+        }
+        fn edit(&self, pairs: &[(&str, &str)]) -> WorkspaceEdit {
+            WorkspaceEdit {
+                files: pairs
+                    .iter()
+                    .map(|(from, to)| FileEdit::Rename {
+                        from: self.root.join(from).into(),
+                        to: self.root.join(to).into(),
+                    })
+                    .collect(),
+                ..Default::default()
+            }
+        }
+        async fn apply(&self, pairs: &[(&str, &str)]) -> u32 {
+            ops::lsp::apply_workspace_edit(&self.host, "main", self.edit(pairs)).await.unwrap();
+            self.events
+                .lock()
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    IdeEvent::WorkspaceEditApplied { id, .. } => Some(*id),
+                    _ => None,
+                })
+                .unwrap()
+        }
+        async fn undo(&self, id: u32) {
+            ops::lsp::undo_workspace_edit(&self.host, "main", id).await.unwrap();
+        }
+        async fn redo(&self, id: u32) {
+            ops::lsp::redo_workspace_edit(&self.host, "main", id).await.unwrap();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn workspace_rename_tracks_staged_content_and_history_through_undo_and_redo() {
+        let f = Fixture::new();
+        let old = f.root.join("src/Old.java");
+        fs::create_dir(old.parent().unwrap()).unwrap();
+        fs::write(&old, "staged\n").unwrap();
+        git(&f.root, &["add", "src/Old.java"]);
+        fs::write(&old, "working\n").unwrap();
+        fs::write(f.root.join("src/planned"), "intent").unwrap();
+        git(&f.root, &["add", "-N", "src/planned"]);
+        let project = f.host.project("main").unwrap();
+        project.history.record_event(&old, "history", "before rename").unwrap();
+        let id =
+            f.apply(&[("src", "moved"), ("moved/Old.java", "moved/New.java"), ("moved/planned", "moved/later")]).await;
+        let check = |path: &str, intent: &str, staged: &str| {
+            assert_eq!(git(&f.root, &["show", &format!(":{path}")]), staged);
+            assert_eq!(fs::read_to_string(f.root.join(path)).unwrap(), "working\n");
+            assert!(project.history.list(&f.root.join(path)).unwrap().iter().any(|e| e.label == "before rename"));
+            assert!(git(&f.root, &["ls-files", "--debug", "--", intent]).contains("flags: 20004000"));
+            assert_eq!(git(&f.root, &["ls-files"]).lines().count(), 2);
+        };
+        check("moved/New.java", "moved/later", "staged\n");
+        let final_path = f.root.join("moved/New.java");
+        fs::write(&final_path, "later staged\n").unwrap();
+        git(&f.root, &["add", "moved/New.java"]);
+        fs::write(final_path, "working\n").unwrap();
+        f.undo(id).await;
+        check("src/Old.java", "src/planned", "later staged\n");
+        f.redo(id).await;
+        check("moved/New.java", "moved/later", "later staged\n");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rejected_and_untracked_renames_leave_the_destinations_revision_alone() {
+        let f = Fixture::new();
+        let dest = f.root.join("b");
+        fs::write(f.root.join("u"), "untracked").unwrap();
+        fs::write(&dest, "staged b").unwrap();
+        git(&f.root, &["add", "b"]);
+        let history = &f.host.project("main").unwrap().history;
+        history.record_event(&dest, "old b", "previous b").unwrap();
+        let prior_index = fs::read(f.root.join(".git/index")).unwrap();
+        assert!(ops::lsp::apply_workspace_edit(&f.host, "main", f.edit(&[("u", "b")])).await.is_err());
+        assert_eq!(fs::read(f.root.join(".git/index")).unwrap(), prior_index);
+        assert!(!f.events.lock().iter().any(|e| matches!(e, IdeEvent::WorkspaceEditApplied { .. })));
+        fs::remove_file(&dest).unwrap();
+        let id = f.apply(&[("u", "b")]).await;
+        f.undo(id).await;
+        assert_eq!(git(&f.root, &["ls-files"]), "b\n");
+        assert_eq!(git(&f.root, &["show", ":b"]), "staged b");
+        assert!(history.list(&dest).unwrap().iter().any(|e| e.label == "previous b"));
+        assert!(!history.list(&f.root.join("u")).unwrap().iter().any(|e| e.label == "previous b"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn case_only_renames_restore_the_spelling_on_disk_and_in_the_index() {
+        let f = Fixture::new();
+        fs::write(f.root.join("Old.java"), "one").unwrap();
+        git(&f.root, &["add", "Old.java"]);
+        let assert_name = |name: &str| {
+            assert!(fs::read_dir(&f.root).unwrap().any(|e| e.unwrap().file_name() == name));
+            assert_eq!(git(&f.root, &["ls-files"]), format!("{name}\n"));
+        };
+        let id = f.apply(&[("Old.java", "old.java")]).await;
+        assert_name("old.java");
+        f.undo(id).await;
+        assert_name("Old.java");
+        f.redo(id).await;
+        assert_name("old.java");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_rename_chain_leaves_history_owned_by_intermediate_names_at_those_names() {
+        let f = Fixture::new();
+        fs::write(f.root.join("a"), "a").unwrap();
+        git(&f.root, &["add", "a"]);
+        let h = &f.host.project("main").unwrap().history;
+        for (name, label) in [("a", "first"), ("b", "previous middle"), ("c", "previous destination")] {
+            h.record_event(&f.root.join(name), "same content", label).unwrap();
+        }
+        let has =
+            |name: &str, label: &str| h.list(&f.root.join(name)).unwrap().iter().any(|entry| entry.label == label);
+        let id = f.apply(&[("a", "b"), ("b", "c")]).await;
+        assert!(has("c", "first") && has("b", "previous middle") && has("c", "previous destination"));
+        assert!(!has("c", "previous middle"));
+        f.undo(id).await;
+        assert!(has("a", "first") && has("b", "previous middle") && has("c", "previous destination"));
+        f.redo(id).await;
+        assert_eq!(git(&f.root, &["ls-files"]), "c\n");
+        assert!(has("c", "first") && has("b", "previous middle") && has("c", "previous destination"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn swapping_two_names_through_a_temporary_path_reverses_both_index_entries() {
+        let f = Fixture::new();
+        fs::write(f.root.join("a"), "first").unwrap();
+        fs::write(f.root.join("b"), "second").unwrap();
+        git(&f.root, &["add", "a", "b"]);
+        let check = |a: &str, b: &str| {
+            assert_eq!(git(&f.root, &["show", ":a"]), a);
+            assert_eq!(git(&f.root, &["show", ":b"]), b);
+            assert_eq!(git(&f.root, &["ls-files"]), "a\nb\n");
+        };
+        let id = f.apply(&[("a", "temp"), ("b", "a"), ("temp", "b")]).await;
+        check("second", "first");
+        f.undo(id).await;
+        check("first", "second");
+        f.redo(id).await;
+        check("second", "first");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_recreated_file_does_not_inherit_the_deleted_files_staged_revision() {
+        let f = Fixture::new();
+        fs::write(f.root.join("a"), "first").unwrap();
+        fs::write(f.root.join("other"), "other").unwrap();
+        git(&f.root, &["add", "a", "other"]);
+        let mut edit = f.edit(&[("a", "temp"), ("temp", "last"), ("other", "renamed")]);
+        edit.files.splice(
+            1..1,
+            [
+                FileEdit::Delete { path: f.root.join("temp").into(), recursive: false },
+                FileEdit::Create { path: f.root.join("temp").into(), overwrite: false },
+            ],
+        );
+        ops::lsp::apply_workspace_edit(&f.host, "main", edit).await.unwrap();
+        assert_eq!(fs::read(f.root.join("last")).unwrap(), b"");
+        assert_eq!(git(&f.root, &["ls-files"]), "a\nrenamed\n");
+        assert_eq!(git(&f.root, &["show", ":a"]), "first");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn renaming_a_dangling_symlink_moves_its_index_entry() {
+        let f = Fixture::new();
+        std::os::unix::fs::symlink("missing", f.root.join("old-link")).unwrap();
+        git(&f.root, &["add", "old-link"]);
+        let id = f.apply(&[("old-link", "new-link")]).await;
+        assert_eq!(git(&f.root, &["show", ":new-link"]), "missing");
+        f.undo(id).await;
+        assert_eq!(git(&f.root, &["show", ":old-link"]), "missing");
+        assert_eq!(fs::read_link(f.root.join("old-link")).unwrap(), Path::new("missing"));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preview_apply_and_grouped_undo_use_the_shared_host_commands() {
     let tmp = tempfile::tempdir().unwrap();
