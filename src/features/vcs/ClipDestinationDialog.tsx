@@ -109,7 +109,8 @@ function DestinationDialog({
       return;
     }
     // A file keeps the name in the field (its original one when the field has none).
-    const typed = to?.split("/").pop();
+    // Taken from the text as typed: a name entered with a wrong folder is kept too.
+    const typed = value.trim().split(/[\\/]/).pop();
     const name = typed || (current.split("/").pop() ?? "");
     setValue(file ? (rel ? `${rel}/${name}` : name) : rel);
   };
