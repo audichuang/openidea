@@ -12,6 +12,7 @@ const win = vi.hoisted(() => ({
   listenGate: null as Promise<void> | null,
   /** Stands in for `startupProjectKnown`. */
   known: Promise.resolve(),
+  decide: vi.fn(),
 }));
 
 vi.mock("@/platform/ipc", async (orig) => {
@@ -25,6 +26,7 @@ vi.mock("@/platform/ipc", async (orig) => {
       wslResolve: async (p: string) =>
         p === UNC ? { target: { kind: "wsl", distro: "Ubuntu" }, path: "/home/me/app" } : null,
       windowOwnsSession: async () => win.owns,
+      remoteDisconnect: async () => null,
     },
   };
 });
@@ -49,12 +51,15 @@ vi.mock("@/platform/project", async (orig) => {
     openProject: (p: string) => openProject(p),
     closeProject: () => closeProject(),
     startupProjectKnown: () => win.known,
+    startupProjectDecided: win.decide,
   };
 });
 
 const { cancelReopen, lastSessionProject, reopenLastProject, trackSession, useSession, _resetSessionForTests } =
   await import("./session");
 const { provideStartupLaunch, useProject } = await import("@/platform/project");
+
+const { useRemoteProgress } = await import("@/platform/remote");
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -64,6 +69,8 @@ beforeEach(() => {
   win.listeners.clear();
   win.listenGate = null;
   win.known = Promise.resolve();
+  win.decide.mockClear();
+  useRemoteProgress.setState({ location: null, progress: null });
   openProject.mockReset();
   closeProject.mockReset().mockResolvedValue(undefined);
   connectRemote.mockReset();
@@ -122,6 +129,37 @@ describe("reopenLastProject", () => {
     expect(openProject).not.toHaveBeenCalled();
   });
 
+  it("releases window restore on remote Cancel while the connection is still pending", async () => {
+    const path = "ssh://slow/project";
+    localStorage.setItem("openidea.session.openProject", path);
+    let failConnection!: () => void;
+    connectRemote.mockImplementation(() => {
+      useRemoteProgress.setState({ location: path });
+      return new Promise((_, reject) => {
+        failConnection = () => reject(new Error("connection timed out"));
+      });
+    });
+    provideStartupLaunch(Promise.resolve());
+    const stopTracking = trackSession();
+    try {
+      const reopen = reopenLastProject();
+      await flush();
+      expect(connectRemote).toHaveBeenCalledOnce();
+      expect(win.decide).not.toHaveBeenCalled();
+      cancelReopen();
+      await flush();
+      const releasedBeforeTimeout = win.decide.mock.calls.length > 0;
+      useProject.setState({ project: { root: "/p/next" } as never });
+      failConnection();
+      await reopen;
+      expect(releasedBeforeTimeout).toBe(true);
+      expect(lastSessionProject()).toBe("/p/next");
+      expect(sessionStorage.getItem("openidea.window.project")).toBe("/p/next");
+    } finally {
+      stopTracking();
+    }
+  });
+
   it("clears the remembered project while reopening and lets the user cancel", async () => {
     let resolveOpen!: () => void;
     openProject.mockImplementation(
@@ -133,6 +171,13 @@ describe("reopenLastProject", () => {
           };
         }),
     );
+    let finishClose!: () => void;
+    closeProject.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishClose = resolve;
+        }),
+    );
     provideStartupLaunch(Promise.resolve());
     const promise = reopenLastProject();
     await new Promise((r) => setTimeout(r, 0));
@@ -141,8 +186,13 @@ describe("reopenLastProject", () => {
 
     cancelReopen();
     expect(useSession.getState().reopening).toBeNull();
+    expect(win.decide).not.toHaveBeenCalled();
     resolveOpen();
+    await flush();
+    expect(win.decide).not.toHaveBeenCalled();
+    finishClose();
     await promise;
+    expect(win.decide).toHaveBeenCalledOnce();
     expect(closeProject).toHaveBeenCalledOnce();
     expect(localStorage.getItem("openidea.session.openProject")).toBeNull();
   });
