@@ -1224,7 +1224,8 @@ fn create_window_for(
         config.y = Some(pos.y + CASCADE);
         config.center = false;
     }
-    // macOS shows a new tab when it joins its group, already at the group's frame (`add_tabs`).
+    // macOS shows a new tab when it joins its group (`add_tabs`), not first as a window of its own.
+    // The group's frame (`take_group_frame`) is applied asynchronously, possibly after it shows.
     #[cfg(target_os = "macos")]
     if tab_target.is_some() {
         config.visible = false;
