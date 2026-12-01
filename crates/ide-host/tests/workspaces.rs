@@ -547,8 +547,9 @@ async fn clipcode_still_works_after_a_workspace_member_folder_is_deleted() {
     .await
     .unwrap();
     assert!(copied.text.contains("x\n"), "{}", copied.text);
-    let preview =
-        ops::clip::clip_paste_preview(&host, "main", copied.text, None, None, false, Vec::new()).await.unwrap();
+    let preview = ops::clip::clip_paste_preview(&host, "main", copied.text, None, None, false, Vec::new(), Vec::new())
+        .await
+        .unwrap();
     assert_eq!(preview.files.len(), 1, "{:?}", preview.files);
 }
 
@@ -588,10 +589,18 @@ async fn a_deleted_workspace_members_label_does_not_resolve_into_the_workspace_r
     let unrelated = unrelated.to_string_lossy().into_owned();
     for text in ["// file: b/x.txt\nhacked\n", "// file: [DELETED] b/x.txt\n"] {
         for adjust_paths in [false, true] {
-            let preview =
-                ops::clip::clip_paste_preview(&host, "main", text.into(), None, None, adjust_paths, Vec::new())
-                    .await
-                    .unwrap();
+            let preview = ops::clip::clip_paste_preview(
+                &host,
+                "main",
+                text.into(),
+                None,
+                None,
+                adjust_paths,
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
             assert_eq!(preview.files.len(), 1, "{:?}", preview.files);
             let file = &preview.files[0];
             assert_ne!(file.target.as_deref(), Some(unrelated.as_str()), "{text:?} adjust={adjust_paths}: {file:?}");
@@ -599,10 +608,18 @@ async fn a_deleted_workspace_members_label_does_not_resolve_into_the_workspace_r
         }
     }
 
-    let preview =
-        ops::clip::clip_paste_preview(&host, "main", "// file: c/y.txt\ny\n".into(), None, None, false, Vec::new())
-            .await
-            .unwrap();
+    let preview = ops::clip::clip_paste_preview(
+        &host,
+        "main",
+        "// file: c/y.txt\ny\n".into(),
+        None,
+        None,
+        false,
+        Vec::new(),
+        Vec::new(),
+    )
+    .await
+    .unwrap();
     let expected = root.join("c").join("y.txt").to_string_lossy().into_owned();
     assert_eq!(preview.files.len(), 1, "{:?}", preview.files);
     assert_eq!(preview.files[0].target.as_deref(), Some(expected.as_str()), "{:?}", preview.files);

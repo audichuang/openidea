@@ -12479,5 +12479,21 @@
   "Previous line / previous suggestion": "上一行 / 上一个建议",
   "With the staging area on, commit the files first, then share the project": "已启用暂存区：请先提交文件，再共享项目",
   "Copy large selection?": "要复制大量内容吗？",
-  "Files to copy: {files}, largest file: {largest}. Copy to the clipboard?": "要复制的文件：{files}，最大文件：{largest}。是否复制到剪贴板？"
+  "Files to copy: {files}, largest file: {largest}. Copy to the clipboard?": "要复制的文件：{files}，最大文件：{largest}。是否复制到剪贴板？",
+  "{files} files · {size} · ≈{tokens} tokens": "{files} 个文件 · {size} · ≈{tokens} tokens",
+  "(estimate; still reading folders)": "（估算；仍在读取文件夹）",
+  "(estimate, file content only)": "（估算，仅计文件内容）",
+  "Files to copy": "要复制的文件",
+  "cache": "缓存",
+  "ignored": "已忽略",
+  "over size limit": "超过大小上限",
+  "non-text": "非文本",
+  "reading…": "读取中…",
+  "Change Destination": "更改目标位置",
+  "Change Destination…": "更改目标位置…",
+  "Path in the destination": "目标中的路径",
+  "Enter a path inside the destination.": "请输入目标内的路径。",
+  "Enter a file path.": "请输入文件路径。",
+  "Reset Destinations": "重置目标位置",
+  "Include {name} in the copy": "将 {name} 纳入复制"
 }
