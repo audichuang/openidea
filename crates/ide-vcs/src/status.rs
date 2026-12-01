@@ -313,7 +313,7 @@ fn network_args(r: &Repo) -> Vec<String> {
     NETWORK_STAT_CONFIG.iter().flat_map(|(key, value)| ["-c".to_owned(), format!("{key}={value}")]).collect()
 }
 
-/// Background status may detect renames from local blobs, but must not fetch missing ones.
+/// fork: background status may detect renames from local blobs, but must not fetch missing ones.
 /// Older Git ignores `GIT_NO_LAZY_FETCH`, so deny transports for this command too.
 /// The promisor diagnostic is stable because `cli::command` pins `LC_ALL=C`.
 fn run_status(r: &Repo, mut args: Vec<&str>) -> IdeResult<crate::cli::Output> {
@@ -324,7 +324,11 @@ fn run_status(r: &Repo, mut args: Vec<&str>) -> IdeResult<crate::cli::Output> {
     if out.code == Some(0) {
         return Ok(out);
     }
-    if String::from_utf8_lossy(&out.stderr).contains("promisor remote") {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // Git 2.34.1 reports only the blocked transport and unreadable blob.
+    if stderr.contains("promisor remote")
+        || stderr.lines().any(|line| line.starts_with("fatal: transport '") && line.ends_with("' not allowed"))
+    {
         let at = args.iter().position(|a| *a == "status").map_or(args.len(), |i| i + 1);
         args.insert(at, "--no-renames");
         return crate::cli::run_env(r.root(), &args, None, &env);
