@@ -9771,5 +9771,22 @@
   "dotnet format completed": "dotnet format 已完成",
   "dotnet format failed": "dotnet format 失敗",
   "Copy large selection?": "要複製大量內容嗎？",
-  "Files to copy: {files}, largest file: {largest}. Copy to the clipboard?": "要複製的檔案：{files}，最大檔案：{largest}。是否複製到剪貼簿？"
+  "Files to copy: {files}, largest file: {largest}. Copy to the clipboard?": "要複製的檔案：{files}，最大檔案：{largest}。是否複製到剪貼簿？",
+  "{files} files · {size} · ≈{tokens} tokens": "{files} 個檔案 · {size} · ≈{tokens} tokens",
+  "(estimate; still reading folders)": "（估算；仍在讀取資料夾）",
+  "(estimate, file content only)": "（估算，只計檔案內容）",
+  "Files to copy": "要複製的檔案",
+  "cache": "快取",
+  "ignored": "已忽略",
+  "over size limit": "超過大小上限",
+  "non-text": "非文字",
+  "reading…": "讀取中…",
+  "Scanning…": "掃描中…",
+  "Change Destination": "變更目的地",
+  "Change Destination…": "變更目的地…",
+  "Path in the destination": "目的地中的路徑",
+  "Enter a path inside the destination.": "請輸入目的地內的路徑。",
+  "Enter a file path.": "請輸入檔案路徑。",
+  "Reset Destinations": "重設目的地",
+  "Include {name} in the copy": "將 {name} 納入複製"
 }

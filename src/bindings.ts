@@ -421,6 +421,8 @@ export const commands = {
 	clipCopy: (source: ClipCopySource, nonText: ClipNonTextMode) => typedError<ClipCopyResult, IdeError>(__TAURI_INVOKE("clip_copy", { source, nonText })),
 	/**  ClipCode for VS Code's Copy Branch Commits: `branch` since its fork point (or `full` history) as an mbox. */
 	clipCopyBranchSeries: (repo: string, branch: string, base: string | null, full: boolean) => typedError<ClipBranchSeries, IdeError>(__TAURI_INVOKE("clip_copy_branch_series", { repo, branch, base, full })),
+	/**  The copy picker's tree for `paths` ([`copy_scan`]); cancellable through `request`. */
+	clipCopyScan: (request: RequestId, paths: string[], honorIgnore: boolean) => typedError<ClipScanNode[], IdeError>(__TAURI_INVOKE("clip_copy_scan", { request, paths, honorIgnore })),
 	/**  Writes the preview `apply.id` as confirmed. */
 	clipPasteApply: (apply: ClipPasteApply) => typedError<ClipPasteResult, IdeError>(__TAURI_INVOKE("clip_paste_apply", { apply })),
 	/**  Paste Branch Commits: restores an mbox as the new branch `name` (`git am --3way`). */
@@ -431,7 +433,7 @@ export const commands = {
 	 *  is written; `repos` take the `<repo>/` prefixes of a payload copied from several
 	 *  repositories.
 	 */
-	clipPastePreview: (text: string, dest: string | null, repo: string | null, adjustPaths: boolean, repos: string[]) => typedError<ClipPastePreview, IdeError>(__TAURI_INVOKE("clip_paste_preview", { text, dest, repo, adjustPaths, repos })),
+	clipPastePreview: (text: string, dest: string | null, repo: string | null, adjustPaths: boolean, repos: string[], remaps: ClipPasteRemap[]) => typedError<ClipPastePreview, IdeError>(__TAURI_INVOKE("clip_paste_preview", { text, dest, repo, adjustPaths, repos, remaps })),
 	/**
 	 *  What the open preview `id`'s file `index` (of kind `action`) writes and what the
 	 *  destination holds now, for the dialog's content pane.
@@ -6671,8 +6673,10 @@ export type ClipPasteApply = {
 export type ClipPasteFile = {
 	/**  Index within its kind (creates / deletes), used to leave it out. */
 	index: number,
-	/**  The path in the payload. */
+	/**  Where it lands, relative to its destination root. */
 	path: string,
+	/**  The entry path as the payload spells it, which a [`ClipPasteRemap`] names (`None` for a deletion). */
+	source: string | null,
 	/**  Absolute target, when it resolves. */
 	target: string | null,
 	/**  `create`, `overwrite`, `delete` or `skip`. */
@@ -6723,6 +6727,16 @@ export type ClipPastePreview = {
 	adjusted: boolean,
 };
 
+/**
+ *  A destination the user chose in the paste dialog: the payload entry `from` (its path as the payload
+ *  spells it, [`ClipPasteFile::source`]) lands at `to`, relative to the destination root, whatever
+ *  labels or the restore base say. Deletions have no source and stay where they resolve.
+ */
+export type ClipPasteRemap = {
+	from: string,
+	to: string,
+};
+
 export type ClipPasteResult = {
 	created: number,
 	overwritten: number,
@@ -6765,6 +6779,29 @@ export type ClipReplayFile = {
 	reason: string | null,
 	/**  Raw size of a non-text file this row writes (shown as "non-text file", never as a diff). */
 	nonTextSize: number | null,
+};
+
+/**  One row of the copy picker: a file, or a folder with what is below it. */
+export type ClipScanNode = {
+	path: string,
+	name: string,
+	dir: boolean,
+	/**  Raw bytes (a folder: every file below it). */
+	size: number | null,
+	/**  Files below a folder (1 for a file). */
+	files: number,
+	/**
+	 *  [`ide_clip::stats::estimate_tokens`] of the text content (0 for a non-text, oversized or
+	 *  collapsed entry): the copy notification's estimator without the headers.
+	 */
+	tokens: number | null,
+	/**  `cache` or `ignored`: unticked until the user ticks it. */
+	excluded: string | null,
+	/**  `overLimit` (over the text size limit: copied as a size placeholder) or `nonText`. */
+	flag: string | null,
+	/**  Listed without its children (a cache or ignored folder): scan it on its own to open it. */
+	collapsed: boolean,
+	children: ClipScanNode[],
 };
 
 /**  A window's answer to `ClipboardRequested`: its machine's clipboard. */

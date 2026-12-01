@@ -422,6 +422,7 @@ describe("paste preview rows", () => {
   const nt = (action: string, identical: boolean, size = 4128): ClipPasteFile => ({
     index: 0,
     path: "img/logo.png",
+    source: null,
     target: "/p/img/logo.png",
     action,
     reason: null,
@@ -497,6 +498,7 @@ describe("paste preview rows", () => {
       const corrupt: ClipPasteFile = {
         index: 0,
         path: "bad.png",
+        source: null,
         target: null,
         action: "skip",
         reason: "CORRUPT_NON_TEXT",
@@ -524,6 +526,7 @@ describe("paste preview rows", () => {
       const corrupt: ClipPasteFile = {
         index: 0,
         path,
+        source: null,
         target: null,
         action: "skip",
         reason: "CORRUPT_NON_TEXT",
