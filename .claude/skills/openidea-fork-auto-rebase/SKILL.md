@@ -391,13 +391,18 @@ develop 一移動（含已在 HEAD 不重推的情況）就列出這次 rebase �
    - 第 3b 步用 fork 開關維持 OT 行為或關掉入口的上游功能，每個一行，附 issue 編號；沒有就不寫這段
    - 這次 rebase 的模式與衝突一句話；第 3b 步放行的寫「MANUAL，自審通過」；PR 上有 HEAD 的 chrome-verified 留言的（含交人前那一輪留下的）接「視窗 chrome 已在 Mac mini 實測（瀏海螢幕未測）」，沒有的接「未實機測試」
 3. 推 tag 前，不論從哪條路徑進來（第 4 步移動、develop-moved 續跑、發版失敗改發 `fork/develop`、RELEASE），都重查要發的 sha：`git show fork/develop:.github/scripts/fork-ci-evidence.sh > "$MAIN/.rebase-review/fork-ci-evidence.sh" && bash "$MAIN/.rebase-review/fork-ci-evidence.sh" <sha>` 結束碼 0（同一個 SHA 有一個 develop 或 `rebase/**` 上全跑、最新 attempt 綠的 Fork CI run，而且這個 SHA 的任何 Fork CI run 都沒有紅的 job、沒有失敗後還沒成功的重跑；條件見腳本開頭，release workflow 推 tag 後也會自己再查）。develop push 的 run 還在跑不等它。只因為沒有全跑的 run 而被拒（例如只改 workflow 的 develop push，scope 跳過了大部分 job）：`gh workflow run fork-ci.yml -R audichuang/openidea --ref develop` 補一次完整 run，`gh-wait run <id> -R audichuang/openidea` 等完再查。有紅的就不推 tag、不發版，PR 有就留 needs-human 寫明，沒有就寫進第 7 步通知。
+   為讓 PR 先取得 macOS runner 而取消 develop push CI 時，發版前先查同一 SHA 那一輪的 job。fork.5 的 run 46760303211 顯示 cancelled，但 `Fork CI passed` 已是 failure；另開全綠的 run 仍會被這筆失敗擋下。遇到這種情況，對原 run 執行一次 `gh run rerun <id> -R audichuang/openidea --failed`，等它轉綠後再查 CI 證據。
+
    移動 main 並推 annotated tag，同一次推送：
+
    ```sh
    old=$(git ls-remote fork refs/heads/main | cut -f1)
    git tag -a vNEW-fork.N <develop-moved 的 sha> -F "$MAIN/.rebase-review/notes.md"
    git push --atomic --force-with-lease=main:$old fork <sha>:refs/heads/main vNEW-fork.N
    ```
+
    推完再用第 4 步同一份路徑清單查一次 `gh workflow list`，main 移動後才出現註冊的就 disable。從第 0 步 develop-moved 進來的沒跑過第 4 步，在這裡照第 4 步的指令列清單，`<develop sha>` 是留言裡的 sha，OLD_DEVELOP 取 PR 說明。
+
 4. 用 `gh-wait tag vNEW-fork.N -R audichuang/openidea --workflow fork-release.yml` 等完（它只追這個 tag 開的 run；同一個 sha 在 develop push 時跑的候選版不算）。不帶參數的 `gh-wait` 看的是本機 HEAD，這裡推的是 refspec 與 tag，不能用；`-R` 一定要帶。tag 的 commit 與版本有相符、成功、沒重跑過的候選時 tag run 不建置，直接發布**最舊**那個候選的 assets（第 3e 步的候選通常已完成；develop push 剛觸發的候選不用等）；都還沒跑完時，plan 每分鐘重找一次最舊的成功候選，但只等**最新**那個：最新的一結束、不是 success 就自己建置，即使較舊的候選還在跑（12-01：develop push 剛觸發的候選被中止，plan 丟下已建 59 分的 rebase 候選，#617）；沒有或不符也自己並行建置 macOS 與 Windows（FORK.md Release）。兩種都是兩個平台都成功才發布、附 latest.json、更新 cask。失敗看 tag run 的 `--log-failed`，重用失敗時也看候選版 run。被 GitHub 中止的 run（job 註記「repository invocation blocked」或其他非程式原因）`gh run rerun --failed` 會回 403「This workflow run cannot be retried」，改整個 run 重跑：`gh api -X POST repos/audichuang/openidea/actions/runs/<id>/rerun`。若已知 dispatch 回 422「Actions has been disabled for this repository」，先交使用者恢復 Actions（PR 留言並跳第 7 步），恢復後再重跑。停用期間已被接受的 rerun 即使 Actions 恢復仍可能卡住：v0.1.56-fork.2 在其他 run 已成功後仍是 `queued`、零個 job，取消卻回 completed、重跑又回 already running（#620）。回報這個 run ID。從 Actions 恢復起超過 30 分鐘，該 run 仍是 `queued` 且零個 job，就保留舊 tag，在同一 SHA 依 RELEASE 流程改發下一個 N（現有最大 N 加一，推前照第 3 點重查 CI 證據）。在 PR 留言寫明舊 run 若稍後獲派，可能蓋過新版的 latest 與 cask。發布後核對 `releases/latest/download/latest.json` 的版本及 tap 的 `Casks/openidea-fork.rb` 都指向新版。只靠改程式才能修的失敗不在這裡修，通知裡寫原因。tag run 停在 publish 前的重查（`Recheck the Fork CI evidence and main`），代表推 tag 之後 develop push 的 Fork CI 先紅了：照 FORK.md 對那個 develop run `gh run rerun <id> --failed` 一次，綠了再 `gh run rerun <tag run id> --failed`；再紅就是真的紅，不發，寫進通知交人。
 5. 發版成功 → PR 留言結果後關閉，刪 `rebase/vNEW` 與 `ci-base/vNEW`。接著等 develop push 的 Fork CI：`gh run list -R audichuang/openidea --workflow fork-ci.yml --branch develop --event push --commit <sha> --json databaseId` 取 id，`gh-wait run <id> -R audichuang/openidea`。紅了 Fork CI 的 `Alert on red develop` job 會自動開 issue 並 @ 使用者（session 死了也會通知）；這裡照 FORK.md 重跑一次，再紅就在那個 issue 寫原因與修法、寫進第 7 步通知（「已發版，develop 的第二次 CI 有 N 個紅」），不撤版。
 6. 再跑 `"$SKILL_DIR/scripts/mark-releases-done.sh" vNEW`：把使用者 GitHub 收件匣裡 vNEW（含）以前的 l0ng-ai/openidea release 通知標成 Done，使用者看收件匣沒有上游 release 就知道 fork 已跟上。失敗（結束碼非 0）不擋收尾，寫進第 7 步通知。
