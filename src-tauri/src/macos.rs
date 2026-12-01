@@ -380,6 +380,12 @@ pub fn fullscreen_transition(app: &AppHandle, window: &WebviewWindow) -> bool {
     on_main(app, move |_| ns_window(&window).is_some_and(|n| in_fullscreen_transition(unsafe { &*n }))).unwrap_or(false)
 }
 
+/// [`group_in_fullscreen_transition`] from any thread.
+pub fn group_fullscreen_transition(app: &AppHandle, window: &WebviewWindow) -> bool {
+    let window = window.clone();
+    on_main(app, move |_| group_in_fullscreen_transition(&window)).unwrap_or(false)
+}
+
 /// Whether `window`, or the tab its group shows, is entering or leaving fullscreen. Main thread
 /// only.
 pub fn group_in_fullscreen_transition(window: &WebviewWindow) -> bool {
