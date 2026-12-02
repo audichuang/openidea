@@ -80,7 +80,7 @@ jobs:
       - uses: actions/checkout@v5
       - run: |
           # Port upstream's ci.yml edits into this file, then update the pin.
-          pin=c37c868be3d9afc5c156b5e6ab95a23f40916c11dd63007a4155b5c43f190d98
+          pin=58cdec1585f39bd0435c8f52dda1c3f6ed31b780f999ed4c5815bba14d85fe6b
           sha=$(sha256sum .github/workflows/ci.yml | cut -d' ' -f1)
           [ "$sha" = "$pin" ] || { echo "::error::upstream ci.yml changed ($sha); port it into fork-ci.yml and update the pin"; exit 1; }
 
@@ -544,6 +544,12 @@ jobs:
         with: { version: 11 }
       - uses: actions/setup-node@v5
         with: { node-version: 22, cache: pnpm }
+      # src/features/dotnet/edit.test.ts and *.cli.test.ts run the real `dotnet` CLI; with CI set they fail, not skip, when it is missing.
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
       - run: pnpm install --frozen-lockfile
       - run: pnpm test --shard=${{ matrix.shard }}/3
 
