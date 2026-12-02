@@ -578,9 +578,9 @@ impl Documents {
     }
 
     pub fn load_file_as(&self, path: &Path, encoding: &str) -> IdeResult<ide_vfs::LoadedText> {
-        let defaults = self.file_defaults();
-        Self::load_as(path, encoding, defaults.native_to_ascii_for(path))
-            .map(|loaded| loaded.with_code_insight_limit(defaults.max_code_insight_bytes))
+        // Fork: an open document's pinned conversion, as partial staging decodes the index with it.
+        Self::load_as(path, encoding, self.native_to_ascii_for(path))
+            .map(|loaded| loaded.with_code_insight_limit(self.max_code_insight_bytes()))
     }
 
     /// Loads `path` as the settings say. `true`: decoded in the encoding chosen for this

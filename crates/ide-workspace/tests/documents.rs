@@ -1341,6 +1341,23 @@ fn properties_toggle_reloads_only_clean_properties_and_pins_dirty_codec() {
     assert_eq!(fs::read_to_string(&paths[1]).unwrap(), r"value=\u4F60\u597D");
 }
 
+// Fork: partial staging decodes the Git index with the document's pinned conversion, so the
+// working file must be read the same way.
+#[test]
+fn load_file_as_follows_the_pinned_conversion_of_an_open_document() {
+    let f = fixture();
+    let path = f.root.join("dirty.properties");
+    fs::write(&path, r"value=\u4F60").unwrap();
+    let doc = f.docs.open(&path).unwrap();
+    f.docs.edit(doc.id, doc.version, change(12, 12, "!")).unwrap();
+    let mut defaults = f.docs.file_defaults();
+    defaults.native_to_ascii = true;
+    f.docs.set_file_defaults(defaults);
+    f.docs.reload_properties();
+    assert!(!f.docs.native_to_ascii_for(&path));
+    assert_eq!(f.docs.load_file_as(&path, "utf-8").unwrap().text, r"value=\u4F60");
+}
+
 #[test]
 fn changing_properties_conversion_keeps_a_binary_disk_replacement() {
     for originally_enabled in [false, true] {
