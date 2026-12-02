@@ -445,6 +445,13 @@ fn group_moving(window: &NSWindow) -> bool {
         || window.tabGroup().and_then(|g| g.selectedWindow()).is_some_and(|w| in_fullscreen_transition(&w))
 }
 
+/// Whether `window` is the tab its native tab group shows. Main thread only.
+pub fn shown_tab(window: &WebviewWindow) -> bool {
+    native(window).is_some_and(|native| {
+        native.tabGroup().and_then(|g| g.selectedWindow()).is_some_and(|w| std::ptr::eq(&*w, native))
+    })
+}
+
 /// The labels of the other windows in `window`'s tab group. Main thread only.
 pub fn tab_mates(app: &AppHandle, window: &WebviewWindow) -> Vec<String> {
     let Some(group) = native(window).and_then(|native| native.tabGroup()) else { return Vec::new() };
