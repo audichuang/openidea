@@ -10,7 +10,7 @@ import type { MenuItem } from "@/ui";
 const upstream = { name: null as string | null, outgoing: [] as string[] };
 /** Repository roots the backend reports, with the operation each stopped in. */
 const backend = {
-  roots: [] as Array<{ root: string; operation: string | null }>,
+  roots: [] as Array<{ root: string; operation: string | null; kind?: string }>,
 };
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -426,6 +426,17 @@ describe("git graph bridge", () => {
       selectGitTab("log");
       closeLogTab(tab.id);
       useGitLog.setState({ filters: emptyFilters() });
+    });
+
+    it("shows the main Log when the graph's repository is the only Git one beside a Subversion working copy", async () => {
+      backend.roots = [
+        { root: APP, operation: null, kind: "subversion" },
+        { root: LIB, operation: "rebase", kind: "git" },
+      ];
+      useVcs.setState({ kinds: { [APP]: "subversion", [LIB]: "git" } });
+      await bridge().showLog(LIB);
+      expect(useGitLog.getState().logTabs.some((tab) => tab.repositories?.[0] === LIB)).toBe(false);
+      useVcs.setState({ kinds: {} });
     });
 
     it("stashes and rolls back the graph repository's changes, leaving the selection alone", () => {
