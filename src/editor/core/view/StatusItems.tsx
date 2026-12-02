@@ -544,8 +544,8 @@ function EncodingPicker({ meta }: { meta: DocMeta }) {
       .catch((e: unknown) =>
         notifications().notify({
           level: "error",
-          title: reload ? "Cannot reload with encoding" : "Cannot convert encoding",
-          body: e instanceof Error ? e.message : String(e),
+          title: tx(reload ? "Cannot reload with encoding" : "Cannot convert encoding"),
+          body: tx(e instanceof Error ? e.message : String(e)),
         }),
       );
   };
