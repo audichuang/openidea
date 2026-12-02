@@ -330,31 +330,6 @@ const defaultChecks = (files: readonly ClipPasteFile[], moved: boolean) =>
       .map((f) => rowKey(f.action, f.index)),
   );
 
-function findNode(nodes: readonly PasteNode[], key: string | null): PasteNode | null {
-  for (const n of nodes) {
-    if (n.key === key) return n;
-    const hit = n.children ? findNode(n.children, key) : null;
-    if (hit) return hit;
-  }
-  return null;
-}
-
-/** Where a tree node sits now, relative to the destination root. */
-const nodePath = (n: PasteNode) => n.file?.path ?? n.key.slice(1);
-
-/**
- * The remaps that move `node` to `to` (relative to the destination root): each payload entry below it keeps
- * its place relative to the node. Deletions have no source and stay.
- */
-export function remapsFor(node: PasteNode, to: string): [string, string][] {
-  const base = nodePath(node);
-  return filesUnder(node).flatMap((f): [string, string][] => {
-    if (!f.source || f.action === "delete") return [];
-    const rest = node.file ? "" : f.path.slice(base.length + 1);
-    return [[f.source, rest ? (to ? `${to}/${rest}` : rest) : to]];
-  });
-}
-
 /**
  * The remaps that put the whole paste under `to` (relative to the destination root): each entry keeps its path
  * below `from`, the folder the paste was moved to before (`""` at first). Deletions have no source and stay.
@@ -391,7 +366,7 @@ export function PastePreviewDialog({
   const [preview, setPreview] = useState(initial);
   // Overwrites are off until chosen, as in ClipCode; new files and deletions are on.
   const [checked, setChecked] = useState<Set<string>>(() => defaultChecks(initial.files, false));
-  // Payload entry → destination path the user chose (Change Destination).
+  // Payload entry → destination path (Move All To).
   const [remaps, setRemaps] = useState<ReadonlyMap<string, string>>(new Map());
   // The folder Move All To put the whole paste in, relative to the destination root.
   const [base, setBase] = useState("");
@@ -399,10 +374,6 @@ export function PastePreviewDialog({
   const [busy, setBusy] = useState(false);
   const tree = useMemo(() => buildPasteTree(preview.files), [preview.files]);
   const [selectedKey, setSelectedKey] = useState(() => initialSelection(initial.files));
-  // The row Change Destination acts on: a file or a folder.
-  const [focusKey, setFocusKey] = useState<string | null>(null);
-  const focusNode = findNode(tree, focusKey ?? selectedKey);
-  const movable = focusNode ? remapsFor(focusNode, "").length > 0 : false;
   const selectedFile = preview.files.find((f) => fileKey(f) === selectedKey) ?? null;
   const toggleFiles = (files: readonly ClipPasteFile[]) =>
     setChecked((s) => {
@@ -438,20 +409,12 @@ export function PastePreviewDialog({
     setRemaps(nextRemaps);
     if (nextRemaps.size === 0) setBase("");
     setSelectedKey(initialSelection(next.files));
-    setFocusKey(null);
     setChecked(defaultChecks(next.files, nextRemaps.size > 0));
   };
   const adjust = (on: boolean) => replan(on, remaps);
 
-  const changeDestination = async () => {
-    if (!focusNode) return;
-    const to = await askDestination(preview.destination, nodePath(focusNode), !!focusNode.file);
-    if (to == null) return;
-    await replan(preview.adjusted, new Map([...remaps, ...remapsFor(focusNode, to)]));
-  };
-
   const moveAll = async () => {
-    const to = await askDestination(preview.destination, base, false);
+    const to = await askDestination(preview.destination, base);
     if (to == null) return;
     const next = new Map(remapsAll(preview.files, base, to));
     if (next.size === 0) return;
@@ -547,9 +510,6 @@ export function PastePreviewDialog({
             >
               Move All To…
             </Button>
-            <Button size="small" disabled={busy || !movable} onClick={() => void changeDestination()}>
-              Change Destination…
-            </Button>
             {remaps.size > 0 && (
               <Button size="small" disabled={busy} onClick={() => void replan(preview.adjusted, new Map())}>
                 Reset Destinations
@@ -606,9 +566,8 @@ export function PastePreviewDialog({
                 getChildren={(n) => n.children}
                 isExpandable={(n) => !!n.children}
                 defaultExpanded={folderKeys(tree)}
-                selected={new Set(focusNode ? [focusNode.key] : [])}
+                selected={new Set(selectedKey ? [selectedKey] : [])}
                 onSelectionChange={(_, lead) => {
-                  setFocusKey(lead?.key ?? null);
                   if (lead?.file) setSelectedKey(lead.key);
                 }}
                 aria-label={tx("Files")}
