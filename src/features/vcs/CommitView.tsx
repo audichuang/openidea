@@ -122,6 +122,7 @@ import {
   setGroupByRepo,
   setGroupByStaging,
   setShowUnversionedSeparately,
+  setStagingRootIncluded,
   showsIgnoredFiles,
   useCommit,
   type CommitTab,
@@ -732,10 +733,12 @@ function useCommitChecks() {
   const allowCommitAll = useWorkflowSettings((s) => s.vcs.commit.commitAllWhenNothingStaged);
   // Which roots have an index decides how their files are included.
   const kinds = useVcs((s) => s.kinds);
+  const roots = useVcs((s) => s.roots);
+  const excluded = useCommit((s) => s.stagingExcludedRoots);
   return useMemo(
-    () => inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll),
+    () => inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll, undefined, { roots, excluded }),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- inclusionChecks reads the kinds from the store
-    [status, root, lists, userChecks, staging, allowCommitAll, kinds],
+    [status, root, lists, userChecks, staging, allowCommitAll, kinds, roots, excluded],
   );
 }
 
@@ -1410,6 +1413,14 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                     indeterminate={agg.indeterminate}
                     label={tx`Include ${n.type === "group" && (!n.changelist || n.label === DEFAULT_LIST_NAME) ? txPart(n.label) : n.label} in commit`}
                     onToggle={() => toggle(selected.has(n.key) && selected.size > 1 ? selectedNodes() : [n])}
+                  />
+                )}
+                {repoCheck && n.repo && (
+                  <CheckMark
+                    checked={!excludedRoots.has(n.repo)}
+                    indeterminate={false}
+                    label={tx`Include ${n.label} in commit`}
+                    onToggle={() => setStagingRootIncluded(n.repo!, excludedRoots.has(n.repo!))}
                   />
                 )}
                 {repo && (
