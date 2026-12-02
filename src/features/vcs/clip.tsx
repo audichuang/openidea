@@ -355,6 +355,18 @@ export function remapsFor(node: PasteNode, to: string): [string, string][] {
   });
 }
 
+/**
+ * The remaps that put the whole paste under `to` (relative to the destination root): each entry keeps its path
+ * below `from`, the folder the paste was moved to before (`""` at first). Deletions have no source and stay.
+ */
+export function remapsAll(files: readonly ClipPasteFile[], from: string, to: string): [string, string][] {
+  return files.flatMap((f): [string, string][] => {
+    if (!f.source || f.action === "delete") return [];
+    const rest = from && f.path.startsWith(`${from}/`) ? f.path.slice(from.length + 1) : f.path;
+    return [[f.source, to ? `${to}/${rest}` : rest]];
+  });
+}
+
 /** Folders open, and the first file to restore selected, so the pane shows something at once. */
 function initialSelection(files: readonly ClipPasteFile[]): string | null {
   const first = files.find((f) => f.action !== "skip") ?? files[0];
@@ -381,6 +393,8 @@ export function PastePreviewDialog({
   const [checked, setChecked] = useState<Set<string>>(() => defaultChecks(initial.files, false));
   // Payload entry → destination path the user chose (Change Destination).
   const [remaps, setRemaps] = useState<ReadonlyMap<string, string>>(new Map());
+  // The folder Move All To put the whole paste in, relative to the destination root.
+  const [base, setBase] = useState("");
   const [allowOverwrite, setAllowOverwrite] = useState(false);
   const [busy, setBusy] = useState(false);
   const tree = useMemo(() => buildPasteTree(preview.files), [preview.files]);
@@ -422,6 +436,7 @@ export function PastePreviewDialog({
     if (!next) return;
     setPreview(next);
     setRemaps(nextRemaps);
+    if (nextRemaps.size === 0) setBase("");
     setSelectedKey(initialSelection(next.files));
     setFocusKey(null);
     setChecked(defaultChecks(next.files, nextRemaps.size > 0));
@@ -433,6 +448,15 @@ export function PastePreviewDialog({
     const to = await askDestination(preview.destination, nodePath(focusNode), !!focusNode.file);
     if (to == null) return;
     await replan(preview.adjusted, new Map([...remaps, ...remapsFor(focusNode, to)]));
+  };
+
+  const moveAll = async () => {
+    const to = await askDestination(preview.destination, base, false);
+    if (to == null) return;
+    const next = new Map(remapsAll(preview.files, base, to));
+    if (next.size === 0) return;
+    await replan(preview.adjusted, next);
+    setBase(to);
   };
 
   const apply = async () => {
@@ -516,6 +540,13 @@ export function PastePreviewDialog({
                 label={tx`Restore under ${preview.suggestion}`}
               />
             )}
+            <Button
+              size="small"
+              disabled={busy || !preview.files.some((f) => f.source && f.action !== "delete")}
+              onClick={() => void moveAll()}
+            >
+              Move All To…
+            </Button>
             <Button size="small" disabled={busy || !movable} onClick={() => void changeDestination()}>
               Change Destination…
             </Button>
@@ -530,7 +561,10 @@ export function PastePreviewDialog({
     >
       <div className={clsx(styles.body, !commits && styles.bodyTall)}>
         <div className={styles.destination}>
-          <T>Destination:</T> <span className={styles.path}>{preview.destination}</span>
+          <T>Destination:</T>{" "}
+          <span className={styles.path}>
+            {base ? `${preview.destination.replace(/[\\/]+$/, "")}/${base}` : preview.destination}
+          </span>
         </div>
         {commits ? (
           <div className={styles.list} role="list" aria-label={tx("Commits")}>
