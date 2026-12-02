@@ -1748,7 +1748,7 @@ async function choosePushRecovery(
   if (git.autoUpdateOnPushRejected) return git.updateMethod;
   const merges = (await Promise.all(roots.map(hasOutgoingMerges))).some(Boolean);
   const { repo, source: branch, divergence } = rejections[0]!;
-  const name = repo && allRepos().length > 1 ? repoName(repo) : null;
+  const name = repo && gitRepos().length > 1 ? repoName(repo) : null;
   const sharedBranch = rejections.every(({ source }) => source === branch);
   const rejected =
     rejections.length === 1
