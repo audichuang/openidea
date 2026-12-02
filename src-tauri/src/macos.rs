@@ -1,6 +1,7 @@
 //! macOS project tabs: native window tab groups behind the page's own tab bar.
 use crate::background_tab::{self, Return};
 use crate::windows::WindowsState;
+use ide_core::{IdeError, IdeResult};
 use objc2::{
     MainThreadMarker,
     rc::Retained,
@@ -12,7 +13,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     ffi::c_void,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager, WebviewWindow};
 
@@ -217,17 +218,48 @@ pub fn forget_background(label: &str) {
     BACKGROUND.with_borrow_mut(|tabs| tabs.cancel(label));
 }
 
-/// Adds `members` to the existing anchor's native tab group and shows `selected`.
-pub fn sync_tab_group(
-    members: Vec<WebviewWindow>,
-    anchor: &WebviewWindow,
-    selected: &WebviewWindow,
-) -> tauri::Result<()> {
+/// Why `members` outside `anchor`'s tab group cannot join it now. Moving a window between tab groups
+/// while either is in a fullscreen transition, or the window is in a fullscreen Space of its own,
+/// makes `addTabbedWindow` raise an Objective-C exception, which aborts the app. Main thread only.
+fn tab_join_blocked(members: &[WebviewWindow], anchor: &WebviewWindow) -> Option<&'static str> {
+    let anchor = native(anchor)?;
+    let joining: Vec<_> =
+        members.iter().filter_map(native).filter(|w| !std::ptr::eq(*w, anchor) && !same_group(anchor, w)).collect();
+    ide_workspace::window_groups::tab_join_blocker(
+        group_moving(anchor),
+        joining.iter().map(|w| (in_fullscreen_space(w), group_moving(w))),
+    )
+}
+
+/// Waits until `members` can join `anchor`'s tab group (see [`tab_join_blocked`]), at most
+/// [`TRANSITION_WAIT`]; on the main thread, where transitions progress, it cannot wait.
+pub fn wait_until_tabbable(members: Vec<WebviewWindow>, anchor: &WebviewWindow) -> IdeResult<()> {
+    let deadline = Instant::now() + TRANSITION_WAIT;
+    loop {
+        let (joining, target) = (members.clone(), anchor.clone());
+        let blocked = on_main(anchor, move || tab_join_blocked(&joining, &target))
+            .map_err(|e| IdeError::internal(e.to_string()))?;
+        match blocked {
+            None => return Ok(()),
+            Some(why) if MainThreadMarker::new().is_some() || Instant::now() >= deadline => {
+                return Err(IdeError::invalid(why));
+            }
+            Some(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+/// Adds `members` to the existing anchor's native tab group and shows `selected`; refused while a
+/// member cannot join it ([`tab_join_blocked`]).
+pub fn sync_tab_group(members: Vec<WebviewWindow>, anchor: &WebviewWindow, selected: &WebviewWindow) -> IdeResult<()> {
     let anchor = anchor.clone();
     let target = selected.clone();
     on_main(selected, move || {
-        let Some(shown) = native(&target) else { return };
-        let Some(anchor_window) = native(&anchor) else { return };
+        if let Some(why) = tab_join_blocked(&members, &anchor) {
+            return Err(IdeError::invalid(why));
+        }
+        let Some(shown) = native(&target) else { return Ok(()) };
+        let Some(anchor_window) = native(&anchor) else { return Ok(()) };
         // A tab joining a fullscreen group makes AppKit size every hidden tab to the screen. tao takes
         // a tab that enters full screen at that size for a zoomed window and zooms it once the group
         // leaves full screen, so the group came back filling the screen: keep their windowed frames.
@@ -265,7 +297,9 @@ pub fn sync_tab_group(
                 hide_tab_bar(window);
             }
         }
+        Ok(())
     })
+    .map_err(|e| IdeError::internal(e.to_string()))?
 }
 
 pub fn fullscreen_in_background(window: &WebviewWindow) -> bool {
@@ -403,10 +437,12 @@ pub fn fullscreen_transition(window: &WebviewWindow) -> bool {
 /// Whether `window`, or the tab its group shows, is entering or leaving fullscreen. Main thread
 /// only.
 pub fn group_in_fullscreen_transition(window: &WebviewWindow) -> bool {
-    native(window).is_some_and(|native| {
-        in_fullscreen_transition(native)
-            || native.tabGroup().and_then(|g| g.selectedWindow()).is_some_and(|w| in_fullscreen_transition(&w))
-    })
+    native(window).is_some_and(group_moving)
+}
+
+fn group_moving(window: &NSWindow) -> bool {
+    in_fullscreen_transition(window)
+        || window.tabGroup().and_then(|g| g.selectedWindow()).is_some_and(|w| in_fullscreen_transition(&w))
 }
 
 /// The labels of the other windows in `window`'s tab group. Main thread only.
