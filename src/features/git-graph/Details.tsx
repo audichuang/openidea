@@ -203,7 +203,7 @@ export function CommitDetails({
               item.kind === "separator" || item.kind === "header" || item.kind === "action"
                 ? []
                 : [
-                    <button key={item.label} type="button" className={styles.opButton} onClick={item.run}>
+                    <button key={item.label} type="button" className={styles.opButton} onClick={() => item.run?.()}>
                       <T>{item.label}</T>
                     </button>,
                   ],
