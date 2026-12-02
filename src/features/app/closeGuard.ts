@@ -435,7 +435,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
           project: s.project?.displayName || s.project?.name || null,
         },
         // Custom documents stay held by the first decision, so only the text documents are asked about.
-        savingUntitled({ ...deps, prepareClose: undefined }),
+        savingUntitled({ ...(batch ? deps : raisingBeforeAsk(deps)), prepareClose: undefined }),
       );
       if (!again) {
         undoForget();
