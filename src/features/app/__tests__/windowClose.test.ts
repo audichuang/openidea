@@ -67,6 +67,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A window that closes stays frozen until it is destroyed.
+  document.body.removeAttribute("inert");
   uninstall?.();
   uninstall = undefined;
   native.close = undefined;
@@ -350,7 +352,6 @@ describe("quitting from outside the window", () => {
         batch: true,
       });
     });
-    afterEach(() => document.body.removeAttribute("inert"));
 
     let keysWhileWaiting: number | undefined;
     function waitAt(result: () => Promise<boolean>) {
@@ -408,6 +409,37 @@ describe("quitting from outside the window", () => {
       expect(prevented).toHaveBeenCalledOnce();
       expect(inert()).toBe(false);
       expect(ipc.commands.appCancelQuit).toHaveBeenCalledOnce();
+    });
+
+    it("freezes the page while waiting for the prompt turn", async () => {
+      let inertForTurn: boolean | undefined;
+      vi.mocked(ipc.commands.windowBeginPrompt).mockImplementationOnce(async () => {
+        inertForTurn = inert();
+        return true;
+      });
+      deps.runningProcesses = async () => ["server.js"];
+      deps.ask = vi.fn(async () => {
+        inertWhileWaiting = inert();
+        return { button: "cancel", checked: false };
+      });
+      const prevented = await close({});
+      expect(inertForTurn).toBe(true);
+      expect(inertWhileWaiting).toBe(false);
+      expect(prevented).toHaveBeenCalledOnce();
+      expect(inert()).toBe(false);
+    });
+
+    it("unfreezes when the batch was cancelled while waiting for the prompt turn", async () => {
+      let inertForTurn: boolean | undefined;
+      vi.mocked(ipc.commands.windowBeginPrompt).mockImplementationOnce(async () => {
+        inertForTurn = inert();
+        return false;
+      });
+      deps.runningProcesses = async () => ["server.js"];
+      const prevented = await close({});
+      expect(inertForTurn).toBe(true);
+      expect(prevented).toHaveBeenCalledOnce();
+      expect(inert()).toBe(false);
     });
 
     it.each([

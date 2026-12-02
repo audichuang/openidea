@@ -356,7 +356,10 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
     const batch = quitting || ctx.batch;
     const takePromptTurn = async () => {
       if (promptHeld) return true;
-      if (!(await commands.windowBeginPrompt())) {
+      // A peer's dialog may hold the turn for long; an edit made meanwhile would miss this window's count.
+      const thaw = freezeInput();
+      const granted = await commands.windowBeginPrompt().finally(thaw);
+      if (!granted) {
         batchAborted = true;
         return false;
       }
