@@ -163,25 +163,16 @@ pub(crate) fn blame(
     // mapped onto it in-process, so typing never re-runs git.
     let base_lines = revision_blame(r, &rel, revision, commit, &args)?;
     let base = decode(&base, encoding);
-    let mut lines =
-        if base_lines.len() == base.split_inclusive('\n').count() && !has_lone_cr(&base) && !has_lone_cr(&text) {
-            crate::blame::map_onto_text(&base_lines, &base, &text, &uncommitted_lines(1)[0], options.ignore_whitespace)
-        } else {
-            // A textconv filter changed the line count, or a lone CR splits lines differently
-            // for git and the diff: let git blame the text itself, as before the cache.
-            contents_blame(
-                r,
-                path,
-                &rel,
-                &disk,
-                current_text,
-                &text,
-                revision,
-                encoding,
-                &args,
-                options.ignore_whitespace,
-            )?
-        };
+    let mut lines = if base_lines.len() == base.split_inclusive('\n').count()
+        && !has_lone_cr(&base)
+        && !has_lone_cr(&text)
+    {
+        crate::blame::map_onto_text(&base_lines, &base, &text, &uncommitted_lines(1)[0], options.ignore_whitespace)
+    } else {
+        // A textconv filter changed the line count, or a lone CR splits lines differently
+        // for git and the diff: let git blame the text itself, as before the cache.
+        contents_blame(r, path, &rel, &disk, current_text, &text, revision, encoding, &args, options.ignore_whitespace)?
+    };
     // Defensive: always exactly one entry per line.
     lines.truncate(line_count);
     while lines.len() < line_count {
