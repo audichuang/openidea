@@ -182,7 +182,8 @@ pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
     let leaving: Vec<_> = windows
         .iter()
         .zip(crate::macos::shown_in_fullscreen(windows.clone()))
-        .filter_map(|(window, shown)| shown.then(|| window.clone()))
+        .filter(|(_, shown)| *shown)
+        .map(|(window, _)| window.clone())
         .collect();
     #[cfg(not(target_os = "macos"))]
     let leaving = windows.clone();
