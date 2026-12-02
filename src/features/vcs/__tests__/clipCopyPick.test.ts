@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ClipPasteFile, ClipScanNode } from "@/bindings";
 import { defaultChecked, graft, pathsToCopy, totals } from "../clipCopyPick";
-import { buildPasteTree } from "../clipPasteTree";
-import { remapsAll, remapsFor } from "../clip";
-import { chosenFolder, destinationFolder, destinationInput } from "../ClipDestinationDialog";
+import { remapsAll } from "../clip";
+import { chosenFolder, destinationInput } from "../ClipDestinationDialog";
 
 const file = (path: string, size: number, tokens: number, extra: Partial<ClipScanNode> = {}): ClipScanNode => ({
   path,
@@ -84,17 +83,6 @@ describe("paste Change Destination", () => {
     paste("src/app/feature/sub/b.ts", "src/app/feature/sub/b.ts", "overwrite", 1),
     paste("src/app/feature/gone.ts", null, "delete", 0),
   ];
-  const tree = buildPasteTree(files);
-
-  it("moves every entry below a folder, keeping its place, and never a deletion", () => {
-    const folder = tree[0]!;
-    expect(folder.key).toBe("/src/app/feature");
-    expect(remapsFor(folder, "lib/feature")).toEqual([
-      ["src/app/feature/sub/b.ts", "lib/feature/sub/b.ts"],
-      ["src/app/feature/a.ts", "lib/feature/a.ts"],
-    ]);
-    expect(remapsFor(folder, "")).toContainEqual(["src/app/feature/a.ts", "a.ts"]);
-  });
 
   it("moves the whole paste under one folder, again from that folder, and never a deletion", () => {
     const top = [...files, paste("README.md", "README.md", "create", 2)];
@@ -122,9 +110,5 @@ describe("paste Change Destination", () => {
     expect(chosenFolder("/W/lib", "/w")).toBeNull();
     expect(chosenFolder("/w", "/w")).toBe("");
     expect(chosenFolder("/wx/lib", "/w")).toBeNull();
-    // The folder a new-folder note names: a file's parent, a folder itself.
-    expect(destinationFolder("lib/x/a.ts", true)).toBe("lib/x");
-    expect(destinationFolder("a.ts", true)).toBe("");
-    expect(destinationFolder("lib/x", false)).toBe("lib/x");
   });
 });

@@ -1,10 +1,9 @@
-# ClipCode copy picker and paste Change Destination
+# ClipCode copy picker and paste Move All To
 
 ## Sub-features
 
 - Copy picker: Project view right-click on a folder (or several paths) → ClipCode: Copy to Clipboard opens a tree with folder sizes, files over 10 MiB in the warning colour, and "N files · size · ≈tokens" for the ticked set. Cache folders (`node_modules`, `target`, `dist`…) and `.gitignore`d paths start unticked; ticking one reads it. One file copies at once, as before. The #603 large-copy confirm still follows.
 - Move All To: in Paste and Restore Files, puts every entry under one folder (the Destination line shows it); a second Move All To starts from that folder, Reset Destinations undoes it.
-- Change Destination: in Paste and Restore Files, select a folder or file row, then Change Destination… re-plans the preview (create/overwrite badges update, moved rows say "from <payload path>"); Reset Destinations undoes it.
 
 ## Driving it (verified 2026-12-01 with `bridge-js.mjs`, no Tauri MCP in that session)
 
