@@ -8,6 +8,9 @@ for (const [locale, title, labels] of [
     await page.evaluate(async (locale) => {
       const localeModule = "/src/platform/i18n.ts";
       await (await import(/* @vite-ignore */ localeModule)).setLocale(locale);
+      // fork: upstream's Open Project prompt (New Tab for remote projects, #7133) is behind a switch.
+      const switchModule = "/src/workbench/forkProjectTabs.ts";
+      (await import(/* @vite-ignore */ switchModule)).forkProjectTabs.upstream = true;
       const projectModule = "/src/platform/project.ts";
       const { useProject } = await import(/* @vite-ignore */ projectModule);
       const { settings } = useProject.getState();
