@@ -59,7 +59,7 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
    - 衝突 hunk 只有單行 `import`／`use` → `python3 "$RESOLVE" imports <檔>`（多行 import 清單或夾著程式碼的，腳本會拒絕；它不照 rustfmt 排序，交給 fmt 閘門）
    - `Cargo.lock`、`pnpm-lock.yaml`、`src/bindings.ts`、`src-tauri/tests/commands.snap` → `git checkout --ours -- <檔>`（rebase 時 ours 是上游），第 4 點重新產生
    - 腳本拒絕（exit 1）或其他任何檔 → MANUAL：保留 fork 功能、採上游新結構自己解；沒把握就 `git rebase --abort`，鎖留著，跳到第 7 步（開 PR、標 needs-human）。
-   - 上游改寫 macOS 專案視窗群組（Tab 或全螢幕）而衝突 → 不是交人的產品決策，照 FORK.md 的 standing decision：abort 後在 vNEW 上先 commit 一個退回上游視窗 commit 的 `revert(macos)`，再把 fork（從 `FOLDED`）重放到它上面（模式 MANUAL，照常跑完閘門；這些檔在 FORK.md「Reserved for the user」第一項，由第 3c 步實機檢查全螢幕與 tab，沒過才交人）。
+   - 上游改寫 macOS 專案視窗群組（Tab 或全螢幕）而衝突 → 不是交人的產品決策，也不再退回上游的視窗 commit：這批檔從 2026-12-02 起以上游為底（FORK.md 的 standing decision，不做 `revert(macos)`）。`titlebar.rs`、`background_tab.rs` 沒有 fork hunk，整檔取上游；`macos.rs`、`window_groups.rs`、`windows.rs`、`commands/window{,_group}.rs`、`closeGuard.ts` 取上游那邊，再把 FORK.md 列的 fork 保留項（群組存還原與 `window_frames.rs`、`macos.rs` 的轉場追蹤與 `in_fullscreen*`、`cancelOperation:`、New Tab 走的 `JOINING_GROUP`）搬回新結構；上游改了保留項呼叫的函式就照上游改接（模式 MANUAL，照常跑完閘門；這些檔在 FORK.md「Reserved for the user」第一項，由第 3c 步實機檢查全螢幕與 tab，沒過才交人）。
    - abort 前在 PR 解法表標出哪些解法改到衝突 hunk 以外的地方（把 fork 的程式搬進上游新檔、補上游新呼叫點）：rerere 只重放 hunk，重跑時這些要手動補回並逐項確認（v0.1.39 漏掉 PR 的兩個 ClipCode 動作實作就是這樣）。
 
    rerere 或 commit 報 `MERGE_RR.lock`（或其他 `.lock`）已存在：多半是別的 session 在共用的 `.git` 上同時做 merge 或 rebase，但沒有別的 session 時也會發生（12-01 重放 787 個 commit 時 5 次，鎖檔隨即消失，原因沒查到）。不要刪鎖檔：等 30 秒重試同一個動作，最多三次；還不行就照「沒把握」交人。`--continue` 因此中斷時，下一個 pick 可能已套進 index 卻沒 commit，再 `--continue` 會報 staged changes：確認沒有衝突檔後用下面的 `-C` 補。因此沒做成的 commit 用原 commit 的 message 與作者補（`git commit -C <原 commit>`），在 PR 說明記一筆（v0.1.47 的「fix(window): 新分頁連尺寸一起搬到群組螢幕」）。
@@ -161,8 +161,6 @@ cd ../ar-$RUN-base && rust-remote nextest run --workspace --no-fail-fast -E "$fi
 
      - 例外：**上游從沒跑到的新測試**。OB..NB 新增的測試，上游在 NB 那個平台的 job 停在編譯錯誤、沒跑到測試，第一次在 fork CI 跑到就紅：修正只改測試怎麼組路徑、其他平台的期望值逐位元組不變、紅的平台的期望值有程式依據時，算修測試，不算放寬斷言（v0.1.53 上游 Windows job 全停在編譯錯誤，#530）。第 3 點的獨立審查者與第 4 點的 Codex 只拿上游 run id 與修正 commit，逐條核對。
      - 例外：**照上游拿掉 fork 舊版本時一起刪的測試**。第 3b 步第 5 點「上游功能的 finding／只是做法不同」要 fork 的舊版本與它的測試一起拿掉：被刪的測試只鎖住同一個 commit 刪掉的 fork 程式（多半是上游新行為的反面），NT 上線的程式沒有失去覆蓋時，不算刪測試（12-01 拿掉 fork 8205b25b8 的迴圈與 `logOptionsTabs.test.ts`，讓上游 6931 的分頁各自選項生效，#615）。第 3 點的獨立審查者只拿那個 commit 逐項核對。
-     - 例外：**`revert(macos)` 連帶刪掉的 lint 設定**。退回的上游 commit 自己加的 lint 規則（12-01 上游 7060 的 `src-tauri/clippy.toml` `disallowed-methods`，只擋 7060 引入的背景分頁卸載），在 NT 上已沒有它要擋的程式時，比照下一條的測試處理（#615）。
-     - 例外：**standing decision 的 `revert(macos)` 連帶刪掉的測試**。被刪的測試只涵蓋同一個 commit 刪掉的程式、NT 上線的程式沒有失去覆蓋時，不算刪測試（v0.1.52 退回上游 `l0ng-ai/openidea#5882` 的 `revert(macos)` 刪了上游平行關閉的 3 個測試而整輪交人，#504）。第 3 點的獨立審查者只拿那個 commit 逐項核對。
      - 例外：**和上游重複的測試**。上游在同一個檔加了和 fork 同名、內容逐位元組相同的測試（編不過）：刪掉 fork 那份不算刪測試，上游那份保留。第 3 點的獨立審查者用兩邊的原文核對逐位元組相同（11-30 先刪後為了這條改名補回，留了兩份一樣的測試）。
 2. **對帳腳本**：同一個 Bash 呼叫裡取出並執行，取不到或是空檔就交人：
    ```sh
@@ -268,10 +266,11 @@ osascript -e "tell application \"System Events\" to tell (first process whose un
    - b. `front` 後送 ⌃⌘F。
      - `AXFullScreen` 是 true，frame 等於螢幕的點大小。
      - tab row 仍在工具列下方，截圖上沒有原生 tab bar。
+       上游用 `hide_tab_bar` 在每次群組變動後把原生 tab bar 藏起來，所以這個檢查要在切 tab、新 tab、進出全螢幕之後都成立（上游做法會不會短暫閃出還沒量過）。
    - c. 在全螢幕裡，cliclick 點另一個 tab 的中心（螢幕座標＝視窗原點＋元素 rect 中心）。
      - osascript 讀到的 window 1 名稱換成被點的專案。
      - 再點工具列裡的分支按鈕（`header[class*=_bar_]` 裡的分支名），從 DOM 讀到 `aria-expanded="true"`。
-     - 指標的 y 至少 10，碰到螢幕頂端會叫出選單列。實測 y=20 可以點到。
+     - 指標避開螢幕頂端（碰到會叫出選單列），用 y=20 點。上游 titlebar 在全螢幕把原生 toolbar 藏起來、讓 `NSToolbarFullScreenWindow` 透明，點不到或點到被蓋住就是 FAIL；y=20 是舊 fork 實作下量的值，上游 titlebar 下還沒重量。
      - 接著送 `key code 53` 關掉選單。
    - d. cliclick 點編輯區裡沒被蓋住的一點，從 DOM 確認 `document.hasFocus()` 是 true，再送 `key code 53`（Escape）。`AXFullScreen` 仍是 true。
    - e. 用 beta 那個寫法，從目前顯示的視窗把 gamma 以 New Tab 加入。從點 `Trust Project` 起每秒讀一次 window 1，5 秒內名稱是 gamma、frame 等於螢幕大小，tab row 有 3 個 tab。第一筆就是螢幕大小也算過：要抓的退化是停在 1440×900。
