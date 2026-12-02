@@ -40,6 +40,7 @@ import {
 } from "@/workbench/contributions";
 import { beginTermination, endTermination } from "./termination";
 import { RemoteCloseMessage } from "./RemoteCloseMessage";
+import { forkFrozenKeys } from "./forkFrozenKeys";
 import { ask, type Ask } from "@/workbench/messages";
 import { AUX_CLOSED, auxiliaryWindow, closeDocumentWindows, type AuxCloseResult } from "@/platform/auxWindow";
 
@@ -340,6 +341,13 @@ function freezeInput(): () => void {
   };
 }
 
+/** Fork (`forkFrozenKeys`): a frozen page takes no key at all, a Dialog's Enter included. */
+function swallowFrozenKeys(e: KeyboardEvent) {
+  if (forkFrozenKeys.upstream || !document.body.hasAttribute("inert")) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}
+
 async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   if (closing) return false;
   closing = true;
@@ -574,6 +582,8 @@ export function installCloseGuard(deps: CloseDeps = defaultDeps): () => void {
     }),
     provideLeaveProjectGuard((keepUntitled) => confirmLeave(deps, undefined, keepUntitled)),
   ];
+  window.addEventListener("keydown", swallowFrozenKeys, true);
+  unsubs.push(() => window.removeEventListener("keydown", swallowFrozenKeys, true));
   let unlisten: (() => void) | undefined;
   let disposed = false;
   if (isTauri()) {
