@@ -92,6 +92,7 @@ import {
   bulkStagePaths,
   inclusionChecks,
   commitsAll,
+  isCommitAll,
   ROLLBACK_UNSTAGED,
   rollbackOfSelection,
   STAGE_ALL_TRACKED,
