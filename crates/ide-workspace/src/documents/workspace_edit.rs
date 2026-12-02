@@ -1017,6 +1017,7 @@ impl Documents {
                     };
                     state.synced(
                         meta.as_ref().map(ide_vfs::mtime_ms).unwrap_or(0.0),
+                        meta.as_ref().map(|m| m.len()).unwrap_or(0),
                         hash,
                         source_has_nul,
                         !before.dirty && before.disk_lossy_utf16,
