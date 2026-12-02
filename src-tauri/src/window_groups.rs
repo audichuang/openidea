@@ -176,7 +176,17 @@ pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
     }
     // Native fullscreen puts each window in a separate Space; leave it before grouping.
     let windows: Vec<_> = members.iter().filter_map(|label| app.get_webview_window(label)).collect();
-    for window in &windows {
+    // On macOS a group leaves through its shown tab; a hidden tab still carrying the fullscreen
+    // style would toggle the group back.
+    #[cfg(target_os = "macos")]
+    let leaving: Vec<_> = windows
+        .iter()
+        .zip(crate::macos::shown_in_fullscreen(windows.clone()))
+        .filter_map(|(window, shown)| shown.then(|| window.clone()))
+        .collect();
+    #[cfg(not(target_os = "macos"))]
+    let leaving = windows.clone();
+    for window in &leaving {
         window.set_fullscreen(false).map_err(|e| IdeError::internal(e.to_string()))?;
     }
     // Leaving starts asynchronously: until it has, the windows still look ready to tab.

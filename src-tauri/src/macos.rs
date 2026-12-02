@@ -464,10 +464,20 @@ pub fn tab_mates(app: &AppHandle, window: &WebviewWindow) -> Vec<String> {
         .collect()
 }
 
-/// Only a fullscreen group's selected tab carries the fullscreen style; its other tabs share the Space.
+/// A tab shares its group's Space, which the selected tab's fullscreen style tells: a hidden tab
+/// that has been shown keeps that style after the group shows another tab, even out of full screen.
 fn in_fullscreen_space(window: &NSWindow) -> bool {
     let fullscreen = |w: &NSWindow| w.styleMask().contains(NSWindowStyleMask::FullScreen);
-    fullscreen(window) || window.tabGroup().and_then(|g| g.selectedWindow()).is_some_and(|w| fullscreen(&w))
+    window.tabGroup().and_then(|g| g.selectedWindow()).map_or_else(|| fullscreen(window), |w| fullscreen(&w))
+}
+
+/// Which of `windows` are the shown tab (or a window on its own) of a fullscreen Space: the ones
+/// whose fullscreen `set_fullscreen(false)` ends. From any thread.
+pub fn shown_in_fullscreen(windows: Vec<WebviewWindow>) -> Vec<bool> {
+    let Some(first) = windows.first().cloned() else { return Vec::new() };
+    let count = windows.len();
+    on_main(&first, move || windows.iter().map(|w| in_fullscreen(w) && shown_tab(w)).collect())
+        .unwrap_or_else(|_| vec![false; count])
 }
 
 /// Whether `window` is in a fullscreen Space, itself or as a tab of a fullscreen group. Main
