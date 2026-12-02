@@ -92,7 +92,6 @@ import {
   bulkStagePaths,
   inclusionChecks,
   commitsAll,
-  isCommitAll,
   ROLLBACK_UNSTAGED,
   rollbackOfSelection,
   STAGE_ALL_TRACKED,
@@ -905,13 +904,21 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   // IDEA's staging area: the repositories ticked on their rows are committed; the rows are under
   // Staged Changes, or under Unstaged Changes when nothing is staged (Commit All).
   const allowCommitAll = useWorkflowSettings((s) => s.vcs.commit.commitAllWhenNothingStaged);
-  const repoCheckGroup = useVcs((s) => (staging && allowCommitAll && isCommitAll(s.status) ? "unstaged" : "staged"));
   const showUnversionedSeparately = useCommit((s) => s.showUnversionedSeparately);
   const diffPreview = useCommit((s) => s.diffPreview);
   const commitDiffPreview = useCommit((s) => s.commitDiffPreview);
   const doubleClickOpensDiff = useWorkflowSettings((s) => s.vcs.commit.doubleClickOpensDiff);
   const changelists = useChangelists((s) => s.state);
   const lists = staging ? undefined : changelists;
+  const commitChecks = useCommit((s) => s.checks);
+  // Under Unstaged exactly when the Commit button commits all (a mixed project's chosen working-copy file is not).
+  const repoCheckGroup = useMemo(
+    () =>
+      staging && allowCommitAll && commitsAll(status, root, changelists, commitChecks, allowCommitAll)
+        ? "unstaged"
+        : "staged",
+    [staging, allowCommitAll, status, root, changelists, commitChecks],
+  );
   const checks = useCommitChecks();
   const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
   const checkboxes = mode !== "local" && !staging;
