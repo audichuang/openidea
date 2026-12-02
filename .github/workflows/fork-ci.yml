@@ -613,7 +613,7 @@ jobs:
           title="Fork CI failures on develop"
           # List directly: the issue search index can lag behind the preceding develop run.
           issue=$(gh api --paginate "$repo/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" |
-            jq -r --arg title "$title" '.[] | select(.title == $title and (has("pull_request") | not)) | .number')
+            jq -sr --arg title "$title" 'first(.[][] | select(.title == $title and (has("pull_request") | not)) | .number)')
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
           body="@audichuang Fork CI failed for \`$GITHUB_SHA\`. [View this attempt]($run)."
           if [ -n "$issue" ]; then
