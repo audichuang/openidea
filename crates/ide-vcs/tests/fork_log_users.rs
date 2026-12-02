@@ -20,10 +20,10 @@ fn commit_as(dir: &Path, author: &str, file: &str) {
     git(dir, &["-c", &format!("user.name={author}"), "-c", &email, "commit", "-qm", author]);
 }
 
-/// What `git log --all` lists, as the filter showed it before it was cached.
+/// What `git log --all` lists (mailmap-mapped, as upstream's uncached list), as the filter showed it before it was cached.
 fn expected(dir: &Path) -> Vec<String> {
     let mut users: Vec<String> =
-        git(dir, &["log", "--all", "--format=%an <%ae>"]).lines().map(str::to_string).collect();
+        git(dir, &["log", "--all", "--format=%aN <%aE>"]).lines().map(str::to_string).collect();
     users.sort();
     users.dedup();
     users
@@ -138,4 +138,20 @@ fn log_users_follow_grafts_file() {
     std::fs::remove_file(dir.join(".git/info/grafts")).unwrap();
     assert_eq!(repo.log_users().unwrap(), expected(&dir));
     assert!(repo.log_users().unwrap().contains(&"Ann <ann@example.com>".to_string()));
+}
+
+#[test]
+fn log_users_follow_mailmap_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("repo");
+    std::fs::create_dir(&dir).unwrap();
+    git(&dir, &["init", "-q"]);
+    commit_as(&dir, "Ann", "a");
+    commit_as(&dir, "Bob", "b");
+    let repo = Repo::discover(&dir).unwrap().unwrap();
+    assert_eq!(repo.log_users().unwrap(), ["Ann <ann@example.com>", "Bob <bob@example.com>"]);
+    // An untracked .mailmap edit moves no ref: the cached list must still follow it.
+    std::fs::write(dir.join(".mailmap"), "Ann <ann@example.com> Bob <bob@example.com>\n").unwrap();
+    assert_eq!(repo.log_users().unwrap(), ["Ann <ann@example.com>"]);
+    assert_eq!(repo.log_users().unwrap(), expected(&dir));
 }
