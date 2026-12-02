@@ -189,20 +189,23 @@ jobs:
           # A test that also fails in upstream's own Windows CI goes in this filter only until a rebase
           # brings upstream's fix (#252). js_cdp's a_session_that_goes_away… is intermittent: it passed
           # in upstream's v0.1.47 CI but failed in upstream main's (run 44117076692) and here.
+          # xcode_index builds_only_for_an_xcode…, ide-scaffold apple_app_trees and ide-vcs git_workflows
+          # deleting_more_added… / pull_keeps_more_deleted… fail the same way in upstream main 9443517d1's
+          # Windows job (https://github.com/l0ng-ai/openidea/actions/runs/46855070211).
           - {
               os: windows-latest,
               partition: "1/3",
-              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-dap) & test(=js_cdp::tests::a_session_that_goes_away_switches_interception_off))",
+              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-dap) & test(=js_cdp::tests::a_session_that_goes_away_switches_interception_off)) & not (package(ide-run) & test(=xcode_index::tests::builds_only_for_an_xcode_build_server_config_without_a_build_log)) & not (package(ide-scaffold) & test(=engine::tests::apple_app_trees)) & not (package(ide-vcs) & test(=deleting_more_added_files_than_one_command_line_holds_drops_them_all)) & not (package(ide-vcs) & test(=pull_keeps_more_deleted_new_files_than_one_command_line_holds_deleted))",
             }
           - {
               os: windows-latest,
               partition: "2/3",
-              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-dap) & test(=js_cdp::tests::a_session_that_goes_away_switches_interception_off))",
+              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-dap) & test(=js_cdp::tests::a_session_that_goes_away_switches_interception_off)) & not (package(ide-run) & test(=xcode_index::tests::builds_only_for_an_xcode_build_server_config_without_a_build_log)) & not (package(ide-scaffold) & test(=engine::tests::apple_app_trees)) & not (package(ide-vcs) & test(=deleting_more_added_files_than_one_command_line_holds_drops_them_all)) & not (package(ide-vcs) & test(=pull_keeps_more_deleted_new_files_than_one_command_line_holds_deleted))",
             }
           - {
               os: windows-latest,
               partition: "3/3",
-              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-dap) & test(=js_cdp::tests::a_session_that_goes_away_switches_interception_off))",
+              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-dap) & test(=js_cdp::tests::a_session_that_goes_away_switches_interception_off)) & not (package(ide-run) & test(=xcode_index::tests::builds_only_for_an_xcode_build_server_config_without_a_build_log)) & not (package(ide-scaffold) & test(=engine::tests::apple_app_trees)) & not (package(ide-vcs) & test(=deleting_more_added_files_than_one_command_line_holds_drops_them_all)) & not (package(ide-vcs) & test(=pull_keeps_more_deleted_new_files_than_one_command_line_holds_deleted))",
             }
     runs-on: ${{ matrix.os }}
     # actions:write lets the develop run delete the target caches its save supersedes.
