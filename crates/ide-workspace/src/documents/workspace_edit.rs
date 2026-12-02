@@ -813,6 +813,7 @@ impl Documents {
                     state.disk_mtime = meta.as_ref().map(ide_vfs::mtime_ms).unwrap_or(0.0);
                     state.disk_len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
                     state.disk_hash = before.disk_hash;
+                    state.disk_lossy_utf16 = before.disk_lossy_utf16;
                     state.properties_source_has_nul = before.properties_source_has_nul;
                     state.conflict = before.conflict;
                     state.clean_text = before.clean_text.clone();
@@ -824,7 +825,12 @@ impl Documents {
                     } else {
                         (before.disk_hash, before.properties_source_has_nul)
                     };
-                    state.synced(meta.as_ref().map(ide_vfs::mtime_ms).unwrap_or(0.0), hash, source_has_nul);
+                    state.synced(
+                        meta.as_ref().map(ide_vfs::mtime_ms).unwrap_or(0.0),
+                        hash,
+                        source_has_nul,
+                        !before.dirty && before.disk_lossy_utf16,
+                    );
                 }
                 self.set_dirty(*id, state, dirty);
                 Ok(())
@@ -874,9 +880,9 @@ impl Documents {
                 }
                 state.native_to_ascii = native_to_ascii;
                 self.replace_locked(id, state, &loaded.text)?;
-                state.encoding = loaded.encoding;
+                state.encoding.clone_from(&loaded.encoding);
                 state.has_bom = loaded.has_bom;
-                state.synced(loaded.mtime_ms, loaded.content_hash, loaded.properties_source_has_nul);
+                state.synced_from_load(&loaded);
                 Ok(())
             })?;
         }
