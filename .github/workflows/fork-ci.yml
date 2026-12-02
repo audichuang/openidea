@@ -222,9 +222,11 @@ jobs:
         if: runner.os == 'Windows'
         uses: samypr100/setup-dev-drive@v4
         with:
-          # Why 60GB: a rebase onto a new upstream version rebuilds every workspace crate next to the
+          # Why 100GB: a rebase onto a new upstream version rebuilds every workspace crate next to the
           # restored target cache (5.1 GB zstd on v0.1.47); 40GB ran out of space in all three slices.
-          drive-size: 60GB
+          # 60GB did too on the rebase onto upstream main 9443517d1 (target 58.9 GB, against 33.6 GB on
+          # develop's v0.1.56-fork.5 run). The VHDX is dynamic, so only what target/ holds takes D:.
+          drive-size: 100GB
           workspace-copy: true
           trusted-dev-drive: true
       - uses: pnpm/action-setup@v5
@@ -390,7 +392,8 @@ jobs:
         run: |
           $v = Get-Volume -DriveLetter $env:DEV_DRIVE.Substring(0, 1)
           $t = (Get-ChildItem -LiteralPath target -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
-          $line = "{0} used {1:N1} of {2:N1} GB, {3:N1} GB free; target {4:N1} GB" -f $env:DEV_DRIVE, (($v.Size - $v.SizeRemaining) / 1GB), ($v.Size / 1GB), ($v.SizeRemaining / 1GB), ($t / 1GB)
+          $d = Get-Volume -DriveLetter $env:DEV_DRIVE_PATH.Substring(0, 1)
+          $line = "{0} used {1:N1} of {2:N1} GB, {3:N1} GB free; target {4:N1} GB; host {5} {6:N1} GB free" -f $env:DEV_DRIVE, (($v.Size - $v.SizeRemaining) / 1GB), ($v.Size / 1GB), ($v.SizeRemaining / 1GB), ($t / 1GB), $env:DEV_DRIVE_PATH.Substring(0, 2), ($d.SizeRemaining / 1GB)
           Write-Output "::notice title=Dev Drive::$line"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "Dev Drive: $line"
 
