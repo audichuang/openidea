@@ -13,6 +13,23 @@ pub fn merge_candidates(windows: &[String], caller: &str, is_project: impl Fn(&s
     windows.iter().filter(|label| is_project(label)).cloned().collect()
 }
 
+/// Why windows cannot join a native tab group now (macOS), given whether the group is entering or
+/// leaving fullscreen and, for each window that must join, whether it is in a fullscreen Space of
+/// its own and whether it is entering or leaving fullscreen. With no window to join, nothing is
+/// blocked: switching tabs never waits on a transition.
+pub fn tab_join_blocker(group_moving: bool, joining: impl IntoIterator<Item = (bool, bool)>) -> Option<&'static str> {
+    let mut joining = joining.into_iter().peekable();
+    joining.peek()?;
+    let (fullscreen, moving) = joining.fold((false, group_moving), |(f, m), (fs, mv)| (f || fs, m || mv));
+    if moving {
+        Some("A project window is entering or leaving full screen. Try again when it has.")
+    } else if fullscreen {
+        Some("Another project window is in its own full screen space. Exit full screen there first.")
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowGroup {
     pub members: Vec<String>,
@@ -197,6 +214,16 @@ pub fn groups_to_save(current: Vec<SavedGroup>, not_reopened: Vec<SavedGroup>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_join_waits_for_transitions_and_other_fullscreen_spaces() {
+        // Switching tabs adds no window: never blocked, even mid transition.
+        assert_eq!(tab_join_blocker(true, []), None);
+        assert_eq!(tab_join_blocker(false, [(false, false)]), None);
+        assert!(tab_join_blocker(true, [(false, false)]).is_some());
+        assert!(tab_join_blocker(false, [(false, false), (false, true)]).is_some());
+        assert!(tab_join_blocker(false, [(true, false)]).is_some());
+    }
     fn members(values: &[&str]) -> Vec<String> {
         values.iter().map(|s| (*s).into()).collect()
     }
