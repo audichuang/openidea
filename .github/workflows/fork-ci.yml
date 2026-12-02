@@ -172,8 +172,10 @@ jobs:
     needs: scope
     if: needs.scope.outputs.rust == 'true'
     # macOS runs clippy and every test in one job: 46-53 min on 11-28, and one run hit 60 (#545).
+    # Without a target cache (develop's first push after a rebase) it took 70 min in run 46816739927
+    # and was cancelled at 75 after passing every test in run 46905062590 (#722): about 82 min cold.
     # Windows: upstream's ci.yml gives a build that misses the Rust cache 75 minutes too.
-    timeout-minutes: ${{ (matrix.os == 'macos-latest' || matrix.os == 'windows-latest') && 75 || 60 }}
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 100 || matrix.os == 'windows-latest' && 75 || 60 }}
     strategy:
       fail-fast: false
       matrix:
