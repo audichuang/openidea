@@ -145,6 +145,45 @@ describe("native window close", () => {
     expect(ipc.commands.closeProject).toHaveBeenCalledBefore(vi.mocked(ipc.commands.windowGroupCancelClose));
   });
 
+  it("takes no input while a tab returning to Welcome waits for a peer's dialog (fork)", async () => {
+    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+      quitting: false,
+      windows: 1,
+      hasDocumentWindows: false,
+      batch: true,
+    });
+    let releasePeer!: (proceed: boolean) => void;
+    vi.mocked(ipc.commands.windowBeginPrompt).mockReturnValue(new Promise((resolve) => (releasePeer = resolve)));
+
+    const closing = close({});
+    await vi.waitFor(() => expect(ipc.commands.windowBeginPrompt).toHaveBeenCalledOnce());
+    const inertWhileWaiting = document.body.hasAttribute("inert");
+
+    releasePeer(true);
+    await closing;
+    expect(inertWhileWaiting).toBe(true);
+    expect(document.body.hasAttribute("inert")).toBe(false);
+  });
+
+  it("unfreezes when the batch was cancelled while waiting for the prompt turn (fork)", async () => {
+    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+      quitting: false,
+      windows: 1,
+      hasDocumentWindows: false,
+      batch: true,
+    });
+    let inertForTurn: boolean | undefined;
+    vi.mocked(ipc.commands.windowBeginPrompt).mockImplementationOnce(async () => {
+      inertForTurn = document.body.hasAttribute("inert");
+      return false;
+    });
+    const prevented = await close({});
+    expect(inertForTurn).toBe(true);
+    expect(prevented).toHaveBeenCalledOnce();
+    expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+    expect(document.body.hasAttribute("inert")).toBe(false);
+  });
+
   it("keeps the agent task's tab visible through confirmation and the transition to Welcome", async () => {
     vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
       quitting: false,
