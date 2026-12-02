@@ -595,6 +595,84 @@ describe("Git Log branches pane with several repositories", () => {
     expect(screen.getByRole("menuitem", { name: "Delete" })).toBeInTheDocument();
   });
 
+  it.each(["Update", "Push…"])("runs %s in the single repository of a writable log", async (action) => {
+    repoData.branches["/p/b"] = [b("dev", { current: true, upstream: "origin/dev" })];
+    useGitLog.setState({
+      shownLog: "b-log",
+      logTabs: [{ id: "b-log", kind: "external", target: "", repositories: ["/p/b"] }],
+    });
+    execute.mockClear();
+    render(
+      <>
+        <BranchesPanel />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.contextMenu(await screen.findByText("dev"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: action }));
+    if (action === "Update") {
+      await waitFor(() =>
+        expect(execute).toHaveBeenCalledWith("vcs.log.branches.update", [
+          expect.objectContaining({ repo: "/p/b", ref: "dev" }),
+        ]),
+      );
+    } else {
+      await waitFor(() => expect(execute).toHaveBeenCalledWith("vcs.push", { repo: "/p/b", branch: "dev" }));
+    }
+  });
+
+  it("updates only the clicked repository when a branch filter highlights two rows", async () => {
+    repoData.branches = {
+      "/p/a": [b("dev", { upstream: "origin/dev" })],
+      "/p/b": [b("dev", { upstream: "origin/dev" })],
+    };
+    render(
+      <>
+        <BranchesPanel />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
+    act(() => useGitLog.setState({ filters: { ...emptyFilters(), branches: ["dev"] } }));
+    const rows = await screen.findAllByText("dev");
+    for (const row of rows) expect(row.closest("[data-row]")).toHaveAttribute("aria-selected", "true");
+    execute.mockClear();
+    fireEvent.contextMenu(rows[0]!);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Update" }));
+    expect(execute).toHaveBeenCalledWith("vcs.log.branches.update", [
+      expect.objectContaining({ repo: "/p/a", ref: "dev" }),
+    ]);
+
+    fireEvent.mouseDown(rows[0]!);
+    fireEvent.mouseUp(rows[0]!);
+    fireEvent.mouseDown(rows[1]!, cmd());
+    fireEvent.contextMenu(rows[0]!);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Update Selected" }));
+    expect(execute).toHaveBeenLastCalledWith("vcs.log.branches.update", [
+      expect.objectContaining({ repo: "/p/a", ref: "dev" }),
+      expect.objectContaining({ repo: "/p/b", ref: "dev" }),
+    ]);
+  });
+
+  it("shares repository grouping between open branch panels", async () => {
+    render(
+      <>
+        <BranchesPanel />
+        <BranchesPanel />
+      </>,
+    );
+    const toggles = screen.getAllByRole("button", { name: "Group by Repository" });
+    fireEvent.click(toggles[0]!);
+    expect(toggles[1]).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(screen.getAllByText("dev")).toHaveLength(4));
+    act(() => {
+      const key = "openidea.vcs.branchesPane.groupByRepository";
+      localStorage.setItem(key, "false");
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    });
+    for (const toggle of toggles) expect(toggle).toHaveAttribute("aria-pressed", "false");
+  });
+
   it("a multi-selection keeps the menu acting on every selected branch", async () => {
     render(
       <>
