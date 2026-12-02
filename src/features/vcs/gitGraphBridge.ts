@@ -271,7 +271,7 @@ export function createGitGraphBridge(): GitGraphBridge {
       await focusRepo(repo);
       if (currentRepo() !== repo) return;
       // One repository: the main Log is that repository's.
-      if (useVcs.getState().roots.length < 2) return void (await executeAction("vcs.showLog"));
+      if (gitRoots(useVcs.getState()).length < 2) return void (await executeAction("vcs.showLog"));
       // Several: a Log tab of its own for the graph's repository, reused on the next click; the
       // main Log keeps the user's filters (#389).
       const existing = useGitLog
