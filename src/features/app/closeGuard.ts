@@ -309,6 +309,28 @@ function forgetTabs(): boolean {
   return true;
 }
 
+/**
+ * Takes the page out of keyboard and pointer input; the result puts it back and refocuses what had
+ * focus. Native menu actions still reach the window.
+ */
+function freezeInput(): () => void {
+  const focused = document.activeElement;
+  // inert alone keeps the focused editor and its keydown bindings (Backspace, Enter) working;
+  // `swallowFrozenKeys` stops those.
+  if (focused instanceof HTMLElement) focused.blur();
+  document.body.toggleAttribute("inert", true);
+  return () => {
+    document.body.toggleAttribute("inert", false);
+    if (focused instanceof HTMLElement && focused.isConnected) focused.focus();
+  };
+}
+
+function swallowFrozenKeys(e: KeyboardEvent) {
+  if (!document.body.hasAttribute("inert")) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}
+
 async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   if (closing) return false;
   closing = true;
@@ -316,6 +338,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   let quitting = false;
   let promptHeld = false;
   let batchAborted = false;
+  let frozen: (() => void) | undefined;
   const cancel = async () => {
     if (!batchAborted) {
       await (quitting ? commands.appCancelQuit() : commands.windowGroupCancelClose());
@@ -395,7 +418,6 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       }),
     );
     if (!ok) return await cancel();
-    let asked = new Set(dirtyDocumentIds());
     if (stop) {
       try {
         await shutdownRemoteBackend();
@@ -416,38 +438,11 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       forgot = false;
       return await cancel();
     }
-    // oxlint-disable-next-line no-await-in-loop -- each pass waits for the peers before checking again
-    while (await commands.windowReadyToClose()) {
-      // Ready released the prompt turn. Edits made while this window waited for its peers'
-      // prompts were never asked about: ask about them before closing.
-      promptHeld = false;
-      const fresh = [...dirtyDocumentIds()].filter((doc) => !asked.has(doc));
-      if (fresh.length === 0) return true;
-      // oxlint-disable-next-line no-await-in-loop -- the user answers before the window closes
-      const again = await decideClose(
-        {
-          quitting,
-          windows: ctx.windows,
-          confirmExit: false,
-          confirmTerminate: false,
-          processes: [],
-          dirty: dirtyCount(),
-          project: s.project?.displayName || s.project?.name || null,
-        },
-        // Custom documents stay held by the first decision, so only the text documents are asked about.
-        savingUntitled({ ...(batch ? deps : raisingBeforeAsk(deps)), prepareClose: undefined }),
-      );
-      if (!again) {
-        undoForget();
-        maybeEditorService()?.cancelClose?.();
-        // Its peers' barrier already hid this window; keep it on screen now that it stays open.
-        // oxlint-disable-next-line no-await-in-loop -- shown before the close is reported cancelled
-        await raiseWindowForPrompts();
-        // oxlint-disable-next-line no-await-in-loop -- returns; a rejection must reach the catch below
-        return await cancel();
-      }
-      asked = new Set(dirtyDocumentIds());
-      if (!forgot) maybeEditorService()?.flushSession?.();
+    // Every unsaved change is settled now; while peers still ask, an edit here would close unasked.
+    frozen = freezeInput();
+    if (await commands.windowReadyToClose()) {
+      frozen = undefined;
+      return true;
     }
     batchAborted = true;
     undoForget();
@@ -460,6 +455,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
     deps.onSaveFailed(e);
     return false;
   } finally {
+    frozen?.();
     if (promptHeld) {
       promptHeld = false;
       void commands.windowEndPrompt().catch(() => {});
@@ -555,6 +551,8 @@ export function installCloseGuard(deps: CloseDeps = defaultDeps): () => void {
     }),
     provideLeaveProjectGuard((keepUntitled) => confirmLeave(deps, undefined, keepUntitled)),
   ];
+  window.addEventListener("keydown", swallowFrozenKeys, true);
+  unsubs.push(() => window.removeEventListener("keydown", swallowFrozenKeys, true));
   let unlisten: (() => void) | undefined;
   let disposed = false;
   if (isTauri()) {
