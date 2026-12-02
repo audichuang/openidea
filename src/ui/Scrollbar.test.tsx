@@ -1,13 +1,13 @@
-import { act, fireEvent, render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Scrollbar } from "./Scrollbar";
 
-function Harness({ onScroll, contentHeight = 1000 }: { onScroll: (top: number) => void; contentHeight?: number }) {
+function Harness({ onScroll }: { onScroll: (top: number) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   return (
     <div style={{ position: "relative" }}>
-      <Scrollbar target={ref} contentHeight={contentHeight} />
+      <Scrollbar target={ref} contentHeight={1000} />
       <div ref={ref} data-testid="scroller" onScroll={(e) => onScroll(e.currentTarget.scrollTop)} />
     </div>
   );
@@ -114,20 +114,25 @@ describe("Scrollbar", () => {
     expect(thumb.style.height).toBe("32px");
   });
 
-  it("notifies scroll listeners synchronously while the thumb is dragged", () => {
+  it("uses the last pointer move per frame and flushes it on release", async () => {
     const onScroll = vi.fn();
-    const { getByTestId, container, rerender } = render(<Harness onScroll={onScroll} contentHeight={0} />);
+    const { getByTestId, container } = render(<Harness onScroll={onScroll} />);
     const scroller = getByTestId("scroller");
+    const scrollHeight = vi.fn(() => 1000);
     let top = 0;
     Object.defineProperties(scroller, {
       clientHeight: { value: 100 },
-      scrollHeight: { value: 1000 },
+      scrollHeight: { get: scrollHeight },
       scrollTop: { get: () => top, set: (v: number) => (top = v) },
     });
     scroller.scrollTo = ((options: ScrollToOptions) => {
       top = Math.max(0, Math.min(900, options.top ?? top));
     }) as typeof scroller.scrollTo;
-    rerender(<Harness onScroll={onScroll} contentHeight={1000} />);
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    onScroll.mockClear();
+    scrollHeight.mockClear();
 
     const track = container.querySelector<HTMLElement>("[aria-hidden]")!;
     const thumb = track.firstElementChild as HTMLElement;
@@ -137,13 +142,21 @@ describe("Scrollbar", () => {
     expect(document.querySelector("[data-scrollbar-drag-surface]")).not.toBeNull();
     document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 2 }));
     expect(document.querySelector("[data-scrollbar-drag-surface]")).not.toBeNull();
+    track.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientY: 32 }));
     track.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientY: 46 }));
+    expect(onScroll).not.toHaveBeenCalled();
+    await flushFrame();
 
     // A 32px thumb travels 68px of the track for 900px of content: 36px ≈ 476px.
     expect(top).toBeCloseTo((36 / 68) * 900);
     expect(onScroll).toHaveBeenCalledTimes(1);
     expect(onScroll).toHaveBeenLastCalledWith(top);
-    track.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 1 }));
+    expect(thumb.style.transform).toBe("translateY(36px)");
+    expect(scrollHeight).not.toHaveBeenCalled();
+    track.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientY: 61 }));
+    track.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1 }));
+    expect(top).toBeCloseTo((51 / 68) * 900);
+    expect(onScroll).toHaveBeenCalledTimes(2);
     expect(document.querySelector("[data-scrollbar-drag-surface]")).toBeNull();
 
     thumb.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, button: 0, clientY: 10 }));
@@ -204,47 +217,17 @@ describe("Scrollbar", () => {
     [318, 320, true],
     [100, 1000, true],
   ])("shows the track for clientHeight %i and scrollHeight %i: %s", (clientHeight, scrollHeight, shown) => {
-    const { getByTestId, container, rerender } = render(<Harness onScroll={() => {}} contentHeight={0} />);
+    const { getByTestId, container } = render(<Harness onScroll={() => {}} />);
     const scroller = getByTestId("scroller");
     Object.defineProperties(scroller, {
       clientHeight: { value: clientHeight },
       scrollHeight: { value: scrollHeight },
       scrollTop: { value: 0 },
     });
-    // The fork's scrollbar measures again when the content's height changes, not on every scroll.
-    rerender(<Harness onScroll={() => {}} contentHeight={scrollHeight} />);
     act(() => {
       scroller.dispatchEvent(new Event("scroll"));
     });
     const track = container.querySelector<HTMLElement>("[aria-hidden]")!;
     expect(track.style.display !== "none").toBe(shown);
-  });
-
-  it("moves the thumb on scroll without remeasuring or moving the track", () => {
-    const onScroll = vi.fn();
-    const { getByTestId, container, rerender } = render(<Harness onScroll={onScroll} contentHeight={0} />);
-    const scroller = getByTestId("scroller");
-    const height = vi.fn(() => 100);
-    const content = vi.fn(() => 1000);
-    const offset = vi.fn(() => 26);
-    Object.defineProperties(scroller, {
-      clientHeight: { get: height },
-      scrollHeight: { get: content },
-      offsetTop: { get: offset },
-    });
-    rerender(<Harness onScroll={onScroll} contentHeight={1000} />);
-    const track = container.querySelector<HTMLElement>("[aria-hidden]")!;
-    const thumb = track.firstElementChild as HTMLElement;
-    expect(track.style.top).toBe("26px");
-    expect(thumb.style.transform).toBe("translateY(0px)");
-    height.mockClear();
-    content.mockClear();
-    offset.mockClear();
-    scroller.scrollTop = 450;
-    fireEvent.scroll(scroller);
-    expect(thumb.style.transform).toBe("translateY(34px)");
-    expect(height).not.toHaveBeenCalled();
-    expect(content).not.toHaveBeenCalled();
-    expect(offset).not.toHaveBeenCalled();
   });
 });

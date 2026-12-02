@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// Files above this size open with reduced editor features.
+/// Default size limit for callers loading text without project editor settings.
 pub const LARGE_FILE_THRESHOLD: u64 = 5 * 1024 * 1024;
 /// Files above this size open read-only.
 pub const READ_ONLY_THRESHOLD: u64 = 50 * 1024 * 1024;
@@ -298,6 +298,7 @@ fn loaded_from(
     mtime_ms: f64,
 ) -> LoadedText {
     LoadedText {
+        source_bytes: len,
         text,
         encoding: encoding_label(enc),
         has_bom,

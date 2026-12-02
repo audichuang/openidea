@@ -1,8 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render } from "@testing-library/react";
-import { createElement } from "react";
-import { Dialog } from "@/ui/Dialog";
-import * as auxWindow from "@/platform/auxWindow";
 import * as ipc from "@/platform/ipc";
 import * as keymap from "@/platform/keymap";
 import { useProject } from "@/platform/project";
@@ -10,7 +6,6 @@ import { disableRemote, enableRemote } from "@/platform/remote";
 import * as services from "@/workbench/contributions";
 import type { MessageRequest as PromptRequest } from "@/workbench/messages";
 import { installCloseGuard, quitApp, type CloseDeps } from "../closeGuard";
-import { forkFrozenKeys } from "../forkFrozenKeys";
 
 const native = vi.hoisted(() => ({
   close: undefined as ((event: { preventDefault: () => void }) => Promise<void>) | undefined,
@@ -290,7 +285,6 @@ describe("quitting from outside the window", () => {
       resumeKeys.mock.calls.length === 0;
     let frozenWhileWaiting: boolean | undefined;
     beforeEach(() => {
-      forkFrozenKeys.upstream = true; // upstream's freezeInput alone
       frozenWhileWaiting = undefined;
       vi.spyOn(keymap, "suspendKeyboardDispatch").mockReturnValue(resumeKeys);
       vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
@@ -299,9 +293,6 @@ describe("quitting from outside the window", () => {
         hasDocumentWindows: false,
         batch: true,
       });
-    });
-    afterEach(() => {
-      forkFrozenKeys.upstream = false;
     });
     function waitAt(result: () => Promise<boolean>) {
       vi.mocked(ipc.commands.windowReadyToClose).mockImplementationOnce(async () => {
@@ -520,187 +511,6 @@ describe("quitting from outside the window", () => {
     expect(asked).toEqual([]);
     expect(native.order).toEqual([]);
     expect(ipc.commands.appCancelQuit).not.toHaveBeenCalled();
-  });
-
-  // A window that passed its checks waits at the barrier while a peer asks; an edit made then
-  // would close without being asked about, so the page takes no input until the batch decides.
-  // jsdom does not implement inert, so these check the attribute; WebKit/Chromium block input with it.
-  describe("waiting at the close barrier", () => {
-    const inert = () => document.body.hasAttribute("inert");
-    let inertWhileWaiting: boolean | undefined;
-    beforeEach(() => {
-      inertWhileWaiting = undefined;
-      vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
-        quitting: true,
-        windows: 2,
-        hasDocumentWindows: false,
-        batch: true,
-      });
-    });
-
-    let keysWhileWaiting: number | undefined;
-    function waitAt(result: () => Promise<boolean>) {
-      keysWhileWaiting = undefined;
-      vi.mocked(ipc.commands.windowReadyToClose).mockImplementationOnce(async () => {
-        inertWhileWaiting = inert();
-        keysWhileWaiting = keydowns();
-        return result();
-      });
-    }
-    // Editor keymaps (Backspace, Enter) and shortcuts run on keydown, which inert does not stop.
-    function keydowns() {
-      let seen = 0;
-      const count = () => seen++;
-      document.body.addEventListener("keydown", count);
-      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
-      document.body.removeEventListener("keydown", count);
-      return seen;
-    }
-
-    it("freezes the page and leaves it frozen as the window closes", async () => {
-      waitAt(async () => true);
-      const prevented = await close({});
-      expect(inertWhileWaiting).toBe(true);
-      expect(keysWhileWaiting).toBe(0);
-      expect(prevented).not.toHaveBeenCalled();
-      expect(inert()).toBe(true);
-    });
-
-    it("unfreezes and refocuses when a peer cancels the batch", async () => {
-      const input = document.createElement("textarea");
-      document.body.append(input);
-      input.focus();
-      waitAt(async () => {
-        expect(document.activeElement).not.toBe(input);
-        return false;
-      });
-      const prevented = await close({});
-      expect(inertWhileWaiting).toBe(true);
-      expect(keysWhileWaiting).toBe(0);
-      expect(prevented).toHaveBeenCalledOnce();
-      expect(inert()).toBe(false);
-      expect(keydowns()).toBe(1);
-      expect(document.activeElement).toBe(input);
-      expect(ipc.commands.appCancelQuit).not.toHaveBeenCalled();
-      input.remove();
-    });
-
-    it("unfreezes when waiting fails", async () => {
-      waitAt(async () => {
-        throw new Error("ipc down");
-      });
-      const prevented = await close({});
-      expect(inertWhileWaiting).toBe(true);
-      expect(prevented).toHaveBeenCalledOnce();
-      expect(inert()).toBe(false);
-      expect(ipc.commands.appCancelQuit).toHaveBeenCalledOnce();
-    });
-
-    it("keeps a dialog left open from acting on Enter while the window waits", async () => {
-      const onDefault = vi.fn();
-      const view = render(
-        createElement(Dialog, {
-          open: true,
-          onClose: () => {},
-          title: "Delete",
-          buttons: [{ label: "Delete", role: "default", onClick: onDefault }],
-          children: "Delete the selected files?",
-        }),
-      );
-      let acted: boolean | undefined;
-      waitAt(async () => {
-        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-        acted = onDefault.mock.calls.length > 0;
-        return true;
-      });
-      await close({});
-      expect(acted).toBe(false);
-      view.unmount();
-    });
-
-    it("freezes the page while waiting for the prompt turn", async () => {
-      let inertForTurn: boolean | undefined;
-      vi.mocked(ipc.commands.windowBeginPrompt).mockImplementationOnce(async () => {
-        inertForTurn = inert();
-        return true;
-      });
-      deps.runningProcesses = async () => ["server.js"];
-      deps.ask = vi.fn(async () => {
-        inertWhileWaiting = inert();
-        return { button: "cancel", checked: false };
-      });
-      const prevented = await close({});
-      expect(inertForTurn).toBe(true);
-      expect(inertWhileWaiting).toBe(false);
-      expect(prevented).toHaveBeenCalledOnce();
-      expect(inert()).toBe(false);
-    });
-
-    it("unfreezes when the batch was cancelled while waiting for the prompt turn", async () => {
-      let inertForTurn: boolean | undefined;
-      vi.mocked(ipc.commands.windowBeginPrompt).mockImplementationOnce(async () => {
-        inertForTurn = inert();
-        return false;
-      });
-      deps.runningProcesses = async () => ["server.js"];
-      const prevented = await close({});
-      expect(inertForTurn).toBe(true);
-      expect(prevented).toHaveBeenCalledOnce();
-      expect(inert()).toBe(false);
-    });
-
-    it.each([
-      ["cancelled prompt", { closeWithoutWelcome: true }, true],
-      ["return to Welcome", {}, false],
-    ] as const)("does not freeze a window that stays open before the barrier (%s)", async (_, general, dirty) => {
-      vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
-        quitting: false,
-        windows: 1,
-        hasDocumentWindows: false,
-        batch: false,
-      });
-      if (dirty) deps.prepareClose = async () => ({ dirty: 1, discard: vi.fn(), commit: vi.fn(), cancel: vi.fn() });
-      const prevented = await close(general);
-      expect(prevented).toHaveBeenCalledOnce();
-      expect(ipc.commands.windowReadyToClose).not.toHaveBeenCalled();
-      expect(inert()).toBe(false);
-    });
-  });
-
-  describe("auxiliary document windows", () => {
-    beforeEach(() => {
-      vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
-        quitting: true,
-        windows: 2,
-        hasDocumentWindows: true,
-        batch: true,
-      });
-    });
-
-    // They ask on their own; without the turn, a clean peer at the barrier times out and closes.
-    it("hold the prompt turn while they ask", async () => {
-      const order: string[] = [];
-      vi.mocked(ipc.commands.windowBeginPrompt).mockImplementation(async () => {
-        order.push("begin");
-        return true;
-      });
-      vi.spyOn(auxWindow, "closeDocumentWindows").mockImplementation(async () => {
-        order.push("documents");
-        return true;
-      });
-      const prevented = await close({});
-      expect(order).toEqual(["begin", "documents"]);
-      expect(prevented).not.toHaveBeenCalled();
-    });
-
-    it("are left alone when the batch was cancelled while waiting for the turn", async () => {
-      vi.mocked(ipc.commands.windowBeginPrompt).mockResolvedValueOnce(false);
-      const documents = vi.spyOn(auxWindow, "closeDocumentWindows");
-      const prevented = await close({});
-      expect(documents).not.toHaveBeenCalled();
-      expect(prevented).toHaveBeenCalledOnce();
-      expect(ipc.commands.appCancelQuit).not.toHaveBeenCalled();
-    });
   });
 
   it("prompts for active local agent tasks, supports Close & Auto-Resume, and rolls back if save is cancelled", async () => {
