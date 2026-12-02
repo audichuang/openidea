@@ -88,6 +88,19 @@ impl WindowGroups {
         Ok(before)
     }
 
+    /// The system showed `member`'s tab itself (macOS Window menu): it becomes the selection.
+    /// Whether the selection changed.
+    pub fn shown(&mut self, member: &str) -> bool {
+        let Some(group) = self.groups.iter_mut().find(|g| g.members.iter().any(|m| m == member)) else {
+            return false;
+        };
+        if group.selected == member {
+            return false;
+        }
+        group.selected = member.to_owned();
+        true
+    }
+
     /// The member `detach(member)` will make active: the selection, or the selected member's neighbour.
     pub fn successor(&self, member: &str) -> Option<String> {
         let group = self.group(member)?;
@@ -214,6 +227,16 @@ pub fn groups_to_save(current: Vec<SavedGroup>, not_reopened: Vec<SavedGroup>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tab_the_system_shows_becomes_the_selection() {
+        let mut groups = WindowGroups::default();
+        groups.merge(members(&["a", "b", "c"]), "a").unwrap();
+        assert!(groups.shown("c"));
+        assert_eq!(groups.group("a").unwrap().selected, "c");
+        assert!(!groups.shown("c"));
+        assert!(!groups.shown("other"));
+    }
 
     #[test]
     fn tab_join_waits_for_transitions_and_other_fullscreen_spaces() {
