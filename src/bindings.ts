@@ -9995,8 +9995,8 @@ uiMode: string | null } |
  *  was rewritten by another program), which the editor only learns when it opens.
  */
 { type: "docEncoding"; doc: DocId; encoding: string; hasBom: boolean; 
-/**  A `LineEnding` in its serialized form: `lf`, `crLf` or `cr`. */
-lineEnding: string } | 
+/**  A serialized `LineEnding` (`lf`, `crLf` or `cr`); older remote servers omit it. */
+lineEnding: string | null } | 
 /**  Full replacement of diagnostics for one file from one producer. */
 { type: "diagnostics"; path: IpcPath; source: string; items: Diagnostic[] } | 
 /**  Progress of a background task; `fraction` is `None` when indeterminate. */
