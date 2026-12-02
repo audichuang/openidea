@@ -233,6 +233,10 @@ pub struct LoadedText {
     pub has_bom: bool,
     /// File looked binary; `text` is empty and the UI should show a placeholder.
     pub binary: bool,
+    /// Forced decoding returns text even for suspect input. Keep the hint from the same
+    /// read as the content hash, before any properties escape expansion.
+    #[serde(skip)]
+    pub binary_hint: bool,
     /// File exceeds the code insight limit for this load.
     #[specta(optional)]
     pub large: bool,

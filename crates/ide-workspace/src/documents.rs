@@ -433,6 +433,38 @@ impl Documents {
         Ok(loaded)
     }
 
+    /// Both reload actions preserve the existing line ending. A different user-selected
+    /// encoding deliberately reinterprets bytes, even if they look binary.
+    fn load_for_explicit_reload(
+        st: &DocState,
+        encoding: &str,
+        native_to_ascii: bool,
+    ) -> IdeResult<ide_vfs::LoadedText> {
+        let loaded = Self::load_as(&st.path, encoding, native_to_ascii)?;
+        let codec = |label: &str| encoding_rs::Encoding::for_label(label.trim().as_bytes());
+        if !loaded.binary_hint || codec(encoding) != codec(&st.encoding) {
+            return Ok(loaded);
+        }
+        if native_to_ascii {
+            // The original bytes can still be restored when only the editor changed.
+            if loaded.content_hash.is_some() && loaded.content_hash == st.disk_hash {
+                return Ok(loaded);
+            }
+        } else {
+            let normalized = ide_text::normalize_line_endings(&loaded.text);
+            let text = match st.doc.line_ending() {
+                LineEnding::Lf => normalized,
+                ending => normalized.replace('\n', ending.as_str()).into(),
+            };
+            if ide_vfs::encode(&text, encoding, loaded.has_bom)
+                .is_ok_and(|bytes| Some(blake3::hash(&bytes)) == loaded.content_hash)
+            {
+                return Ok(loaded);
+            }
+        }
+        Err(IdeError::invalid("The file on disk looks binary. The editor kept your text."))
+    }
+
     /// Closed-file readers use the same decoding as document opening.
     pub fn load_file(&self, path: &Path) -> IdeResult<ide_vfs::LoadedText> {
         let defaults = self.file_defaults();
@@ -1441,7 +1473,7 @@ impl Documents {
                     return Err(IdeError::invalid("save or revert the unsaved changes before reloading"));
                 }
                 let enabled = self.file_defaults().native_to_ascii_for(&st.path);
-                let loaded = Self::load_as(&st.path, encoding, enabled)?;
+                let loaded = Self::load_for_explicit_reload(st, encoding, enabled)?;
                 st.native_to_ascii = enabled;
                 st.encoding = loaded.encoding.clone();
                 st.encoding_chosen = true;
@@ -1519,11 +1551,11 @@ impl Documents {
             if st.uri.is_some() || st.binary {
                 return Err(IdeError::invalid("only a file's text can be reloaded from disk"));
             }
+            let loaded = Self::load_for_explicit_reload(st, &st.encoding, st.native_to_ascii)?;
             if let Some(stamp) = st.changed_on_disk() {
                 st.adopt_external(stamp);
             }
             let before = Self::encoding_state(st);
-            let loaded = Self::load_as(&st.path, &st.encoding, st.native_to_ascii)?;
             st.has_bom = loaded.has_bom;
             st.encoding_unsaved = false;
             self.replace_locked(doc, st, &loaded.text)?;
