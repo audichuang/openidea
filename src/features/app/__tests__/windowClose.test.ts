@@ -401,6 +401,23 @@ describe("quitting from outside the window", () => {
       // Only the Enter pressed after the batch was cancelled reaches the dialog.
       expect(onDelete).toHaveBeenCalledOnce();
     });
+
+    it.each([
+      ["cancelled prompt", { closeWithoutWelcome: true }, true],
+      ["return to Welcome", {}, false],
+    ] as const)("does not freeze a window that stays open before the barrier (%s)", async (_, general, dirty) => {
+      vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+        quitting: false,
+        windows: 1,
+        hasDocumentWindows: false,
+        batch: false,
+      });
+      if (dirty) deps.prepareClose = async () => ({ dirty: 1, discard: vi.fn(), commit: vi.fn(), cancel: vi.fn() });
+      const prevented = await close(general);
+      expect(prevented).toHaveBeenCalledOnce();
+      expect(ipc.commands.windowReadyToClose).not.toHaveBeenCalled();
+      expect(document.body.hasAttribute("inert")).toBe(false);
+    });
   });
 
   function recordingDeps(button: string) {
