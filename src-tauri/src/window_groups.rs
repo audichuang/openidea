@@ -273,6 +273,10 @@ pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
             }
         }
     }
+    // Fork: `select` refuses a tab join for `SETTLE` after a window left full screen, later than the
+    // wait above ends; wait for it before the model changes, as `join` does, so a refusal leaves no half-merged group.
+    #[cfg(target_os = "macos")]
+    wait_until_tabbable(app, &members, caller)?;
     state.groups.lock().merge(members, caller)?;
     select(app, caller, caller)
 }
