@@ -162,28 +162,33 @@ fn plain_utf8(bytes: Vec<u8>) -> Result<String, Vec<u8>> {
 
 /// Decodes file bytes: `(text, encoding, has_bom, binary)`.
 pub(crate) fn decode(bytes: &[u8]) -> (String, &'static Encoding, bool, bool) {
+    let (text, enc, bom, binary, _) = decode_checked(bytes);
+    (text, enc, bom, binary)
+}
+
+fn decode_checked(bytes: &[u8]) -> (String, &'static Encoding, bool, bool, bool) {
     if let Some((enc, bom_len)) = Encoding::for_bom(bytes) {
-        let (text, _) = enc.decode_without_bom_handling(&bytes[bom_len..]);
-        return (text.into_owned(), enc, true, false);
+        let (text, had_errors) = enc.decode_without_bom_handling(&bytes[bom_len..]);
+        return (text.into_owned(), enc, true, false, had_errors);
     }
     let sample = &bytes[..bytes.len().min(SNIFF_LEN)];
     if sample.contains(&0) {
         return match sniff_utf16(sample) {
             Some(enc) => {
-                let (text, _) = enc.decode_without_bom_handling(bytes);
-                (text.into_owned(), enc, false, false)
+                let (text, had_errors) = enc.decode_without_bom_handling(bytes);
+                (text.into_owned(), enc, false, false, had_errors)
             }
-            None => (String::new(), UTF_8, false, true),
+            None => (String::new(), UTF_8, false, true, false),
         };
     }
     if let Ok(text) = std::str::from_utf8(bytes) {
-        return (text.to_owned(), UTF_8, false, false);
+        return (text.to_owned(), UTF_8, false, false, false);
     }
     let mut detector = chardetng::EncodingDetector::new();
     detector.feed(bytes, true);
     let enc = detector.guess(None, true);
-    let (text, _) = enc.decode_without_bom_handling(bytes);
-    (text.into_owned(), enc, false, false)
+    let (text, had_errors) = enc.decode_without_bom_handling(bytes);
+    (text.into_owned(), enc, false, false, had_errors)
 }
 
 /// The configured encoding of a file. It decodes text that is neither valid UTF-8 nor
@@ -266,8 +271,15 @@ fn loaded(
     has_bom: bool,
     binary: bool,
     mtime_ms: f64,
+    had_errors: bool,
 ) -> LoadedText {
-    loaded_from(blake3::hash(bytes), bytes.len() as u64, text, enc, has_bom, binary, mtime_ms)
+    let mut result = loaded_from(blake3::hash(bytes), bytes.len() as u64, text, enc, has_bom, binary, mtime_ms);
+    // The first three JPEG bytes alone can also be the start of valid UTF-16BE text.
+    let jpeg = bytes.starts_with(&[0xff, 0xd8, 0xff])
+        && (bytes.ends_with(&[0xff, 0xd9])
+            || bytes.get(6..).is_some_and(|id| id.starts_with(b"JFIF\0") || id.starts_with(b"Exif\0\0")));
+    result.invalid_for_text_reload = jpeg || (had_errors && (enc == UTF_16LE || enc == UTF_16BE));
+    result
 }
 
 fn loaded_from(
@@ -285,6 +297,7 @@ fn loaded_from(
         has_bom,
         binary,
         binary_hint: binary,
+        invalid_for_text_reload: false,
         large: len > LARGE_FILE_THRESHOLD,
         too_large: len > READ_ONLY_THRESHOLD,
         mtime_ms,
@@ -300,27 +313,40 @@ pub(crate) fn load_text(path: &Path) -> IdeResult<LoadedText> {
 /// [`load_text`] resolved against the configured encoding; see [`Fallback`].
 pub(crate) fn load_text_with_fallback(path: &Path, fallback: Option<Fallback<'_>>) -> IdeResult<LoadedText> {
     let (bytes, mtime_ms) = read_to_open(path)?;
-    let (hash, len) = (blake3::hash(&bytes), bytes.len() as u64);
     let bytes = match plain_utf8(bytes) {
         Ok(text) => {
             let enc = match resolve(&text, UTF_8, false, false, fallback) {
                 Resolution::Relabel(fallback) => fallback,
                 _ => UTF_8,
             };
-            return Ok(loaded_from(hash, len, text, enc, false, false, mtime_ms));
+            return Ok(loaded_from(
+                blake3::hash(text.as_bytes()),
+                text.len() as u64,
+                text,
+                enc,
+                false,
+                false,
+                mtime_ms,
+            ));
         }
         Err(bytes) => bytes,
     };
-    let (mut text, mut enc, has_bom, binary) = decode(&bytes);
+    Ok(loaded_with_fallback(&bytes, fallback, mtime_ms))
+}
+
+fn loaded_with_fallback(bytes: &[u8], fallback: Option<Fallback<'_>>, mtime_ms: f64) -> LoadedText {
+    let (mut text, mut enc, has_bom, binary, mut had_errors) = decode_checked(bytes);
     match resolve(&text, enc, has_bom, binary, fallback) {
         Resolution::Keep => {}
         Resolution::Relabel(fallback) => enc = fallback,
         Resolution::Redecode(fallback) => {
-            text = fallback.decode_without_bom_handling(&bytes).0.into_owned();
+            let (decoded, errors) = fallback.decode_without_bom_handling(bytes);
+            text = decoded.into_owned();
+            had_errors = errors;
             enc = fallback;
         }
     }
-    Ok(loaded_from(hash, len, text, enc, has_bom, binary, mtime_ms))
+    loaded(bytes, text, enc, has_bom, binary, mtime_ms, had_errors)
 }
 
 /// Bounded disk snapshots for background consumers that share editor decoding.
@@ -344,19 +370,11 @@ pub(crate) fn load_text_bounded(
     if bytes.len() > max_bytes {
         return Err(IdeError::invalid("document is too large"));
     }
-    let (mut text, mut enc, has_bom, binary) = decode(&bytes);
-    match resolve(&text, enc, has_bom, binary, fallback) {
-        Resolution::Keep => {}
-        Resolution::Relabel(fallback) => enc = fallback,
-        Resolution::Redecode(fallback) => {
-            text = fallback.decode_without_bom_handling(&bytes).0.into_owned();
-            enc = fallback;
-        }
-    }
-    if text.len() > max_bytes {
+    let result = loaded_with_fallback(&bytes, fallback, mtime_ms(&meta));
+    if result.text.len() > max_bytes {
         return Err(IdeError::invalid("decoded document is too large"));
     }
-    Ok(loaded(&bytes, text, enc, has_bom, binary, mtime_ms(&meta)))
+    Ok(result)
 }
 
 /// Loads `path` decoded as `encoding` (a WHATWG label) instead of detecting it
@@ -369,10 +387,10 @@ pub(crate) fn load_text_as(path: &Path, encoding: &str) -> IdeResult<LoadedText>
         Some((bom_enc, len)) if bom_enc == enc => (&bytes[len..], true),
         _ => (&bytes[..], false),
     };
-    let (text, _) = enc.decode_without_bom_handling(body);
+    let (text, had_errors) = enc.decode_without_bom_handling(body);
     let binary_hint =
         if enc == UTF_16LE || enc == UTF_16BE { !has_bom && text.contains('\0') } else { looks_binary(&bytes) };
-    let mut result = loaded(&bytes, text.into_owned(), enc, has_bom, false, mtime_ms);
+    let mut result = loaded(&bytes, text.into_owned(), enc, has_bom, false, mtime_ms, had_errors);
     result.binary_hint = binary_hint;
     Ok(result)
 }

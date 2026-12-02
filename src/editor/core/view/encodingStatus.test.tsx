@@ -151,6 +151,27 @@ it("offers ISO-8859-15, the Latin-9 encoding of legacy Western European projects
   view.unmount();
 });
 
+it("shows the reload rejection in the active language", async () => {
+  const { setLocale, _resetI18nForTests } = await import("@/platform/i18n");
+  await setLocale("zh-TW");
+  setEncoding.mockRejectedValue(new Error("The file on disk looks binary. The editor kept your text."));
+  const view = openPicker(meta({ path: "/p/messages.properties", readOnly: false }));
+  try {
+    choose("GBK");
+    fireEvent.click(button("重新載入"));
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith({
+        level: "error",
+        title: "無法使用該編碼重新載入",
+        body: "磁碟上的檔案可能是二進位檔案。編輯器已保留原有文字。",
+      }),
+    );
+  } finally {
+    view.unmount();
+    _resetI18nForTests();
+  }
+});
+
 describe("remembering the chosen encoding", () => {
   const pick = (action: "Reload" | "Convert") => {
     const view = openPicker(meta({ path: "/p/Main.java", readOnly: false }));
