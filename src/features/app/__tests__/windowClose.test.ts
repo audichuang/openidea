@@ -514,10 +514,8 @@ describe("quitting from outside the window", () => {
     expect(ipc.commands.appCancelQuit).not.toHaveBeenCalled();
   });
 
-  // A window that passed its checks waits at the barrier while a peer asks; an edit made then
-  // would close without being asked about, so the page takes no input until the batch decides.
-  // jsdom does not implement inert, so these check the attribute; WebKit/Chromium block input with it.
-  describe("waiting at the close barrier", () => {
+  // The barrier freezes are tested above; a window that waits for the prompt turn freezes too.
+  describe("waiting for the prompt turn", () => {
     const inert = () => document.body.hasAttribute("inert");
     let inertWhileWaiting: boolean | undefined;
     beforeEach(() => {
@@ -528,64 +526,6 @@ describe("quitting from outside the window", () => {
         hasDocumentWindows: false,
         batch: true,
       });
-    });
-
-    let keysWhileWaiting: number | undefined;
-    function waitAt(result: () => Promise<boolean>) {
-      keysWhileWaiting = undefined;
-      vi.mocked(ipc.commands.windowReadyToClose).mockImplementationOnce(async () => {
-        inertWhileWaiting = inert();
-        keysWhileWaiting = keydowns();
-        return result();
-      });
-    }
-    // Editor keymaps (Backspace, Enter) and shortcuts run on keydown, which inert does not stop.
-    function keydowns() {
-      let seen = 0;
-      const count = () => seen++;
-      document.body.addEventListener("keydown", count);
-      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
-      document.body.removeEventListener("keydown", count);
-      return seen;
-    }
-
-    it("freezes the page and leaves it frozen as the window closes", async () => {
-      waitAt(async () => true);
-      const prevented = await close({});
-      expect(inertWhileWaiting).toBe(true);
-      expect(keysWhileWaiting).toBe(0);
-      expect(prevented).not.toHaveBeenCalled();
-      expect(inert()).toBe(true);
-    });
-
-    it("unfreezes and refocuses when a peer cancels the batch", async () => {
-      const input = document.createElement("textarea");
-      document.body.append(input);
-      input.focus();
-      waitAt(async () => {
-        expect(document.activeElement).not.toBe(input);
-        return false;
-      });
-      const prevented = await close({});
-      expect(inertWhileWaiting).toBe(true);
-      expect(keysWhileWaiting).toBe(0);
-      expect(prevented).toHaveBeenCalledOnce();
-      expect(inert()).toBe(false);
-      expect(keydowns()).toBe(1);
-      expect(document.activeElement).toBe(input);
-      expect(ipc.commands.appCancelQuit).not.toHaveBeenCalled();
-      input.remove();
-    });
-
-    it("unfreezes when waiting fails", async () => {
-      waitAt(async () => {
-        throw new Error("ipc down");
-      });
-      const prevented = await close({});
-      expect(inertWhileWaiting).toBe(true);
-      expect(prevented).toHaveBeenCalledOnce();
-      expect(inert()).toBe(false);
-      expect(ipc.commands.appCancelQuit).toHaveBeenCalledOnce();
     });
 
     it("freezes the page while waiting for the prompt turn", async () => {
