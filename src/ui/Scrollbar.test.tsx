@@ -114,6 +114,33 @@ describe("Scrollbar", () => {
     expect(thumb.style.height).toBe("32px");
   });
 
+  it("moves the thumb on scroll without remeasuring or moving the track (fork)", () => {
+    const { getByTestId, container } = render(<Harness onScroll={() => {}} />);
+    const scroller = getByTestId("scroller");
+    const height = vi.fn(() => 100);
+    const content = vi.fn(() => 1000);
+    let top = 0;
+    Object.defineProperties(scroller, {
+      clientHeight: { get: height },
+      scrollHeight: { get: content },
+      scrollTop: { get: () => top, set: (v: number) => (top = v) },
+    });
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    const thumb = container.querySelector<HTMLElement>("[aria-hidden]")!.firstElementChild as HTMLElement;
+    expect(thumb.style.transform).toBe("translateY(0px)");
+    height.mockClear();
+    content.mockClear();
+    top = 450;
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(thumb.style.transform).toBe("translateY(34px)");
+    expect(height).not.toHaveBeenCalled();
+    expect(content).not.toHaveBeenCalled();
+  });
+
   it("uses the last pointer move per frame and flushes it on release", async () => {
     const onScroll = vi.fn();
     const { getByTestId, container } = render(<Harness onScroll={onScroll} />);
