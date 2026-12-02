@@ -144,6 +144,21 @@ fn wait_until_tabbable(app: &AppHandle, members: &[String], anchor: &str) -> Ide
     crate::macos::wait_until_tabbable(members, &anchor)
 }
 
+/// macOS, main thread, `label` focused: when AppKit showed its tab without `select` (the Window
+/// menu), the group's selection follows, as it is saved and decides which tab a close hides.
+#[cfg(target_os = "macos")]
+pub fn focused(app: &AppHandle, label: &str) {
+    let state = app.state::<WindowsState>();
+    // A late focus of a tab `select` has already left is not the shown one.
+    if state.quitting() || !app.get_webview_window(label).is_some_and(|w| crate::macos::shown_tab(&w)) {
+        return;
+    }
+    if state.groups.lock().shown(label) {
+        changed(app);
+        app.state::<AppState>().sink.emit(IdeEvent::WindowFullscreenChanged);
+    }
+}
+
 pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
     #[cfg(target_os = "macos")]
     wait_until_tabbable(app, &[new_window.to_owned()], anchor)?;
