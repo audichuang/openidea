@@ -123,17 +123,30 @@ export function revisionFileDiff(
 /** Matches no branch name (git refuses NUL in ref names). */
 const NO_REMOTES: ReadonlySet<string> = new Set(["\0"]);
 
+let lastGitRoots: readonly string[] = [];
+
+/** Git Graph reads Git repositories only, not a project's Subversion working copies; stable while unchanged. */
+function gitRoots(s: ReturnType<typeof useVcs.getState>): readonly string[] {
+  const git = s.roots.filter((root) => (s.kinds[root] ?? "git") === "git");
+  if (git.length === s.roots.length) return s.roots;
+  if (git.length !== lastGitRoots.length || git.some((root, i) => root !== lastGitRoots[i])) lastGitRoots = git;
+  return lastGitRoots;
+}
+
 export function createGitGraphBridge(): GitGraphBridge {
   return {
     state() {
       const s = useVcs.getState();
-      return { roots: s.roots, repo: s.repo, heads: s.heads, operations: s.operations, version: s.version };
+      const roots = gitRoots(s);
+      const repo = s.repo && roots.includes(s.repo) ? s.repo : (roots[0] ?? null);
+      return { roots, repo, heads: s.heads, operations: s.operations, version: s.version };
     },
     subscribe(listener) {
       return useVcs.subscribe((s, prev) => {
         if (
           s.version !== prev.version ||
           s.roots !== prev.roots ||
+          s.kinds !== prev.kinds ||
           s.repo !== prev.repo ||
           s.heads !== prev.heads ||
           s.operations !== prev.operations

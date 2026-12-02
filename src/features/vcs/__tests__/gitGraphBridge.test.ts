@@ -176,6 +176,14 @@ describe("git graph bridge", () => {
     off();
   });
 
+  it("leaves Subversion working copies out of the repositories it offers", () => {
+    useVcs.setState({ roots: ["/svn", REPO], repo: "/svn", kinds: { "/svn": "subversion", [REPO]: "git" } });
+    const first = bridge().state();
+    expect(first).toMatchObject({ roots: [REPO], repo: REPO });
+    useVcs.setState({ kinds: { "/svn": "subversion", [REPO]: "git" } });
+    expect(bridge().state().roots).toBe(first.roots);
+  });
+
   it("lays out a branch and merge with one colour per branch line", () => {
     // a ← merge of b (main line) and c (side branch), both from d.
     const commits = [commit("a", ["b", "c"]), commit("b", ["d"]), commit("c", ["d"]), commit("d", [])];
