@@ -573,6 +573,24 @@ describe("quitting from outside the window", () => {
       expect(ipc.commands.appCancelQuit).toHaveBeenCalledOnce();
     });
 
+    it("are asked about in a window raised again after its close hid it", async () => {
+      vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+        quitting: false,
+        windows: 2,
+        hasDocumentWindows: false,
+        batch: false,
+      });
+      native.order = [];
+      deps.ask = vi.fn(async () => {
+        native.order.push("ask");
+        return { button: "cancel", checked: false };
+      });
+      const prevented = await close({});
+      expect(native.order.slice(0, 4)).toEqual(["unminimize", "show", "setFocus", "ask"]);
+      expect(prevented).toHaveBeenCalledOnce();
+      expect(ipc.commands.windowGroupCancelClose).toHaveBeenCalled();
+    });
+
     it("are saved before the window closes", async () => {
       deps.ask = vi.fn(async () => ({ button: "save", checked: false }));
       deps.saveAll = vi.fn(async () => {
