@@ -514,8 +514,10 @@ describe("quitting from outside the window", () => {
     expect(ipc.commands.appCancelQuit).not.toHaveBeenCalled();
   });
 
-  // The barrier freezes are tested above; a window that waits for the prompt turn freezes too.
-  describe("waiting for the prompt turn", () => {
+  // A window that passed its checks waits at the barrier while a peer asks; an edit made then
+  // would close without being asked about, so the page takes no input until the batch decides.
+  // jsdom does not implement inert, so these check the attribute; WebKit/Chromium block input with it.
+  describe("waiting at the close barrier", () => {
     const inert = () => document.body.hasAttribute("inert");
     let inertWhileWaiting: boolean | undefined;
     beforeEach(() => {
@@ -526,6 +528,24 @@ describe("quitting from outside the window", () => {
         hasDocumentWindows: false,
         batch: true,
       });
+    });
+
+    function waitAt(result: () => Promise<boolean>) {
+      vi.mocked(ipc.commands.windowReadyToClose).mockImplementationOnce(async () => {
+        inertWhileWaiting = inert();
+        return result();
+      });
+    }
+
+    it("unfreezes when waiting fails", async () => {
+      waitAt(async () => {
+        throw new Error("ipc down");
+      });
+      const prevented = await close({});
+      expect(inertWhileWaiting).toBe(true);
+      expect(prevented).toHaveBeenCalledOnce();
+      expect(inert()).toBe(false);
+      expect(ipc.commands.appCancelQuit).toHaveBeenCalledOnce();
     });
 
     it("freezes the page while waiting for the prompt turn", async () => {
