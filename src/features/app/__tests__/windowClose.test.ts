@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { render } from "@testing-library/react";
+import { createElement } from "react";
+import { Dialog } from "@/ui/Dialog";
 import * as ipc from "@/platform/ipc";
 import * as keymap from "@/platform/keymap";
 import { useProject } from "@/platform/project";
@@ -6,6 +9,7 @@ import { disableRemote, enableRemote } from "@/platform/remote";
 import * as services from "@/workbench/contributions";
 import type { MessageRequest as PromptRequest } from "@/workbench/messages";
 import { installCloseGuard, quitApp, type CloseDeps } from "../closeGuard";
+import { forkFrozenKeys } from "../forkFrozenKeys";
 
 const native = vi.hoisted(() => ({
   close: undefined as ((event: { preventDefault: () => void }) => Promise<void>) | undefined,
@@ -65,6 +69,25 @@ beforeEach(() => {
     onSaveFailed: vi.fn(),
   };
 });
+
+// Fork (`forkFrozenKeys`): an open Dialog takes an Enter aimed at the body and runs its default button.
+function renderDeleteDialog() {
+  const onDefault = vi.fn();
+  const view = render(
+    createElement(Dialog, {
+      open: true,
+      onClose: () => {},
+      title: "Delete",
+      buttons: [{ label: "Delete", role: "default", onClick: onDefault }],
+      children: "Delete the selected files?",
+    }),
+  );
+  const pressEnter = () => {
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    return onDefault.mock.calls.length > 0;
+  };
+  return { view, pressEnter };
+}
 
 afterEach(() => {
   // A window that closes stays frozen until it is destroyed.
@@ -155,13 +178,17 @@ describe("native window close", () => {
     let releasePeer!: (proceed: boolean) => void;
     vi.mocked(ipc.commands.windowBeginPrompt).mockReturnValue(new Promise((resolve) => (releasePeer = resolve)));
 
+    const dialog = renderDeleteDialog();
     const closing = close({});
     await vi.waitFor(() => expect(ipc.commands.windowBeginPrompt).toHaveBeenCalledOnce());
     const inertWhileWaiting = document.body.hasAttribute("inert");
+    const actedWhileWaiting = dialog.pressEnter();
 
     releasePeer(true);
     await closing;
+    dialog.view.unmount();
     expect(inertWhileWaiting).toBe(true);
+    expect(actedWhileWaiting).toBe(false);
     expect(document.body.hasAttribute("inert")).toBe(false);
   });
 
@@ -324,6 +351,7 @@ describe("quitting from outside the window", () => {
       resumeKeys.mock.calls.length === 0;
     let frozenWhileWaiting: boolean | undefined;
     beforeEach(() => {
+      forkFrozenKeys.upstream = true; // upstream's freezeInput alone
       frozenWhileWaiting = undefined;
       vi.spyOn(keymap, "suspendKeyboardDispatch").mockReturnValue(resumeKeys);
       vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
@@ -332,6 +360,9 @@ describe("quitting from outside the window", () => {
         hasDocumentWindows: false,
         batch: true,
       });
+    });
+    afterEach(() => {
+      forkFrozenKeys.upstream = false;
     });
     function waitAt(result: () => Promise<boolean>) {
       vi.mocked(ipc.commands.windowReadyToClose).mockImplementationOnce(async () => {
@@ -400,6 +431,19 @@ describe("quitting from outside the window", () => {
       expect(frozenWhileWaiting).toBe(true);
       // Only the Enter pressed after the batch was cancelled reaches the dialog.
       expect(onDelete).toHaveBeenCalledOnce();
+    });
+
+    it("keeps a dialog left open from acting on Enter while the window waits (fork)", async () => {
+      forkFrozenKeys.upstream = false;
+      const dialog = renderDeleteDialog();
+      let acted: boolean | undefined;
+      waitAt(async () => {
+        acted = dialog.pressEnter();
+        return true;
+      });
+      await close({});
+      dialog.view.unmount();
+      expect(acted).toBe(false);
     });
 
     it.each([
