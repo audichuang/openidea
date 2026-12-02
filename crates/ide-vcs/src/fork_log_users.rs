@@ -1,7 +1,7 @@
 //! Fork-owned: the Git Log author filter's user list (`Repo::log_users`), cached per state of
 //! the refs instead of reading all history each time the filter opens.
 //!
-//! The list is every `author <email>` reachable from `--all`. The cache key is the set of
+//! The list is every mailmap-mapped `author <email>` reachable from `--all`. The cache key is the set of
 //! commits `--all` starts from (`rev-list --all --no-walk`, the same refs, HEADs of other
 //! worktrees included). When the refs move but every old start stays reachable (a commit,
 //! a fetch), only the new commits are read and added.
@@ -19,6 +19,8 @@ struct Entry {
     shallow: Vec<gix::ObjectId>,
     /// Replace refs and grafts rewrite parents without moving a ref.
     rewrites: String,
+    /// `.mailmap` maps the listed identities (`%aN <%aE>`, as upstream's `log_users`).
+    mailmap: Option<blake3::Hash>,
     users: BTreeSet<String>,
 }
 
@@ -81,11 +83,13 @@ pub(crate) fn log_users(r: &Repo, git_dir: &std::path::Path) -> IdeResult<Vec<St
         .map(|ids| ids.iter().copied().collect())
         .unwrap_or_default();
     shallow.sort_unstable();
+    // shortcut: only the work tree's `.mailmap`, not `mailmap.file`/`mailmap.blob`; add them if a user sets those.
+    let mailmap = std::fs::read(root.join(".mailmap")).ok().map(|bytes| blake3::hash(&bytes));
     let key = (git_dir.to_path_buf(), crate::execution_allowed());
     let previous = {
         let cache = cache().lock().unwrap_or_else(|p| p.into_inner());
         match cache.get(&key) {
-            Some(entry) if entry.shallow != shallow => None,
+            Some(entry) if entry.shallow != shallow || entry.mailmap != mailmap => None,
             Some(entry) if entry.tips == tips && entry.rewrites == rewrites => {
                 return Ok(entry.users.iter().cloned().collect());
             }
@@ -106,7 +110,7 @@ pub(crate) fn log_users(r: &Repo, git_dir: &std::path::Path) -> IdeResult<Vec<St
         if lost.is_ok_and(|out| out.stdout_str().trim() == "0") {
             let added = cli::run(
                 root,
-                &["log", "--format=%an <%ae>", "--stdin"],
+                &["log", "--format=%aN <%aE>", "--stdin"],
                 Some(format!("{new}--not\n{old}").as_bytes()),
             )?;
             add_users(&added.stdout_str(), &mut old_users);
@@ -121,7 +125,7 @@ pub(crate) fn log_users(r: &Repo, git_dir: &std::path::Path) -> IdeResult<Vec<St
             if !tips.is_empty() {
                 let stdin: String = tips.iter().map(|tip| format!("{tip}\n")).collect();
                 add_users(
-                    &cli::run(root, &["log", "--format=%an <%ae>", "--stdin"], Some(stdin.as_bytes()))?.stdout_str(),
+                    &cli::run(root, &["log", "--format=%aN <%aE>", "--stdin"], Some(stdin.as_bytes()))?.stdout_str(),
                     &mut all,
                 );
             }
@@ -129,6 +133,6 @@ pub(crate) fn log_users(r: &Repo, git_dir: &std::path::Path) -> IdeResult<Vec<St
         }
     };
     let list = users.iter().cloned().collect();
-    cache().lock().unwrap_or_else(|p| p.into_inner()).insert(key, Entry { tips, shallow, rewrites, users });
+    cache().lock().unwrap_or_else(|p| p.into_inner()).insert(key, Entry { tips, shallow, rewrites, mailmap, users });
     Ok(list)
 }
