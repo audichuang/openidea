@@ -247,6 +247,9 @@ pub async fn refactor_undo_file_move(host: &Host, window: &str, id: u32) -> IdeR
         let outcome = p.moves.undo(&p.documents, id)?;
         // The moves made to take them back (`from` is where the refactoring put the file).
         record_moves(&p, &pairs(&outcome.moves));
+        if let Err(e) = p.history.follow_moves(&outcome.moves) {
+            tracing::warn!("local history: {e}");
+        }
         Ok(outcome)
     })
     .await?;
