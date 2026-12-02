@@ -110,9 +110,16 @@ pub fn saved(state: &Value) -> HashMap<String, Frame> {
 
 /// Writes `frames` over the size and position of the windows window-state saved; other fields and
 /// labels without a frame are kept. `prev_x` / `prev_y` (where a zoomed window is restored) take
-/// the same position, since a frame is only kept while the window is not zoomed.
-pub fn patch(state: &mut Value, frames: &HashMap<String, Frame>) {
+/// the same position, since a frame is only kept while the window is not zoomed. A label window-state
+/// never tracked that it should (`tracked`: a window built as a new tab, which window-state skips,
+/// later moved to a window of its own) is added with window-state's defaults.
+pub fn patch(state: &mut Value, frames: &HashMap<String, Frame>, tracked: impl Fn(&str) -> bool) {
     let Some(windows) = state.as_object_mut() else { return };
+    for label in frames.keys().filter(|label| tracked(label)) {
+        windows.entry(label.clone()).or_insert_with(
+            || serde_json::json!({ "maximized": false, "visible": true, "decorated": true, "fullscreen": false }),
+        );
+    }
     for (label, s) in windows.iter_mut() {
         let (Some(frame), Some(s)) = (frames.get(label), s.as_object_mut()) else { continue };
         s.insert("width".into(), frame.width.into());
@@ -216,7 +223,7 @@ mod runtime {
     fn persist(app: &AppHandle) {
         let Some(path) = path(app) else { return };
         let Some(mut state) = read(&path) else { return };
-        patch(&mut state, &app.state::<Frames>().0.lock());
+        patch(&mut state, &app.state::<Frames>().0.lock(), crate::windows::keeps_window_state);
         let written = serde_json::to_vec_pretty(&state)
             .map_err(|e| ide_core::IdeError::internal(e.to_string()))
             .and_then(|bytes| ide_vfs::write_atomic(&path, &bytes));
@@ -354,7 +361,7 @@ mod tests {
     fn keeps_a_zoomed_windows_restore_position() {
         let mut state = state();
         let frames = saved(&state);
-        patch(&mut state, &frames);
+        patch(&mut state, &frames, |_| true);
         assert_eq!((state["window-2"]["prev_x"].as_i64(), state["window-2"]["prev_y"].as_i64()), (Some(10), Some(10)));
     }
 
@@ -362,7 +369,7 @@ mod tests {
     fn patches_only_known_frames() {
         let mut state = state();
         let frames = HashMap::from([("main".to_owned(), NORMAL), ("window-9".to_owned(), NORMAL)]);
-        patch(&mut state, &frames);
+        patch(&mut state, &frames, |label| label != "window-9");
         assert_eq!(
             state["main"],
             json!({ "width": 1200, "height": 800, "x": 100, "y": 80, "prev_x": 100, "prev_y": 80,
@@ -370,5 +377,17 @@ mod tests {
         );
         assert_eq!(state["window-2"], self::state()["window-2"]);
         assert_eq!(state.get("window-9"), None);
+    }
+
+    // A window opened as a new tab: window-state saved nothing for its label.
+    #[test]
+    fn adds_a_tracked_window_window_state_skipped() {
+        let mut state = state();
+        patch(&mut state, &HashMap::from([("window-9".to_owned(), NORMAL)]), |_| true);
+        assert_eq!(
+            state["window-9"],
+            json!({ "width": 1200, "height": 800, "x": 100, "y": 80, "prev_x": 100, "prev_y": 80,
+                    "maximized": false, "visible": true, "decorated": true, "fullscreen": false })
+        );
     }
 }
