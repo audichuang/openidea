@@ -295,12 +295,20 @@ impl LogIndex {
         id: ObjectId,
         matches: impl FnOnce(&str, &str) -> bool,
     ) -> IdeResult<bool> {
-        if let Some(commit) = self.memory.get(&id) {
-            return Ok(matches(&commit.author, &commit.email));
-        }
-        let commit = repo.find_commit(id).map_err(gx)?;
-        let author = commit.author().map_err(gx)?;
-        Ok(matches(&author.name.to_str_lossy(), &author.email.to_str_lossy()))
+        let raw;
+        let (name, email) = match self.memory.get(&id) {
+            Some(commit) => (commit.author.as_bytes().as_bstr(), commit.email.as_bytes().as_bstr()),
+            None => {
+                raw = repo.find_commit(id).map_err(gx)?;
+                let author = raw.author().map_err(gx)?;
+                (author.name, author.email)
+            }
+        };
+        // The same `.mailmap` mapping as `mailmapped`, so the filter matches the authors the Log lists.
+        Ok(match self.mailmap.try_resolve(gix::actor::SignatureRef { name, email, time: "" }) {
+            Some(mapped) => matches(&to_string(mapped.name.as_bstr()), &to_string(mapped.email.as_bstr())),
+            None => matches(&name.to_str_lossy(), &email.to_str_lossy()),
+        })
     }
 
     pub fn get(&mut self, repo: &gix::Repository, id: ObjectId) -> IdeResult<Arc<Commit>> {
