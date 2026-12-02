@@ -68,8 +68,10 @@ colours and metrics).
   keep the diff focused, short plain description, and a **How it was verified** section with commands run,
   results and, when the change alters what users see, before/after screenshots (not for UI removed along
   with a feature, copy-only or non-visual changes).
-- Merge only when the user said to merge that work, after Fork CI is green; otherwise leave the PR open
-  (`FORK.md` Red lines; auto-merge is off).
+- Merge without asking once Fork CI is green and you, the main-line agent, have reviewed the change and agree
+  with it (the user's call, 2026-12-02); ask the advisor first for anything beyond docs or a small fix. Ask the
+  user only when the change adds or alters a feature or behaviour they have to confirm (a product call,
+  something they need to try), and leave that PR open until they answer (`FORK.md` Red lines; auto-merge is off).
 - The fork has no `planned` or `needs-decision` labels: ask the user about an unclear product call instead.
 
 ## Checks
