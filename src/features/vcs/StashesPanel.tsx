@@ -64,11 +64,13 @@ export function StashesPanel({ orientation = "vertical" }: { orientation?: "vert
   const selectedStash = selection && !isGroup(selection) ? selection : null;
   const selectedIdentity = selectedStash && stashIdentity(selectedStash);
   const matching = selectedIdentity ? stashes.filter((entry) => stashIdentity(entry) === selectedIdentity) : [];
-  const current = selectedGroup
-    ? undefined
-    : (matching.find((entry) => entry.index === selectedStash?.index) ??
-      matching[0] ??
-      stashes.find((entry) => !groups.length || !entry.repo || !collapsed.has(entry.repo)));
+  // Fork (#374): a selected stash that a refresh removed takes no actions until another is selected.
+  const current =
+    selectedGroup || (selectedStash && !matching.length)
+      ? undefined
+      : (matching.find((entry) => entry.index === selectedStash?.index) ??
+        matching[0] ??
+        stashes.find((entry) => !groups.length || !entry.repo || !collapsed.has(entry.repo)));
   const selectedNode = selectedGroup ?? current;
   const selected = useMemo(() => new Set(selectedNode ? [nodeKey(selectedNode)] : []), [selectedNode]);
 
@@ -117,10 +119,11 @@ export function StashesPanel({ orientation = "vertical" }: { orientation?: "vert
         aria-label="Stashes"
         className={styles.stashList}
         empty={
+          // Fork (#374): a refresh of the same repositories keeps showing their empty list.
           <span className={styles.empty}>
             {allUnavailable
               ? tx(unavailableRoots.length > 1 ? "Repositories are unavailable" : "Repository is unavailable")
-              : loaded
+              : loaded || sameProject
                 ? (result?.error ?? tx("No stashes"))
                 : tx("Loading…")}
           </span>
