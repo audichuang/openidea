@@ -237,6 +237,9 @@ pub struct LoadedText {
     /// read as the content hash, before any properties escape expansion.
     #[serde(skip)]
     pub binary_hint: bool,
+    /// fork: a JPEG signature or a lossy UTF-16 decode prevents adopting replacement bytes as text.
+    #[serde(skip)]
+    pub invalid_for_text_reload: bool,
     /// File exceeds the code insight limit for this load.
     #[specta(optional)]
     pub large: bool,
