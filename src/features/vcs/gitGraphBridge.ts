@@ -123,10 +123,10 @@ export function revisionFileDiff(
 /** Matches no branch name (git refuses NUL in ref names). */
 const NO_REMOTES: ReadonlySet<string> = new Set(["\0"]);
 
-let lastGitRoots: readonly string[] = [];
+let lastGitRoots: string[] = [];
 
 /** Git Graph reads Git repositories only, not a project's Subversion working copies; stable while unchanged. */
-function gitRoots(s: ReturnType<typeof useVcs.getState>): readonly string[] {
+function gitRoots(s: ReturnType<typeof useVcs.getState>): string[] {
   const git = s.roots.filter((root) => (s.kinds[root] ?? "git") === "git");
   if (git.length === s.roots.length) return s.roots;
   if (git.length !== lastGitRoots.length || git.some((root, i) => root !== lastGitRoots[i])) lastGitRoots = git;
