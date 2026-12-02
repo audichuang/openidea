@@ -1678,7 +1678,7 @@ export async function pushTargets(targets: readonly RemoteTarget<PushOp>[]): Pro
     const rejected = (await Promise.all(failures.map(rejectedTrackedPush))).filter((r) => r !== null);
     if (rejected.length !== failures.length || attempt >= MAX_PUSH_ATTEMPTS)
       return pushFailed(failures, targets.length, rejected.length === failures.length, pushed);
-    const roots = gitRepos();
+    const roots = [...new Set(targets.map((target) => target.repo))];
     // oxlint-disable-next-line no-await-in-loop -- the recovery choice is a user dialog that depends on the inspected rejections
     const choice: UpdateMethod | "force" | null = method ?? (await choosePushRecovery(rejected, roots));
     if (useProject.getState().project !== project) return false;
@@ -1748,7 +1748,7 @@ async function choosePushRecovery(
   if (git.autoUpdateOnPushRejected) return git.updateMethod;
   const merges = (await Promise.all(roots.map(hasOutgoingMerges))).some(Boolean);
   const { repo, source: branch, divergence } = rejections[0]!;
-  const name = repo && roots.length > 1 ? repoName(repo) : null;
+  const name = repo && allRepos().length > 1 ? repoName(repo) : null;
   const sharedBranch = rejections.every(({ source }) => source === branch);
   const rejected =
     rejections.length === 1
