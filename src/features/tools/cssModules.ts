@@ -15,6 +15,7 @@ import { confirm } from "@/workbench/messages";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { promptInstall } from "./missing";
 import { installTool, refreshTools, toolByName, useTools } from "./store";
+import { forkCssModulesSave } from "./forkCssModulesSave";
 
 const TOOL = "css-modules-kit";
 const OPTION = '"cmkOptions": { "enabled": true }';
@@ -189,14 +190,19 @@ async function insertOption(tsconfig: string): Promise<boolean> {
         }),
       );
     } else if (state !== "enabled") return false;
-    // Guarded like an autosave: another program's change to tsconfig.json on disk is kept.
-    if (await call(commands.docAutosave(doc.id))) return true;
-    // Refused: the editor keeps the buffer (the option and any earlier unsaved text) open without
-    // a tab, as it does any unsaved file, before this reference goes; Save All still covers it.
-    await attachDocument(tsconfig)
-      .then((kept) => kept.release())
-      .catch(() => {});
-    return false;
+    if (forkCssModulesSave.upstream) {
+      // Guarded like an autosave: another program's change to tsconfig.json on disk is kept.
+      if (await call(commands.docAutosave(doc.id))) return true;
+      // Refused: the editor keeps the buffer (the option and any earlier unsaved text) open without
+      // a tab, as it does any unsaved file, before this reference goes; Save All still covers it.
+      await attachDocument(tsconfig)
+        .then((kept) => kept.release())
+        .catch(() => {});
+      return false;
+    }
+    // Fork (#291): the guarded save, which never writes over a tsconfig.json changed on disk.
+    const { ipcBackend } = await import("@/editor/core/backend");
+    return await ipcBackend.autosave!(doc.id);
   } catch {
     return false;
   } finally {
