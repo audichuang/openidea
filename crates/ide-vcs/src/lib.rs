@@ -1084,6 +1084,7 @@ pub use lfs::LfsStatus;
 pub use submodules::SubmoduleRollbackSource;
 /// Fork-owned: the Git Graph view's extra queries and operations.
 pub mod fork_graph;
+mod fork_log_users;
 mod text_encoding;
 mod write;
 
@@ -1514,17 +1515,7 @@ impl Repo {
     }
     pub fn log_users(&self) -> IdeResult<Vec<String>> {
         let _scope = self.execution_scope();
-        // `%aN <%aE>`: the User filter lists mailmap-mapped identities, so one canonical entry
-        // covers all name variants of the same person.
-        let out = cli::run(self.root(), &["log", "--all", "--format=%aN <%aE>"], None)?;
-        Ok(out
-            .stdout_str()
-            .lines()
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect())
+        fork_log_users::log_users(self, &self.git_dir)
     }
     pub fn log_details(&self, revision: &str) -> IdeResult<LogDetails> {
         self.log_details_cancellable(revision, &CancellationToken::new())
