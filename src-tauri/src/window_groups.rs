@@ -132,16 +132,27 @@ fn native_select(app: &AppHandle, group: &Group, to: &WebviewWindow) -> IdeResul
     let members = group.members.iter().filter_map(|m| app.get_webview_window(m)).collect();
     let anchor = app.get_webview_window(&group.selected).unwrap_or_else(|| to.clone());
     to.unminimize().map_err(|e| IdeError::internal(e.to_string()))?;
-    crate::macos::sync_tab_group(members, &anchor, to).map_err(|e| IdeError::internal(e.to_string()))
+    crate::macos::sync_tab_group(members, &anchor, to)
+}
+
+/// Waits until `members` can join `anchor`'s native tab group; checked before the model changes, so
+/// a refusal leaves the groups as they were.
+#[cfg(target_os = "macos")]
+fn wait_until_tabbable(app: &AppHandle, members: &[String], anchor: &str) -> IdeResult<()> {
+    let Some(anchor) = app.get_webview_window(anchor) else { return Ok(()) };
+    let members = members.iter().filter_map(|m| app.get_webview_window(m)).collect();
+    crate::macos::wait_until_tabbable(members, &anchor)
 }
 
 pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
+    #[cfg(target_os = "macos")]
+    wait_until_tabbable(app, &[new_window.to_owned()], anchor)?;
     let state = app.state::<WindowsState>();
     state.groups.lock().join(anchor, new_window)?;
     select(app, anchor, new_window)
 }
 
-pub fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
+pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
     let all_windows = windows::project_window_labels(app);
     let members =
         ide_workspace::window_groups::merge_candidates(&all_windows, caller, |label| is_project_window(app, label));
@@ -149,10 +160,17 @@ pub fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
         return Err(IdeError::invalid("Open at least two project windows to create a window group"));
     }
     // Native fullscreen puts each window in a separate Space; leave it before grouping.
-    for label in &members {
-        if let Some(window) = app.get_webview_window(label) {
-            window.set_fullscreen(false).map_err(|e| IdeError::internal(e.to_string()))?;
+    let windows: Vec<_> = members.iter().filter_map(|label| app.get_webview_window(label)).collect();
+    for window in &windows {
+        window.set_fullscreen(false).map_err(|e| IdeError::internal(e.to_string()))?;
+    }
+    // Leaving starts asynchronously: until it has, the windows still look ready to tab.
+    #[cfg(target_os = "macos")]
+    for _ in 0..crate::macos::TRANSITION_WAIT.as_millis() / 100 {
+        if !crate::macos::in_fullscreen_any_thread(windows.clone()).contains(&true) {
+            break;
         }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     // If a member is currently grouped with a window outside `members` (e.g. a non-project
     // window), separate it from that native/frame group before merging.
@@ -198,6 +216,8 @@ pub fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    wait_until_tabbable(app, &members, caller)?;
     state.groups.lock().merge(members, caller)?;
     select(app, caller, caller)
 }
