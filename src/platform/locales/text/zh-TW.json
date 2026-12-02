@@ -9787,6 +9787,7 @@
   "Path in the destination": "目的地中的路徑",
   "Enter a path inside the destination.": "請輸入目的地內的路徑。",
   "Enter a file path.": "請輸入檔案路徑。",
+  "Move All To…": "全部移到…",
   "Reset Destinations": "重設目的地",
   "Include {name} in the copy": "將 {name} 納入複製",
   "(estimate; some folders not read)": "（估算；部分資料夾未讀取）",

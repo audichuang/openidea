@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ClipPasteFile, ClipScanNode } from "@/bindings";
 import { defaultChecked, graft, pathsToCopy, totals } from "../clipCopyPick";
 import { buildPasteTree } from "../clipPasteTree";
-import { remapsFor } from "../clip";
+import { remapsAll, remapsFor } from "../clip";
 import { chosenFolder, destinationFolder, destinationInput } from "../ClipDestinationDialog";
 
 const file = (path: string, size: number, tokens: number, extra: Partial<ClipScanNode> = {}): ClipScanNode => ({
@@ -94,6 +94,18 @@ describe("paste Change Destination", () => {
       ["src/app/feature/a.ts", "lib/feature/a.ts"],
     ]);
     expect(remapsFor(folder, "")).toContainEqual(["src/app/feature/a.ts", "a.ts"]);
+  });
+
+  it("moves the whole paste under one folder, again from that folder, and never a deletion", () => {
+    const top = [...files, paste("README.md", "README.md", "create", 2)];
+    expect(remapsAll(top, "", "packages/web")).toEqual([
+      ["src/app/feature/a.ts", "packages/web/src/app/feature/a.ts"],
+      ["src/app/feature/sub/b.ts", "packages/web/src/app/feature/sub/b.ts"],
+      ["README.md", "packages/web/README.md"],
+    ]);
+    const moved = [paste("packages/web/README.md", "README.md", "create", 0)];
+    expect(remapsAll(moved, "packages/web", "docs")).toEqual([["README.md", "docs/README.md"]]);
+    expect(remapsAll(moved, "packages/web", "")).toEqual([["README.md", "README.md"]]);
   });
 
   it("reads the typed destination relative to the destination root", () => {
