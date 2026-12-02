@@ -10,6 +10,7 @@ import { disableRemote, enableRemote } from "@/platform/remote";
 import * as services from "@/workbench/contributions";
 import type { MessageRequest as PromptRequest } from "@/workbench/messages";
 import { installCloseGuard, quitApp, type CloseDeps } from "../closeGuard";
+import { forkFrozenKeys } from "../forkFrozenKeys";
 
 const native = vi.hoisted(() => ({
   close: undefined as ((event: { preventDefault: () => void }) => Promise<void>) | undefined,
@@ -289,6 +290,7 @@ describe("quitting from outside the window", () => {
       resumeKeys.mock.calls.length === 0;
     let frozenWhileWaiting: boolean | undefined;
     beforeEach(() => {
+      forkFrozenKeys.upstream = true; // upstream's freezeInput alone
       frozenWhileWaiting = undefined;
       vi.spyOn(keymap, "suspendKeyboardDispatch").mockReturnValue(resumeKeys);
       vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
@@ -297,6 +299,9 @@ describe("quitting from outside the window", () => {
         hasDocumentWindows: false,
         batch: true,
       });
+    });
+    afterEach(() => {
+      forkFrozenKeys.upstream = false;
     });
     function waitAt(result: () => Promise<boolean>) {
       vi.mocked(ipc.commands.windowReadyToClose).mockImplementationOnce(async () => {
@@ -556,12 +561,52 @@ describe("quitting from outside the window", () => {
       });
     });
 
+    let keysWhileWaiting: number | undefined;
     function waitAt(result: () => Promise<boolean>) {
+      keysWhileWaiting = undefined;
       vi.mocked(ipc.commands.windowReadyToClose).mockImplementationOnce(async () => {
         inertWhileWaiting = inert();
+        keysWhileWaiting = keydowns();
         return result();
       });
     }
+    // Editor keymaps (Backspace, Enter) and shortcuts run on keydown, which inert does not stop.
+    function keydowns() {
+      let seen = 0;
+      const count = () => seen++;
+      document.body.addEventListener("keydown", count);
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
+      document.body.removeEventListener("keydown", count);
+      return seen;
+    }
+
+    it("freezes the page and leaves it frozen as the window closes", async () => {
+      waitAt(async () => true);
+      const prevented = await close({});
+      expect(inertWhileWaiting).toBe(true);
+      expect(keysWhileWaiting).toBe(0);
+      expect(prevented).not.toHaveBeenCalled();
+      expect(inert()).toBe(true);
+    });
+
+    it("unfreezes and refocuses when a peer cancels the batch", async () => {
+      const input = document.createElement("textarea");
+      document.body.append(input);
+      input.focus();
+      waitAt(async () => {
+        expect(document.activeElement).not.toBe(input);
+        return false;
+      });
+      const prevented = await close({});
+      expect(inertWhileWaiting).toBe(true);
+      expect(keysWhileWaiting).toBe(0);
+      expect(prevented).toHaveBeenCalledOnce();
+      expect(inert()).toBe(false);
+      expect(keydowns()).toBe(1);
+      expect(document.activeElement).toBe(input);
+      expect(ipc.commands.appCancelQuit).not.toHaveBeenCalled();
+      input.remove();
+    });
 
     it("unfreezes when waiting fails", async () => {
       waitAt(async () => {
@@ -572,6 +617,28 @@ describe("quitting from outside the window", () => {
       expect(prevented).toHaveBeenCalledOnce();
       expect(inert()).toBe(false);
       expect(ipc.commands.appCancelQuit).toHaveBeenCalledOnce();
+    });
+
+    it("keeps a dialog left open from acting on Enter while the window waits", async () => {
+      const onDefault = vi.fn();
+      const view = render(
+        createElement(Dialog, {
+          open: true,
+          onClose: () => {},
+          title: "Delete",
+          buttons: [{ label: "Delete", role: "default", onClick: onDefault }],
+          children: "Delete the selected files?",
+        }),
+      );
+      let acted: boolean | undefined;
+      waitAt(async () => {
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        acted = onDefault.mock.calls.length > 0;
+        return true;
+      });
+      await close({});
+      expect(acted).toBe(false);
+      view.unmount();
     });
 
     it("freezes the page while waiting for the prompt turn", async () => {
