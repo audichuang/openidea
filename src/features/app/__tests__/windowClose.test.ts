@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "@testing-library/react";
 import { createElement } from "react";
 import { Dialog } from "@/ui/Dialog";
+import * as auxWindow from "@/platform/auxWindow";
 import * as ipc from "@/platform/ipc";
 import * as keymap from "@/platform/keymap";
 import { useProject } from "@/platform/project";
@@ -537,6 +538,96 @@ describe("quitting from outside the window", () => {
     expect(asked).toEqual([]);
     expect(native.order).toEqual([]);
     expect(ipc.commands.appCancelQuit).not.toHaveBeenCalled();
+  });
+
+  describe("edits made while waiting at the close barrier", () => {
+    let dirty: number[];
+    const cancelClose = vi.fn();
+    beforeEach(() => {
+      dirty = [];
+      vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+        quitting: true,
+        windows: 2,
+        hasDocumentWindows: false,
+        batch: true,
+      });
+      vi.mocked(services.maybeEditorService).mockReturnValue({
+        forgetSavedTabs: forget,
+        keepSavedTabs: keep,
+        flushSession,
+        dirtyDocumentIds: () => dirty,
+        cancelClose,
+      } as never);
+      // A clean window waits for a peer's prompt; the user types in it meanwhile.
+      vi.mocked(ipc.commands.windowReadyToClose).mockImplementationOnce(async () => {
+        dirty = [7];
+        return true;
+      });
+    });
+
+    it("are asked about, and cancelling keeps the window and cancels the quit", async () => {
+      const prevented = await close({});
+      expect(deps.ask).toHaveBeenCalledOnce();
+      expect(prevented).toHaveBeenCalledOnce();
+      expect(cancelClose).toHaveBeenCalled();
+      expect(ipc.commands.appCancelQuit).toHaveBeenCalledOnce();
+    });
+
+    it("are saved before the window closes", async () => {
+      deps.ask = vi.fn(async () => ({ button: "save", checked: false }));
+      deps.saveAll = vi.fn(async () => {
+        dirty = [];
+      });
+      const prevented = await close({});
+      expect(deps.saveAll).toHaveBeenCalledOnce();
+      expect(ipc.commands.windowReadyToClose).toHaveBeenCalledTimes(2);
+      expect(prevented).not.toHaveBeenCalled();
+    });
+
+    it("do not re-ask about documents the user already chose not to save", async () => {
+      dirty = [7];
+      deps.ask = vi.fn(async () => ({ button: "discard", checked: false }));
+      deps.prepareClose = async () => ({ dirty: 0, discard: vi.fn(), commit: vi.fn(), cancel: vi.fn() });
+      const prevented = await close({});
+      expect(deps.ask).toHaveBeenCalledOnce();
+      expect(prevented).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("auxiliary document windows", () => {
+    beforeEach(() => {
+      vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+        quitting: true,
+        windows: 2,
+        hasDocumentWindows: true,
+        batch: true,
+      });
+    });
+
+    // They ask on their own; without the turn, a clean peer at the barrier times out and closes.
+    it("hold the prompt turn while they ask", async () => {
+      const order: string[] = [];
+      vi.mocked(ipc.commands.windowBeginPrompt).mockImplementation(async () => {
+        order.push("begin");
+        return true;
+      });
+      vi.spyOn(auxWindow, "closeDocumentWindows").mockImplementation(async () => {
+        order.push("documents");
+        return true;
+      });
+      const prevented = await close({});
+      expect(order).toEqual(["begin", "documents"]);
+      expect(prevented).not.toHaveBeenCalled();
+    });
+
+    it("are left alone when the batch was cancelled while waiting for the turn", async () => {
+      vi.mocked(ipc.commands.windowBeginPrompt).mockResolvedValueOnce(false);
+      const documents = vi.spyOn(auxWindow, "closeDocumentWindows");
+      const prevented = await close({});
+      expect(documents).not.toHaveBeenCalled();
+      expect(prevented).toHaveBeenCalledOnce();
+      expect(ipc.commands.appCancelQuit).not.toHaveBeenCalled();
+    });
   });
 
   it("prompts for active local agent tasks, supports Close & Auto-Resume, and rolls back if save is cancelled", async () => {
