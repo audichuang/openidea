@@ -12476,6 +12476,7 @@
   "Path in the destination": "目标中的路径",
   "Enter a path inside the destination.": "请输入目标内的路径。",
   "Enter a file path.": "请输入文件路径。",
+  "Move All To…": "全部移到…",
   "Reset Destinations": "重置目标位置",
   "Include {name} in the copy": "将 {name} 纳入复制",
   "(estimate; some folders not read)": "（估算；部分文件夹未读取）",
