@@ -40,7 +40,6 @@ import {
 } from "@/workbench/contributions";
 import { beginTermination, endTermination } from "./termination";
 import { RemoteCloseMessage } from "./RemoteCloseMessage";
-import { forkFrozenKeys } from "./forkFrozenKeys";
 import { ask, type Ask } from "@/workbench/messages";
 import { AUX_CLOSED, auxiliaryWindow, closeDocumentWindows, type AuxCloseResult } from "@/platform/auxWindow";
 
@@ -341,13 +340,6 @@ function freezeInput(): () => void {
   };
 }
 
-/** Fork (`forkFrozenKeys`): a frozen page takes no key at all, a Dialog's Enter included. */
-function swallowFrozenKeys(e: KeyboardEvent) {
-  if (forkFrozenKeys.upstream || !document.body.hasAttribute("inert")) return;
-  e.preventDefault();
-  e.stopImmediatePropagation();
-}
-
 async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   if (closing) return false;
   closing = true;
@@ -356,6 +348,13 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   let promptHeld = false;
   let batchAborted = false;
   let frozen: (() => void) | undefined;
+  const acquirePromptTurn = async () => {
+    if (!promptHeld) {
+      promptHeld = await commands.windowBeginPrompt();
+      batchAborted = !promptHeld;
+    }
+    return promptHeld;
+  };
   const cancel = async () => {
     if (!batchAborted) {
       await (quitting ? commands.appCancelQuit() : commands.windowGroupCancelClose());
@@ -370,38 +369,20 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   try {
     const ctx = await commands.windowCloseContext();
     quitting = ctx.quitting;
-    const batch = quitting || ctx.batch;
-    const takePromptTurn = async () => {
-      if (promptHeld) return true;
-      // A peer's dialog may hold the turn for long; an edit made meanwhile would miss this window's count.
-      const thaw = freezeInput();
-      const granted = await commands.windowBeginPrompt().finally(thaw);
-      if (!granted) {
-        batchAborted = true;
-        return false;
-      }
-      promptHeld = true;
-      return true;
-    };
     // In a quit or multi-tab close, windows check in parallel; only a window that needs to ask
     // acquires the prompt turn and comes forward so prompts still run one at a time.
-    if (batch) {
+    if (quitting || ctx.batch) {
       const baseAsk = deps.ask;
       deps = {
         ...deps,
         ask: async (request) => {
-          if (!(await takePromptTurn())) return { button: "cancel", checked: false };
+          if (!(await acquirePromptTurn())) return { button: "cancel", checked: false };
           await raiseWindowForPrompts();
           return baseAsk(request);
         },
       };
     }
-    if (ctx.hasDocumentWindows !== false) {
-      // Document windows ask on their own; holding the turn meanwhile keeps peers at the close
-      // barrier from timing out and closing while that answer may still cancel the batch.
-      if (batch && !(await takePromptTurn())) return false;
-      if (!(await closeDocumentWindows())) return await cancel();
-    }
+    if (ctx.hasDocumentWindows !== false && !(await closeDocumentWindows())) return await cancel();
     const s = useProject.getState();
     const welcome = returnsToWelcome(quitting, ctx.windows, hasSession(s), s.settings);
     const remote = useRemote.getState();
@@ -450,6 +431,12 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
         });
         return await cancel();
       }
+    }
+    // Returning to Welcome detaches and focuses this window. Wait for any peer's dialog
+    // before doing that, and hold the turn until the native transition is complete.
+    if (welcome && ctx.batch && !(await acquirePromptTurn())) {
+      maybeEditorService()?.cancelClose?.();
+      return false;
     }
     forgot = forgetTabs();
     if (!forgot && (!welcome || remote.session)) maybeEditorService()?.flushSession?.();
@@ -582,8 +569,6 @@ export function installCloseGuard(deps: CloseDeps = defaultDeps): () => void {
     }),
     provideLeaveProjectGuard((keepUntitled) => confirmLeave(deps, undefined, keepUntitled)),
   ];
-  window.addEventListener("keydown", swallowFrozenKeys, true);
-  unsubs.push(() => window.removeEventListener("keydown", swallowFrozenKeys, true));
   let unlisten: (() => void) | undefined;
   let disposed = false;
   if (isTauri()) {
