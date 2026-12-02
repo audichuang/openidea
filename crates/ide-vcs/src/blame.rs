@@ -204,6 +204,7 @@ mod tests {
             time_ms: 0.0,
             summary: String::new(),
             origin_path: None,
+            origin_line: None,
         }
     }
 
