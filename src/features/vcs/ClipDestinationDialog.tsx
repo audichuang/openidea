@@ -1,5 +1,5 @@
 /**
- * The paste preview's Change Destination dialog: a path inside the destination, typed or chosen with the
+ * The paste preview's Move All To dialog: a path inside the destination, typed or chosen with the
  * folder chooser, with a note when it names a folder that does not exist yet (the paste creates it).
  */
 import { useEffect, useId, useState } from "react";
@@ -36,34 +36,26 @@ export function chosenFolder(picked: string, root: string): string | null {
   return same(head, `${r}/`) ? v.slice(r.length + 1) : null;
 }
 
-/** The folder a destination puts its files in: the path itself for a folder, its parent for a file. */
-export const destinationFolder = (to: string, file: boolean) => (file ? to.split("/").slice(0, -1).join("/") : to);
-
 const joinRoot = (root: string, rel: string) => (rel ? `${root.replace(/[\\/]+$/, "")}/${rel}` : root);
 
-/**
- * Asks where a paste row goes: `current` is its path relative to `root` now; `file` when the row is one
- * file (its name is kept when a folder is chosen). The relative path, or null when cancelled.
- */
-export function askDestination(root: string, current: string, file: boolean): Promise<string | null> {
+/** Asks for the folder the paste goes in, relative to `root` (`current` now). Null when cancelled. */
+export function askDestination(root: string, current: string): Promise<string | null> {
   return new Promise((resolve) => {
     const done = (to: string | null) => {
       close();
       resolve(to);
     };
-    const close = openDialog(() => <DestinationDialog root={root} current={current} file={file} onDone={done} />);
+    const close = openDialog(() => <DestinationDialog root={root} current={current} onDone={done} />);
   });
 }
 
 function DestinationDialog({
   root,
   current,
-  file,
   onDone,
 }: {
   root: string;
   current: string;
-  file: boolean;
   onDone: (to: string | null) => void;
 }) {
   const id = useId();
@@ -73,16 +65,10 @@ function DestinationDialog({
   // Bumped after the chooser returns: it may have created the folder.
   const [recheck, setRecheck] = useState(0);
   const to = destinationInput(value, root);
-  const folder = to === null ? null : destinationFolder(to, file);
+  const folder = to;
   const state = folder && checked?.folder === folder ? checked.kind : null;
   const error =
-    to === null
-      ? tx("Enter a path inside the destination.")
-      : file && !to
-        ? tx("Enter a file path.")
-        : state === "file"
-          ? notAFolder(folder ?? "")
-          : null;
+    to === null ? tx("Enter a path inside the destination.") : state === "file" ? notAFolder(folder ?? "") : null;
 
   // A folder that does not exist yet is created by the paste: say so, so a typo shows at once.
   useEffect(() => {
@@ -104,15 +90,7 @@ function DestinationDialog({
     if (!picked) return;
     setRecheck((n) => n + 1);
     const rel = chosenFolder(picked, root);
-    if (rel === null) {
-      setValue(picked);
-      return;
-    }
-    // A file keeps the name in the field (its original one when the field has none).
-    // Taken from the text as typed: a name entered with a wrong folder is kept too.
-    const typed = value.trim().split(/[\\/]/).pop();
-    const name = typed || (current.split("/").pop() ?? "");
-    setValue(file ? (rel ? `${rel}/${name}` : name) : rel);
+    setValue(rel ?? picked);
   };
 
   const submit = () => {
