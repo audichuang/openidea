@@ -8,6 +8,7 @@ import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard
 import type { KeyboardEvent } from "react";
 import { hasPrimaryModifier, formatBinding } from "@/platform/keymap";
 import type { MenuItem } from "./Menu";
+import { forkTextFieldCut } from "./forkTextFieldCut";
 import styles from "./SelectableText.module.css";
 
 export const selectableText = styles.selectable!;
@@ -78,7 +79,7 @@ export function textFieldMenuFor(target: EventTarget | null): MenuItem[] | null 
   const secret = field instanceof HTMLInputElement && field.type === "password";
   const selected = field ? fieldSelection(field) : (window.getSelection()?.toString() ?? "");
   const focus = () => el.focus({ preventScroll: true });
-  return [
+  const items: MenuItem[] = [
     {
       id: "cut",
       label: "Cut",
@@ -125,6 +126,7 @@ export function textFieldMenuFor(target: EventTarget | null): MenuItem[] | null 
       },
     },
   ];
+  return forkTextFieldCut.upstream ? items : items.filter((item) => !("id" in item) || item.id !== "cut");
 }
 
 /**
