@@ -154,4 +154,14 @@ fn log_users_follow_mailmap_edits() {
     std::fs::write(dir.join(".mailmap"), "Ann <ann@example.com> Bob <bob@example.com>\n").unwrap();
     assert_eq!(repo.log_users().unwrap(), ["Ann <ann@example.com>"]);
     assert_eq!(repo.log_users().unwrap(), expected(&dir));
+    // The list maps as the Log shows authors, so the filter picks what the Log lists.
+    std::fs::write(dir.join(".mailmap"), "Bob <bob@example.com> Ann <ann@example.com>\n").unwrap();
+    let shown: std::collections::BTreeSet<String> = repo
+        .log(&ide_vcs::LogQuery::default())
+        .unwrap()
+        .iter()
+        .map(|c| format!("{} <{}>", c.author, c.email))
+        .collect();
+    assert_eq!(repo.log_users().unwrap(), shown.into_iter().collect::<Vec<_>>());
+    assert_eq!(repo.log_users().unwrap(), ["Bob <bob@example.com>"]);
 }
