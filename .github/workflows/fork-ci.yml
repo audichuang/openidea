@@ -80,7 +80,7 @@ jobs:
       - uses: actions/checkout@v5
       - run: |
           # Port upstream's ci.yml edits into this file, then update the pin.
-          pin=a4df26aade2987eb5e279fcc1df5f1552b4e02cacd78678f8fbdf9cf53c457cc
+          pin=c37c868be3d9afc5c156b5e6ab95a23f40916c11dd63007a4155b5c43f190d98
           sha=$(sha256sum .github/workflows/ci.yml | cut -d' ' -f1)
           [ "$sha" = "$pin" ] || { echo "::error::upstream ci.yml changed ($sha); port it into fork-ci.yml and update the pin"; exit 1; }
 
@@ -270,7 +270,17 @@ jobs:
         if: runner.os == 'Linux'
         uses: ./.github/actions/linux-deps
         with:
-          packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+          packages: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf subversion sqlite3
+      # The Subversion tests run the real svn, svnadmin and svnserve (and sqlite3, to write a
+      # working copy's database); with CI set they fail instead of skipping when these are
+      # missing. Linux gets them with the deps above; macOS has sqlite3. Windows runners skip them.
+      - name: Subversion (macOS)
+        if: runner.os == 'macOS'
+        run: command -v svnadmin >/dev/null || brew install subversion
+      - name: Subversion version
+        if: runner.os != 'Windows'
+        shell: bash
+        run: svn --version --quiet && svnadmin --version --quiet && svnserve --version --quiet && sqlite3 --version
       - run: pnpm install --frozen-lockfile && mkdir -p dist
         shell: bash
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
