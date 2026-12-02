@@ -88,7 +88,7 @@ impl WindowGroups {
         Ok(before)
     }
 
-    /// The system showed `member`'s tab itself (macOS Window menu): it becomes the selection.
+    /// The system showed `member`'s tab itself (the macOS Window menu): it becomes the selection.
     /// Whether the selection changed.
     pub fn shown(&mut self, member: &str) -> bool {
         let Some(group) = self.groups.iter_mut().find(|g| g.members.iter().any(|m| m == member)) else {
