@@ -1021,3 +1021,31 @@ fn many_tips_preserve_followed_renames_and_recreation_exclusions() {
         }
     }
 }
+
+#[test]
+fn author_filter_matches_mailmapped_identities() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q"]);
+    commit(dir, "a", "mapped");
+    std::fs::write(dir.join("a"), "old identity").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["-c", "user.name=Old Name", "-c", "user.email=old@example.com", "commit", "-qm", "old identity"]);
+    std::fs::write(dir.join(".mailmap"), "Test <test@example.com> Old Name <old@example.com>\n").unwrap();
+    let repo = Repo::discover(dir).unwrap().unwrap();
+    for summary_only in [true, false] {
+        // The first query builds the commit graph, so the second takes the indexed shortcut.
+        for _ in 0..2 {
+            let log = repo
+                .log(&LogQuery {
+                    authors: vec!["Test".into()],
+                    authors_exact: true,
+                    summary_only,
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(log.len(), 2, "summary_only={summary_only}");
+            assert!(log.iter().all(|c| c.author == "Test" && c.email == "test@example.com"));
+        }
+    }
+}
