@@ -330,27 +330,35 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   try {
     const ctx = await commands.windowCloseContext();
     quitting = ctx.quitting;
+    const batch = quitting || ctx.batch;
+    const takePromptTurn = async () => {
+      if (promptHeld) return true;
+      if (!(await commands.windowBeginPrompt())) {
+        batchAborted = true;
+        return false;
+      }
+      promptHeld = true;
+      return true;
+    };
     // In a quit or multi-tab close, windows check in parallel; only a window that needs to ask
     // acquires the prompt turn and comes forward so prompts still run one at a time.
-    if (quitting || ctx.batch) {
+    if (batch) {
       const baseAsk = deps.ask;
       deps = {
         ...deps,
         ask: async (request) => {
-          if (!promptHeld) {
-            const proceed = await commands.windowBeginPrompt();
-            if (!proceed) {
-              batchAborted = true;
-              return { button: "cancel", checked: false };
-            }
-            promptHeld = true;
-          }
+          if (!(await takePromptTurn())) return { button: "cancel", checked: false };
           await raiseWindowForPrompts();
           return baseAsk(request);
         },
       };
     }
-    if (ctx.hasDocumentWindows !== false && !(await closeDocumentWindows())) return await cancel();
+    if (ctx.hasDocumentWindows !== false) {
+      // Document windows ask on their own; holding the turn meanwhile keeps peers at the close
+      // barrier from timing out and closing while that answer may still cancel the batch.
+      if (batch && !(await takePromptTurn())) return false;
+      if (!(await closeDocumentWindows())) return await cancel();
+    }
     const s = useProject.getState();
     const welcome = returnsToWelcome(quitting, ctx.windows, !!(s.project || s.lightEdit), s.settings);
     const remote = useRemote.getState();
@@ -387,6 +395,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       }),
     );
     if (!ok) return await cancel();
+    let asked = new Set(dirtyDocumentIds());
     if (stop) {
       try {
         await shutdownRemoteBackend();
@@ -407,13 +416,43 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       forgot = false;
       return await cancel();
     }
-    if (!(await commands.windowReadyToClose())) {
-      batchAborted = true;
-      undoForget();
-      maybeEditorService()?.cancelClose?.();
-      return false;
+    // oxlint-disable-next-line no-await-in-loop -- each pass waits for the peers before checking again
+    while (await commands.windowReadyToClose()) {
+      // Ready released the prompt turn. Edits made while this window waited for its peers'
+      // prompts were never asked about: ask about them before closing.
+      promptHeld = false;
+      const fresh = [...dirtyDocumentIds()].filter((doc) => !asked.has(doc));
+      if (fresh.length === 0) return true;
+      // oxlint-disable-next-line no-await-in-loop -- the user answers before the window closes
+      const again = await decideClose(
+        {
+          quitting,
+          windows: ctx.windows,
+          confirmExit: false,
+          confirmTerminate: false,
+          processes: [],
+          dirty: dirtyCount(),
+          project: s.project?.displayName || s.project?.name || null,
+        },
+        // Custom documents stay held by the first decision, so only the text documents are asked about.
+        savingUntitled({ ...deps, prepareClose: undefined }),
+      );
+      if (!again) {
+        undoForget();
+        maybeEditorService()?.cancelClose?.();
+        // Its peers' barrier already hid this window; keep it on screen now that it stays open.
+        // oxlint-disable-next-line no-await-in-loop -- shown before the close is reported cancelled
+        await raiseWindowForPrompts();
+        // oxlint-disable-next-line no-await-in-loop -- returns; a rejection must reach the catch below
+        return await cancel();
+      }
+      asked = new Set(dirtyDocumentIds());
+      if (!forgot) maybeEditorService()?.flushSession?.();
     }
-    return true;
+    batchAborted = true;
+    undoForget();
+    maybeEditorService()?.cancelClose?.();
+    return false;
   } catch (e) {
     undoForget();
     maybeEditorService()?.cancelClose?.();
