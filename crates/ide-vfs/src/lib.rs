@@ -221,6 +221,12 @@ pub(crate) fn read_dir_with(
     Ok(entries.into_iter().map(|(_, e)| e).collect())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextReloadIssue {
+    LossyUtf16,
+    Jpeg,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadedText {
@@ -239,7 +245,7 @@ pub struct LoadedText {
     pub binary_hint: bool,
     /// fork: a JPEG signature or a lossy UTF-16 decode prevents adopting replacement bytes as text.
     #[serde(skip)]
-    pub invalid_for_text_reload: bool,
+    pub text_reload_issue: Option<TextReloadIssue>,
     /// File exceeds the code insight limit for this load.
     #[specta(optional)]
     pub large: bool,

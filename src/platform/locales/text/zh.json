@@ -12592,5 +12592,6 @@
   "Browse for the destination folder": "浏览目标文件夹",
   "Will create the folder {folder}": "将新建文件夹 {folder}",
   "{path} is a file, not a folder.": "{path} 是文件，不是文件夹。",
+  "The file on disk contains invalid UTF-16. The editor kept your text.": "磁盘上的文件含有无效的 UTF-16 序列。编辑器已保留原有文本。",
   "The file on disk looks binary. The editor kept your text.": "磁盘上的文件可能是二进制文件。编辑器已保留原有文本。"
 }
