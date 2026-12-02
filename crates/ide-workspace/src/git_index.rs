@@ -249,6 +249,7 @@ fn workspace_entries(
                     // Conflicted entries and submodule links stay at their original paths.
                     if excluded || std::str::from_utf8(row.meta).ok().and_then(stage_zero_blob).is_none() {
                         row.stationary = true;
+                        row.current = Cow::Borrowed(row.original);
                         continue;
                     }
                     let mut target = new.as_bytes().to_vec();

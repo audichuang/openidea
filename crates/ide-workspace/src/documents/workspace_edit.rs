@@ -1220,38 +1220,6 @@ mod tests {
     use ide_core::{ChangeSet, Pos, Range, TextChange, TextEdit};
 
     #[test]
-    fn a_mid_commit_error_restores_the_file_without_moving_its_history() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap().join("project");
-        fs::create_dir(&root).unwrap();
-        let from = root.join("a");
-        let middle = root.join("b");
-        fs::write(&from, "working").unwrap();
-        let history = Arc::new(LocalHistory::open(&temp.path().join("history"), &root).unwrap());
-        history.record_event(&from, "original", "before").unwrap();
-        let docs = Documents::new(
-            Arc::new(NullSink),
-            Box::new(|_: &Path, _: Option<&str>| ide_core::LanguageId::plain_text()),
-        );
-        let scope = root.clone();
-        docs.track_workspace_renames(history.clone(), move || vec![scope.clone()], Vec::new);
-        let edit = WorkspaceEdit {
-            files: vec![
-                FileEdit::Rename { from: from.as_path().into(), to: middle.as_path().into() },
-                FileEdit::Rename { from: middle.as_path().into(), to: root.join("c").into() },
-            ],
-            ..Default::default()
-        };
-        let result = docs.apply_workspace_edit_inner(&edit, true, &mut |i| {
-            if i == 1 { Err(IdeError::internal("injected commit failure")) } else { Ok(()) }
-        });
-        assert!(result.is_err());
-        assert_eq!(fs::read_to_string(&from).unwrap(), "working");
-        assert!(history.list(&from).unwrap().iter().any(|e| e.label == "before"));
-        assert!(history.list(&middle).unwrap().is_empty());
-    }
-
-    #[test]
     fn snapshot_size_age_and_exit_cleanup_release_files() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("file.txt");

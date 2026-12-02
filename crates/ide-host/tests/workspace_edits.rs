@@ -108,12 +108,30 @@ mod rename_tracking {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn excluded_directory_move_leaves_an_earlier_index_entry_at_its_original_path() {
+        let f = Fixture::new();
+        fs::create_dir(f.root.join("d")).unwrap();
+        fs::write(f.root.join("d/q"), "unchanged").unwrap();
+        fs::write(f.root.join("x"), "tracked").unwrap();
+        git(&f.root, &["add", "x", "d/q"]);
+        git(&f.root, &["update-index", "--assume-unchanged", "d/q"]);
+
+        let id = f.apply(&[("x", "d/x"), ("d", "e")]).await;
+        assert_eq!(fs::read_to_string(f.root.join("e/x")).unwrap(), "tracked");
+        assert_eq!(git(&f.root, &["ls-files"]), "d/q\nx\n");
+        f.undo(id).await;
+        assert_eq!(fs::read_to_string(f.root.join("x")).unwrap(), "tracked");
+        assert_eq!(git(&f.root, &["ls-files"]), "d/q\nx\n");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rejected_and_untracked_renames_leave_the_destinations_revision_alone() {
         let f = Fixture::new();
         let dest = f.root.join("b");
         fs::write(f.root.join("u"), "untracked").unwrap();
         fs::write(&dest, "staged b").unwrap();
-        git(&f.root, &["add", "b"]);
+        fs::write(f.root.join("tracked"), "tracked revision").unwrap();
+        git(&f.root, &["add", "b", "tracked"]);
         let history = &f.host.project("main").unwrap().history;
         history.record_event(&dest, "old b", "previous b").unwrap();
         let prior_index = fs::read(f.root.join(".git/index")).unwrap();
@@ -121,12 +139,59 @@ mod rename_tracking {
         assert_eq!(fs::read(f.root.join(".git/index")).unwrap(), prior_index);
         assert!(!f.events.lock().iter().any(|e| matches!(e, IdeEvent::WorkspaceEditApplied { .. })));
         fs::remove_file(&dest).unwrap();
-        let id = f.apply(&[("u", "b")]).await;
+        let id = f.apply(&[("u", "b"), ("tracked", "moved")]).await;
+        assert_eq!(git(&f.root, &["ls-files"]), "b\nmoved\n");
         f.undo(id).await;
-        assert_eq!(git(&f.root, &["ls-files"]), "b\n");
+        assert_eq!(git(&f.root, &["ls-files"]), "b\ntracked\n");
         assert_eq!(git(&f.root, &["show", ":b"]), "staged b");
         assert!(history.list(&dest).unwrap().iter().any(|e| e.label == "previous b"));
         assert!(!history.list(&f.root.join("u")).unwrap().iter().any(|e| e.label == "previous b"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mid_commit_error_restores_the_file_without_moving_its_history() {
+        struct OccupyDestination(PathBuf);
+        impl ide_workspace::documents::DocumentObserver for OccupyDestination {
+            fn saved(&self, _: ide_core::DocId, path: &Path, _: &str) {
+                if path == self.0.join("note") && self.0.join("b").is_file() {
+                    fs::write(self.0.join("c"), "occupied").unwrap();
+                }
+            }
+        }
+
+        let f = Fixture::new();
+        fs::write(f.root.join("a"), "working").unwrap();
+        fs::write(f.root.join("note"), "old").unwrap();
+        let project = f.host.project("main").unwrap();
+        project.history.record_event(&f.root.join("a"), "working", "before").unwrap();
+        project.documents.add_observer(Arc::new(OccupyDestination(f.root.clone())));
+        let mut edit = f.edit(&[("a", "b"), ("b", "c")]);
+        // Only the real save runs the observer. The destination is still free during preflight.
+        edit.files.insert(
+            1,
+            FileEdit::Edit {
+                path: f.root.join("note").into(),
+                edits: vec![ide_core::TextEdit {
+                    range: ide_core::Range::new(ide_core::Pos::new(0, 0), ide_core::Pos::new(0, 3)),
+                    new_text: "edited".into(),
+                }],
+                version: None,
+            },
+        );
+        let error = ops::lsp::apply_workspace_edit(&f.host, "main", edit).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(f.root.join("a")).unwrap(), "working");
+        assert_eq!(fs::read_to_string(f.root.join("note")).unwrap(), "old");
+        let has_revision =
+            |path: &str| project.history.list(&f.root.join(path)).unwrap().iter().any(|e| e.label == "before");
+        assert!(has_revision("a"));
+        assert!(!has_revision("b") && !has_revision("c"));
+
+        let id = f.apply(&[("a", "b"), ("b", "c")]).await;
+        assert!(has_revision("c"));
+        assert!(!has_revision("a") && !has_revision("b"));
+        f.undo(id).await;
+        assert!(has_revision("a") && !has_revision("c"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
