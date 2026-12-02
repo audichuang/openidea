@@ -71,12 +71,14 @@ export function Scrollbar({
     const sync = () => {
       geometry.current = layout(el, track.current, thumb.current, horizontal);
     };
-    // A scroll only moves the thumb: re-measuring the track on every scroll event cost Git Log frames.
+    // A measured scroll only moves the thumb: re-measuring the track on every scroll event cost Git Log frames.
     const flush = () => {
       frame = 0;
       const moved = el.scrollLeft !== lastLeft;
       lastLeft = el.scrollLeft;
-      positionThumb(thumb.current, geometry.current, horizontal ? el.scrollLeft : el.scrollTop, horizontal);
+      if (geometry.current)
+        positionThumb(thumb.current, geometry.current, horizontal ? el.scrollLeft : el.scrollTop, horizontal);
+      else sync();
       if (horizontal && moved && geometry.current) {
         track.current?.setAttribute("data-active", "");
         scheduleHide();
