@@ -5386,6 +5386,7 @@
   "Path in the destination": "Path in the destination",
   "Enter a path inside the destination.": "Enter a path inside the destination.",
   "Enter a file path.": "Enter a file path.",
+  "Move All To…": "Move All To…",
   "Reset Destinations": "Reset Destinations",
   "Include {name} in the copy": "Include {name} in the copy",
   "(estimate; some folders not read)": "(estimate; some folders not read)",
