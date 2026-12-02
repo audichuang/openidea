@@ -284,6 +284,7 @@ fn loaded_from(
         encoding: encoding_label(enc),
         has_bom,
         binary,
+        binary_hint: binary,
         large: len > LARGE_FILE_THRESHOLD,
         too_large: len > READ_ONLY_THRESHOLD,
         mtime_ms,
@@ -369,7 +370,11 @@ pub(crate) fn load_text_as(path: &Path, encoding: &str) -> IdeResult<LoadedText>
         _ => (&bytes[..], false),
     };
     let (text, _) = enc.decode_without_bom_handling(body);
-    Ok(loaded(&bytes, text.into_owned(), enc, has_bom, false, mtime_ms))
+    let binary_hint =
+        if enc == UTF_16LE || enc == UTF_16BE { !has_bom && text.contains('\0') } else { looks_binary(&bytes) };
+    let mut result = loaded(&bytes, text.into_owned(), enc, has_bom, false, mtime_ms);
+    result.binary_hint = binary_hint;
+    Ok(result)
 }
 
 /// Encodes `text` to bytes in `encoding` (a WHATWG label). Fails rather than

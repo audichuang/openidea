@@ -9776,5 +9776,6 @@
   "Choose Destination Folder": "選擇目的資料夾",
   "Browse for the destination folder": "瀏覽目的資料夾",
   "Will create the folder {folder}": "將新建資料夾 {folder}",
-  "{path} is a file, not a folder.": "{path} 是檔案，不是資料夾。"
+  "{path} is a file, not a folder.": "{path} 是檔案，不是資料夾。",
+  "The file on disk looks binary. The editor kept your text.": "磁碟上的檔案可能是二進位檔案。編輯器已保留原有文字。"
 }
