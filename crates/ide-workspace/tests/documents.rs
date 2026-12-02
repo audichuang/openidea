@@ -1266,6 +1266,177 @@ fn properties_toggle_reloads_only_clean_properties_and_pins_dirty_codec() {
 }
 
 #[test]
+fn changing_properties_conversion_keeps_a_binary_disk_replacement() {
+    for originally_enabled in [false, true] {
+        let f = fixture();
+        let path = f.root.join("message.properties");
+        fs::write(&path, r"key=\u4F60").unwrap();
+        let mut defaults = f.docs.file_defaults();
+        defaults.native_to_ascii = originally_enabled;
+        f.docs.set_file_defaults(defaults.clone());
+        let before = f.docs.open(&path).unwrap();
+        let archive = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+        fs::write(&path, archive).unwrap();
+        defaults.native_to_ascii = !originally_enabled;
+        f.docs.set_file_defaults(defaults);
+        f.docs.reload_properties();
+        let after = f.docs.snapshot(before.id).unwrap();
+        assert_eq!((after.version, after.text), (before.version, before.text));
+        assert_eq!(f.docs.native_to_ascii_for(&path), originally_enabled);
+        assert_eq!(disk_conflicts(&f, &path), 1);
+        f.docs.edit(before.id, after.version, change(0, 0, "edited ")).unwrap();
+        assert!(!f.docs.autosave(before.id).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), archive);
+        fs::write(&path, r"restored=\u4F60").unwrap();
+        f.docs.discard_and_reload(before.id).unwrap();
+        f.docs.reload_properties();
+        assert_eq!(
+            f.docs.snapshot(before.id).unwrap().text,
+            if originally_enabled { r"restored=\u4F60" } else { "restored=你" }
+        );
+    }
+}
+
+#[test]
+fn an_already_lossy_utf16_document_follows_an_external_append() {
+    let cases: &[(&[u8], &[u8], &str)] = &[(&[0x00, 0xd8], b"x\0", "original�x"), (b"!", b"\0x\0?", "original!x�")];
+    for &(initial_tail, appended, expected) in cases {
+        for action in ["watch", "discard", "reload"] {
+            let f = fixture();
+            let path = f.root.join("notes.txt");
+            let mut bytes = ide_vfs::encode("original", "utf-16le", true).unwrap();
+            bytes.extend_from_slice(initial_tail);
+            fs::write(&path, &bytes).unwrap();
+            let doc = f.docs.open(&path).unwrap();
+            assert_eq!(doc.text, "original�");
+            if action == "discard" {
+                f.docs.edit(doc.id, doc.version, change(0, 0, "unsaved ")).unwrap();
+            }
+            bytes.extend_from_slice(appended);
+            fs::write(&path, &bytes).unwrap();
+            match action {
+                "watch" => f.docs.on_disk_changed(std::slice::from_ref(&path)),
+                "discard" => {
+                    f.docs.on_disk_changed(std::slice::from_ref(&path));
+                    assert_eq!(disk_conflicts(&f, &path), 1);
+                    f.docs.discard_and_reload(doc.id).unwrap();
+                }
+                _ => {
+                    f.docs.set_encoding(doc.id, "utf-16le", true).unwrap();
+                }
+            }
+            let after = f.docs.snapshot(doc.id).unwrap();
+            assert_eq!(after.text, expected, "{action}");
+            assert!(!after.dirty, "{action}");
+            assert_eq!(disk_conflicts(&f, &path), usize::from(action == "discard"), "{action}");
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+}
+
+#[test]
+fn a_lossy_utf16_baseline_does_not_admit_jpeg_or_outlive_a_clean_sync() {
+    for repair in ["save", "reload"] {
+        let f = fixture();
+        let path = f.root.join("notes.txt");
+        let mut bytes = ide_vfs::encode("original", "utf-16le", true).unwrap();
+        bytes.extend_from_slice(&[0, 0xd8]);
+        fs::write(&path, &bytes).unwrap();
+        let doc = f.docs.open(&path).unwrap();
+        fs::write(&path, b"\xff\xd8\xff\xe0\x00\x10JFIF\0").unwrap();
+        assert!(f.docs.discard_and_reload(doc.id).is_err());
+        if repair == "save" {
+            fs::write(&path, bytes).unwrap();
+            f.docs.replace_all(doc.id, "saved �").unwrap();
+            f.docs.save(doc.id).unwrap();
+        } else {
+            fs::write(&path, ide_vfs::encode("loaded �", "utf-16le", true).unwrap()).unwrap();
+            f.docs.discard_and_reload(doc.id).unwrap();
+        }
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.push(b'\n');
+        fs::write(&path, &bytes).unwrap();
+        assert!(f.docs.discard_and_reload(doc.id).is_err(), "{repair}");
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn valid_utf16_with_a_literal_replacement_character_rejects_an_incomplete_code_unit() {
+    let f = fixture();
+    let path = f.root.join("literal.txt");
+    let mut bytes = ide_vfs::encode("original �", "utf-16le", true).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let doc = f.docs.open(&path).unwrap();
+    bytes.push(b'\n');
+    fs::write(&path, &bytes).unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    assert_eq!(disk_conflicts(&f, &path), 1);
+    let error = f.docs.discard_and_reload(doc.id).unwrap_err();
+    assert!(error.message.contains("invalid UTF-16"), "{error}");
+    assert_eq!(f.docs.snapshot(doc.id).unwrap().text, "original �");
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn utf16_reload_preserves_the_editor_when_the_decoder_reports_data_loss() {
+    for (encoding, bytes) in [("utf-16le", [0x41, 0, 0, 0xd8]), ("utf-16be", [0, 0x41, 0xd8, 0])] {
+        for action in ["watch", "discard", "reload"] {
+            let f = fixture();
+            let path = f.root.join("notes.txt");
+            fs::write(&path, ide_vfs::encode("original", encoding, false).unwrap()).unwrap();
+            encoding_mappings(&f, &[("notes.txt", encoding)]);
+            let before = f.docs.open(&path).unwrap();
+            fs::write(&path, bytes).unwrap();
+            match action {
+                "watch" => {
+                    f.docs.on_disk_changed(std::slice::from_ref(&path));
+                    assert_eq!(disk_conflicts(&f, &path), 1);
+                }
+                "discard" => assert!(f.docs.discard_and_reload(before.id).is_err()),
+                _ => assert!(f.docs.set_encoding(before.id, encoding, true).is_err()),
+            }
+            let after = f.docs.snapshot(before.id).unwrap();
+            assert_eq!(after.text, before.text);
+            assert_eq!(after.version, before.version);
+            f.docs.edit(before.id, after.version, change(0, 0, "edited ")).unwrap();
+            assert!(!f.docs.autosave(before.id).unwrap());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            // A literal replacement character is valid UTF-16 text.
+            fs::write(&path, ide_vfs::encode("restored �", encoding, false).unwrap()).unwrap();
+            f.docs.discard_and_reload(before.id).unwrap();
+            assert_eq!(f.docs.snapshot(before.id).unwrap().text, "restored �");
+        }
+    }
+}
+
+#[test]
+fn utf16_document_keeps_its_text_when_a_jpeg_header_decodes_without_errors() {
+    // The JFIF header has neither an unpaired UTF-16BE surrogate nor a NUL code unit.
+    let jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x02\x01\x01\x2c\x01\x2c";
+    for remembered in [false, true] {
+        let f = fixture();
+        let path = f.root.join("notes.txt");
+        fs::write(&path, ide_vfs::encode("original", "utf-16be", false).unwrap()).unwrap();
+        if remembered {
+            encoding_mappings(&f, &[("notes.txt", "utf-16be")]);
+        }
+        let before = f.docs.open(&path).unwrap();
+        assert_eq!(before.encoding, "utf-16be");
+        fs::write(&path, jpeg).unwrap();
+        f.docs.on_disk_changed(std::slice::from_ref(&path));
+        assert_eq!(f.docs.snapshot(before.id).unwrap().text, before.text);
+        assert_eq!(disk_conflicts(&f, &path), 1);
+        assert!(f.docs.discard_and_reload(before.id).is_err());
+        assert_eq!(fs::read(&path).unwrap(), jpeg);
+        let text = "\u{ffd8}\u{ffdd} text";
+        fs::write(&path, ide_vfs::encode(text, "utf-16be", false).unwrap()).unwrap();
+        f.docs.discard_and_reload(before.id).unwrap();
+        assert_eq!(f.docs.snapshot(before.id).unwrap().text, text);
+    }
+}
+
+#[test]
 fn properties_ascii_noop_and_charset_conversion() {
     let f = fixture();
     let mut defaults = f.docs.file_defaults();

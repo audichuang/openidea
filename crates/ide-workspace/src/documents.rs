@@ -159,6 +159,8 @@ struct DocState {
     has_bom: bool,
     native_to_ascii: bool,
     properties_source_has_nul: Option<bool>,
+    /// Whether the decoder substituted an invalid UTF-16 sequence in the current disk baseline.
+    disk_lossy_utf16: bool,
     read_only: bool,
     large: bool,
     editorconfig: Option<EditorConfigProps>,
@@ -218,13 +220,38 @@ impl DocState {
     /// The buffer matches the file on disk again, read or written at `mtime`. `hash` is of
     /// the bytes that were decoded or written, never of a second read, which could see an
     /// external write the buffer does not hold.
-    fn synced(&mut self, mtime: f64, hash: Option<blake3::Hash>, properties_source_has_nul: Option<bool>) {
+    fn synced(
+        &mut self,
+        mtime: f64,
+        hash: Option<blake3::Hash>,
+        properties_source_has_nul: Option<bool>,
+        disk_lossy_utf16: bool,
+    ) {
+        self.disk_lossy_utf16 = disk_lossy_utf16;
         self.properties_source_has_nul = properties_source_has_nul;
         self.disk_mtime = mtime;
         self.disk_len = disk_len(&self.path);
         self.disk_hash = hash;
         self.conflict = None;
         self.clean_text = (!self.large).then(|| self.doc.clone());
+    }
+
+    fn synced_from_load(&mut self, loaded: &ide_vfs::LoadedText) {
+        self.synced(
+            loaded.mtime_ms,
+            loaded.content_hash,
+            loaded.properties_source_has_nul,
+            loaded.text_reload_issue == Some(ide_vfs::TextReloadIssue::LossyUtf16),
+        );
+    }
+
+    fn utf16_reload_issue(&self, loaded: &ide_vfs::LoadedText) -> Option<ide_vfs::TextReloadIssue> {
+        if !self.encoding.starts_with("utf-16") {
+            return None;
+        }
+        loaded
+            .text_reload_issue
+            .filter(|issue| *issue != ide_vfs::TextReloadIssue::LossyUtf16 || !self.disk_lossy_utf16)
     }
 
     /// The bytes saving `doc` with this document's encoding, BOM and conversion would write.
@@ -395,9 +422,13 @@ impl Documents {
                     return Ok(());
                 }
                 let loaded = Self::load_as(&st.path, &st.encoding, enabled)?;
+                if (loaded.binary_hint || loaded.text_reload_issue.is_some()) && loaded.content_hash != st.disk_hash {
+                    self.report_disk_change(id, st);
+                    return Ok(());
+                }
                 self.replace_locked(id, st, &loaded.text)?;
                 st.native_to_ascii = enabled;
-                st.synced(loaded.mtime_ms, loaded.content_hash, loaded.properties_source_has_nul);
+                st.synced_from_load(&loaded);
                 Ok(())
             });
             if let Err(e) = result {
@@ -442,7 +473,21 @@ impl Documents {
     ) -> IdeResult<ide_vfs::LoadedText> {
         let loaded = Self::load_as(&st.path, encoding, native_to_ascii)?;
         let codec = |label: &str| encoding_rs::Encoding::for_label(label.trim().as_bytes());
-        if !loaded.binary_hint || codec(encoding) != codec(&st.encoding) {
+        if codec(encoding) != codec(&st.encoding) {
+            return Ok(loaded);
+        }
+        let reject = || IdeError::invalid("The file on disk looks binary. The editor kept your text.");
+        if loaded.content_hash != st.disk_hash
+            && let Some(issue) = st.utf16_reload_issue(&loaded)
+        {
+            return Err(match issue {
+                ide_vfs::TextReloadIssue::LossyUtf16 => {
+                    IdeError::invalid("The file on disk contains invalid UTF-16. The editor kept your text.")
+                }
+                ide_vfs::TextReloadIssue::Jpeg => reject(),
+            });
+        }
+        if !loaded.binary_hint {
             return Ok(loaded);
         }
         if native_to_ascii {
@@ -462,7 +507,7 @@ impl Documents {
                 return Ok(loaded);
             }
         }
-        Err(IdeError::invalid("The file on disk looks binary. The editor kept your text."))
+        Err(reject())
     }
 
     /// Closed-file readers use the same decoding as document opening.
@@ -672,6 +717,7 @@ impl Documents {
             has_bom,
             native_to_ascii: !loaded.binary && defaults.native_to_ascii_for(path),
             properties_source_has_nul: loaded.properties_source_has_nul,
+            disk_lossy_utf16: loaded.text_reload_issue == Some(ide_vfs::TextReloadIssue::LossyUtf16),
             read_only: !observed || !writable,
             large: loaded.large,
             editorconfig,
@@ -752,6 +798,7 @@ impl Documents {
             has_bom,
             native_to_ascii: false,
             properties_source_has_nul: None,
+            disk_lossy_utf16: false,
             read_only: true,
             large,
             editorconfig: None,
@@ -816,6 +863,7 @@ impl Documents {
             has_bom: defaults.encoding == "utf-8" && defaults.utf8_bom,
             native_to_ascii: false,
             properties_source_has_nul: None,
+            disk_lossy_utf16: false,
             read_only: false,
             large: false,
             editorconfig: None,
@@ -1129,9 +1177,10 @@ impl Documents {
     /// An unsaved buffer whose file another program wrote: the watcher event may not have arrived
     /// yet, so check the file now. `true` while the file differs from the buffer's baseline.
     fn check_disk_conflict(&self, doc: DocId, st: &mut DocState) -> bool {
-        if !st.dirty || st.uri.is_some() {
-            return false;
-        }
+        st.dirty && st.uri.is_none() && self.report_disk_change(doc, st)
+    }
+
+    fn report_disk_change(&self, doc: DocId, st: &mut DocState) -> bool {
         let Some(stamp) = st.changed_on_disk() else { return false };
         if st.conflict != Some(stamp) {
             self.disk_conflict(doc, st, stamp);
@@ -1167,7 +1216,7 @@ impl Documents {
                 let bytes = ide_vfs::encode(&text, &st.encoding, st.has_bom)?;
                 (ide_vfs::write_atomic(&st.path, &bytes)?, blake3::hash(&bytes), None)
             };
-            st.synced(mtime, Some(hash), properties_source_has_nul);
+            st.synced(mtime, Some(hash), properties_source_has_nul, false);
             self.set_dirty(doc, st, false);
             if st.observed {
                 let text = st.doc.text();
@@ -1251,7 +1300,7 @@ impl Documents {
             st.ui_mode = ui_mode;
             st.editorconfig = if defaults.editorconfig { self.editorconfig.resolve(&st.path) } else { None };
             st.native_to_ascii = defaults.native_to_ascii_for(&st.path);
-            st.synced(mtime, Some(hash), None);
+            st.synced(mtime, Some(hash), None, false);
             self.set_dirty(doc, st, false);
             let info = Self::info(doc, st);
             if st.observed {
@@ -1474,7 +1523,7 @@ impl Documents {
                 st.encoding_chosen = true;
                 st.has_bom = loaded.has_bom;
                 self.replace_locked(doc, st, &loaded.text)?;
-                st.synced(loaded.mtime_ms, loaded.content_hash, loaded.properties_source_has_nul);
+                st.synced_from_load(&loaded);
                 // Reloading is not an edit: the buffer matches the file again.
                 self.set_dirty(doc, st, false);
                 return Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom });
@@ -1554,7 +1603,7 @@ impl Documents {
             st.has_bom = loaded.has_bom;
             st.encoding_unsaved = false;
             self.replace_locked(doc, st, &loaded.text)?;
-            st.synced(loaded.mtime_ms, loaded.content_hash, loaded.properties_source_has_nul);
+            st.synced_from_load(&loaded);
             self.set_dirty(doc, st, false);
             self.announce_encoding(doc, st, before);
             Ok(())
@@ -1678,18 +1727,14 @@ impl Documents {
     /// Paste and Restore wrote) instead of re-detecting it. `false`: the file is no longer text
     /// (binary), and the buffer, its baseline and its conflict were left as they were.
     fn reload_locked(&self, id: DocId, st: &mut DocState, codec: Option<String>) -> IdeResult<bool> {
+        let defaults = self.file_defaults();
+        let native_to_ascii = if codec.is_some() { st.native_to_ascii } else { defaults.native_to_ascii_for(&st.path) };
         let loaded = if let Some(codec) = codec {
-            Self::load_as(&st.path, &codec, st.native_to_ascii)?
+            Self::load_as(&st.path, &codec, native_to_ascii)?
+        } else if st.encoding_chosen {
+            Self::load_as(&st.path, &st.encoding, native_to_ascii)?
         } else {
-            let defaults = self.file_defaults();
-            let native_to_ascii = defaults.native_to_ascii_for(&st.path);
-            let loaded = if st.encoding_chosen {
-                Self::load_as(&st.path, &st.encoding, native_to_ascii)?
-            } else {
-                Self::load_with_defaults(&st.path, &defaults, st.editorconfig.as_ref())?.0
-            };
-            st.native_to_ascii = native_to_ascii;
-            loaded
+            Self::load_with_defaults(&st.path, &defaults, st.editorconfig.as_ref())?.0
         };
         if st.binary {
             // A binary placeholder holds no text: only its disk state follows the file.
@@ -1698,19 +1743,24 @@ impl Documents {
             st.disk_hash = loaded.content_hash;
             return Ok(true);
         }
-        if loaded.binary || utf16_binary(st, &loaded) || turned_binary(st, &loaded)? {
+        if loaded.binary
+            || st.utf16_reload_issue(&loaded).is_some()
+            || utf16_binary(st, &loaded)
+            || turned_binary(st, &loaded)?
+        {
             // The text buffer cannot show this file: keep it, its baseline and its conflict, so
             // nothing treats the buffer as matching the disk and autosave writes over it.
             return Ok(false);
         }
         let before = Self::encoding_state(st);
-        st.encoding = loaded.encoding;
+        st.native_to_ascii = native_to_ascii;
+        st.encoding.clone_from(&loaded.encoding);
         st.has_bom = loaded.has_bom;
         st.large = loaded.large;
         let ec_eol = st.editorconfig.as_ref().and_then(|ec| ec.end_of_line);
         st.doc.set_line_ending(ec_eol.unwrap_or_else(|| LineEnding::detect(&loaded.text)));
         self.replace_locked(id, st, &loaded.text)?;
-        st.synced(loaded.mtime_ms, loaded.content_hash, loaded.properties_source_has_nul);
+        st.synced_from_load(&loaded);
         self.announce_encoding(id, st, before);
         Ok(true)
     }
@@ -1802,10 +1852,8 @@ impl Documents {
                     return Ok(());
                 }
                 // Keep the text, and report the change so autosave leaves the binary file alone.
-                if !self.reload_locked(id, st, force_clean.then(|| st.encoding.clone()))?
-                    && let Some(stamp) = st.changed_on_disk().filter(|&stamp| st.conflict != Some(stamp))
-                {
-                    self.disk_conflict(id, st, stamp);
+                if !self.reload_locked(id, st, force_clean.then(|| st.encoding.clone()))? {
+                    self.report_disk_change(id, st);
                 }
                 Ok(())
             });
