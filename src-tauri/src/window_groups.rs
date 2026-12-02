@@ -597,6 +597,7 @@ pub fn save_before_quit(app: &AppHandle) {
 /// Makes `members` one group, in that order, showing `selected`. `caller` anchors it: on macOS
 /// the others join its native tab group, keeping its frame and fullscreen Space.
 fn group_windows(app: &AppHandle, members: Vec<String>, caller: &str, selected: &str) -> IdeResult<()> {
+    let members = open_members(members, caller, selected, |label| app.get_webview_window(label).is_some())?;
     // Elsewhere fullscreen puts each window in a separate Space; leave it before grouping.
     #[cfg(not(target_os = "macos"))]
     for label in &members {
@@ -606,6 +607,22 @@ fn group_windows(app: &AppHandle, members: Vec<String>, caller: &str, selected: 
     }
     app.state::<WindowsState>().groups.lock().merge(members, caller)?;
     select(app, caller, selected)
+}
+
+/// `members` still open. A window reopened for a group can close while the restore waits on a
+/// fullscreen transition; its label must not enter the model, where the next window given that
+/// label would count as a member.
+fn open_members(
+    members: Vec<String>,
+    caller: &str,
+    selected: &str,
+    open: impl Fn(&str) -> bool,
+) -> IdeResult<Vec<String>> {
+    let members: Vec<String> = members.into_iter().filter(|label| open(label)).collect();
+    if members.len() < 2 || !members.iter().any(|m| m == caller) || !members.iter().any(|m| m == selected) {
+        return Err(IdeError::not_found("A window of the group has closed"));
+    }
+    Ok(members)
 }
 
 const SAVED_GROUPS: &str = "window-groups.json";
@@ -940,6 +957,16 @@ mod tests {
         assert_eq!(saved_form(&saved, Path::new("wsl://Ubuntu/home/me/app/")), Path::new("wsl://Ubuntu/home/me/app"));
         assert_eq!(saved_form(&saved, Path::new("/alpha")), Path::new("/alpha"));
         assert_eq!(saved_form(&saved, Path::new("/other")), Path::new("/other"));
+    }
+
+    #[test]
+    fn grouping_leaves_out_windows_closed_meanwhile() {
+        let labels = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let open = |closed: &'static [&'static str]| move |label: &str| !closed.contains(&label);
+        assert_eq!(open_members(labels(&["a", "b", "c"]), "a", "c", open(&["b"])).unwrap(), labels(&["a", "c"]));
+        assert!(open_members(labels(&["a", "b"]), "a", "a", open(&["b"])).is_err());
+        assert!(open_members(labels(&["a", "b", "c"]), "a", "b", open(&["b"])).is_err());
+        assert!(open_members(labels(&["a", "b", "c"]), "a", "b", open(&["a"])).is_err());
     }
 
     #[test]
