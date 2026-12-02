@@ -31,6 +31,8 @@ describe("New menu templates by directory kind", () => {
       "php",
       "php-class",
       "csharp",
+      // Upstream's Razor template (main 9443517d1) belongs with C#.
+      "razor",
     ]);
     expect(ids(common)).toEqual([
       "html",
@@ -65,6 +67,7 @@ describe("New menu templates by directory kind", () => {
       "java",
       "csharp",
       "kotlin",
+      "razor",
     ]);
     expect(ids(common)).not.toContain("package-info");
   });

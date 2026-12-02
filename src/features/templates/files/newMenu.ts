@@ -19,6 +19,7 @@ const LANGUAGE_BY_EXTENSION: Record<string, TemplateLanguage> = {
   ipynb: "python",
   php: "php",
   cs: "csharp",
+  cshtml: "csharp",
   zig: "zig",
   rs: "rust",
   go: "go",
