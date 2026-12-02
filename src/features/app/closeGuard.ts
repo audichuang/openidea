@@ -17,7 +17,6 @@ import { call, IpcError, commands, isCancelled, isTauri, onIdeEvent, type Settin
 import { t, tx } from "@/platform/i18n";
 import { closeProject, provideLeaveProjectGuard, useProject } from "@/platform/project";
 import { isRemoteWindow, shutdownRemoteBackend, useRemote } from "@/platform/remote";
-import { useWindowGroup } from "@/platform/windowGroups";
 import { workflowSettings } from "@/platform/workflowSettings";
 import {
   maybeEditorService,
@@ -108,18 +107,12 @@ export interface CloseDeps {
   prepareClose?: () => Promise<EditorCloseSession | undefined>;
   /** Applies a Don't Save decision when the document host outlives the window. */
   discardChanges?: () => Promise<void>;
-  /** Shows this window before a prompt: closing a background tab asks in a window nobody sees. */
-  reveal?: () => Promise<void>;
 }
 
 /** Asks whatever must be asked; resolves true when the window may close. */
 export async function decideClose(input: CloseInput, deps: CloseDeps): Promise<boolean> {
-  const ask: Ask = async (request) => {
-    await deps.reveal?.();
-    return deps.ask(request);
-  };
   if (!input.quitting && input.windows <= 1 && input.confirmExit) {
-    const r = await ask({
+    const r = await deps.ask({
       title: t("app.exit.title"),
       body: t("app.exit.body"),
       buttons: [{ id: "exit", label: t("app.exit.confirm"), primary: true }],
@@ -131,7 +124,7 @@ export async function decideClose(input: CloseInput, deps: CloseDeps): Promise<b
   let terminateNames: readonly string[] = [];
   if (input.confirmTerminate && input.processes.length > 0) {
     const names = input.processes;
-    const r = await ask({
+    const r = await deps.ask({
       title:
         names.length === 1
           ? t("app.terminateProcesses.titleOne", { name: names[0]! })
@@ -182,7 +175,7 @@ export async function decideClose(input: CloseInput, deps: CloseDeps): Promise<b
     session = await deps.prepareClose?.();
     const dirty = input.dirty + (session?.dirty ?? 0);
     if (dirty > 0) {
-      const r = await ask({
+      const r = await deps.ask({
         title: t("app.unsaved.title"),
         body: t("app.unsaved.body", { count: dirty, project: input.project ?? t("app.title.default") }),
         buttons: [
@@ -228,12 +221,6 @@ const defaultDeps: CloseDeps = {
   },
   unsavedAfterSave: () => maybeEditorService()?.dirtyDocumentIds?.().length ?? 0,
   prepareClose: async () => maybeEditorService()?.prepareClose?.(),
-  reveal: async () => {
-    const { tabs } = useWindowGroup.getState();
-    const own = tabs.find((tab) => tab.current);
-    // An error result (the group just changed) must not stop the prompt.
-    if (tabs.length > 1 && own) await commands.windowGroupSelect(own.label).catch(() => {});
-  },
   disableConfirmExit: async () => {
     const r = await commands.settingsSet("global", "general.confirmExit", "false");
     if (r.status === "ok") useProject.setState({ settings: r.data });
@@ -322,13 +309,40 @@ function forgetTabs(): boolean {
   return true;
 }
 
+/**
+ * Takes the page out of keyboard and pointer input; the result puts it back and refocuses what had
+ * focus. Native menu actions still reach the window.
+ */
+function freezeInput(): () => void {
+  const focused = document.activeElement;
+  // inert alone keeps the focused editor and its keydown bindings (Backspace, Enter) working;
+  // `swallowFrozenKeys` stops those.
+  if (focused instanceof HTMLElement) focused.blur();
+  document.body.toggleAttribute("inert", true);
+  return () => {
+    document.body.toggleAttribute("inert", false);
+    if (focused instanceof HTMLElement && focused.isConnected) focused.focus();
+  };
+}
+
+function swallowFrozenKeys(e: KeyboardEvent) {
+  if (!document.body.hasAttribute("inert")) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}
+
 async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   if (closing) return false;
   closing = true;
   let forgot = false;
   let quitting = false;
+  let promptHeld = false;
+  let batchAborted = false;
+  let frozen: (() => void) | undefined;
   const cancel = async () => {
-    await (quitting ? commands.appCancelQuit() : commands.windowGroupCancelClose());
+    if (!batchAborted) {
+      await (quitting ? commands.appCancelQuit() : commands.windowGroupCancelClose());
+    }
     return false;
   };
   const undoForget = () => {
@@ -339,16 +353,43 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   try {
     const ctx = await commands.windowCloseContext();
     quitting = ctx.quitting;
-    // Each window of a quit asks about its own processes and unsaved changes, if it has any.
-    if (quitting) deps = raisingBeforeAsk(deps);
-    if (!(await closeDocumentWindows())) return await cancel();
+    const batch = quitting || ctx.batch;
+    const takePromptTurn = async () => {
+      if (promptHeld) return true;
+      // A peer's dialog may hold the turn for long; an edit made meanwhile would miss this window's count.
+      const thaw = freezeInput();
+      const granted = await commands.windowBeginPrompt().finally(thaw);
+      if (!granted) {
+        batchAborted = true;
+        return false;
+      }
+      promptHeld = true;
+      return true;
+    };
+    // In a quit or multi-tab close, windows check in parallel; only a window that needs to ask
+    // acquires the prompt turn and comes forward so prompts still run one at a time.
+    if (batch) {
+      const baseAsk = deps.ask;
+      deps = {
+        ...deps,
+        ask: async (request) => {
+          if (!(await takePromptTurn())) return { button: "cancel", checked: false };
+          await raiseWindowForPrompts();
+          return baseAsk(request);
+        },
+      };
+    }
+    if (ctx.hasDocumentWindows !== false) {
+      // Document windows ask on their own; holding the turn meanwhile keeps peers at the close
+      // barrier from timing out and closing while that answer may still cancel the batch.
+      if (batch && !(await takePromptTurn())) return false;
+      if (!(await closeDocumentWindows())) return await cancel();
+    }
     const s = useProject.getState();
     const welcome = returnsToWelcome(quitting, ctx.windows, !!(s.project || s.lightEdit), s.settings);
     const remote = useRemote.getState();
     let stop = false;
     if (remote.session && !remote.lost) {
-      // A background tab asks in a window nobody sees: show it first, as decideClose does.
-      await deps.reveal?.();
       const r = await deps.ask({
         title: tx("Close Remote Development Window"),
         body: createElement(RemoteCloseMessage, { session: remote.session }),
@@ -400,7 +441,16 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       forgot = false;
       return await cancel();
     }
-    return true;
+    // Every unsaved change is settled now; while peers still ask, an edit here would close unasked.
+    frozen = freezeInput();
+    if (await commands.windowReadyToClose()) {
+      frozen = undefined;
+      return true;
+    }
+    batchAborted = true;
+    undoForget();
+    maybeEditorService()?.cancelClose?.();
+    return false;
   } catch (e) {
     undoForget();
     maybeEditorService()?.cancelClose?.();
@@ -408,6 +458,11 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
     deps.onSaveFailed(e);
     return false;
   } finally {
+    frozen?.();
+    if (promptHeld) {
+      promptHeld = false;
+      void commands.windowEndPrompt().catch(() => {});
+    }
     closing = false;
   }
 }
@@ -499,6 +554,8 @@ export function installCloseGuard(deps: CloseDeps = defaultDeps): () => void {
     }),
     provideLeaveProjectGuard((keepUntitled) => confirmLeave(deps, undefined, keepUntitled)),
   ];
+  window.addEventListener("keydown", swallowFrozenKeys, true);
+  unsubs.push(() => window.removeEventListener("keydown", swallowFrozenKeys, true));
   let unlisten: (() => void) | undefined;
   let disposed = false;
   if (isTauri()) {

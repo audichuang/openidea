@@ -14,6 +14,7 @@ import { hideSplash } from "./platform/splash";
 import { isWebMode } from "./platform/webBridge";
 import { installMiddleClickPasteGuard, installWebKitClipboardGuard } from "./platform/webkitClipboard";
 import { prefetchLazyComponents } from "./ui";
+import { installFullscreenEscapeGuard } from "./workbench/fullscreenEscape";
 import { installFullscreenDragGuard, installWindowDrag, trackFullscreen } from "./workbench/window-drag";
 
 export type Activate = () => void | (() => void);
@@ -59,6 +60,9 @@ export async function installCommonWindowBoot(): Promise<void> {
     });
   }
   if (os !== "macos" && desktop) installFullscreenDragGuard(trackFullscreen());
+  // Every window can enter full screen. Installed here, before any feature's key handlers, so it
+  // wraps the Escape they see.
+  installFullscreenEscapeGuard();
   installPointerFocus();
   installMiddleClickLinks();
   installImeKeyGuard();

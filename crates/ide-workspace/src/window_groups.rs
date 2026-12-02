@@ -13,6 +13,23 @@ pub fn merge_candidates(windows: &[String], caller: &str, is_project: impl Fn(&s
     windows.iter().filter(|label| is_project(label)).cloned().collect()
 }
 
+/// Why windows cannot join a native tab group now (macOS), given whether the group is entering or
+/// leaving fullscreen and, for each window that must join, whether it is in a fullscreen Space of
+/// its own and whether it is entering or leaving fullscreen. With no window to join, nothing is
+/// blocked: switching tabs never waits on a transition.
+pub fn tab_join_blocker(group_moving: bool, joining: impl IntoIterator<Item = (bool, bool)>) -> Option<&'static str> {
+    let mut joining = joining.into_iter().peekable();
+    joining.peek()?;
+    let (fullscreen, moving) = joining.fold((false, group_moving), |(f, m), (fs, mv)| (f || fs, m || mv));
+    if moving {
+        Some("A project window is entering or leaving full screen. Try again when it has.")
+    } else if fullscreen {
+        Some("Another project window is in its own full screen space. Exit full screen there first.")
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowGroup {
     pub members: Vec<String>,
@@ -31,17 +48,6 @@ impl WindowGroups {
 
     pub fn groups(&self) -> &[WindowGroup] {
         &self.groups
-    }
-
-    /// Takes the groups a platform reports (macOS window tabs); `false` when nothing changed.
-    pub fn replace(&mut self, groups: Vec<WindowGroup>) -> bool {
-        let groups: Vec<_> =
-            groups.into_iter().filter(|g| g.members.len() > 1 && g.members.contains(&g.selected)).collect();
-        if groups == self.groups {
-            return false;
-        }
-        self.groups = groups;
-        true
     }
 
     pub fn merge(&mut self, members: Vec<String>, selected: &str) -> IdeResult<()> {
@@ -82,16 +88,37 @@ impl WindowGroups {
         Ok(before)
     }
 
+    /// The system showed `member`'s tab itself (macOS Window menu): it becomes the selection.
+    /// Whether the selection changed.
+    pub fn shown(&mut self, member: &str) -> bool {
+        let Some(group) = self.groups.iter_mut().find(|g| g.members.iter().any(|m| m == member)) else {
+            return false;
+        };
+        if group.selected == member {
+            return false;
+        }
+        group.selected = member.to_owned();
+        true
+    }
+
+    /// The member `detach(member)` will make active: the selection, or the selected member's neighbour.
+    pub fn successor(&self, member: &str) -> Option<String> {
+        let group = self.group(member)?;
+        if group.selected != member {
+            return Some(group.selected.clone());
+        }
+        let index = group.members.iter().position(|m| m == member)?;
+        let next = if index + 1 < group.members.len() { index + 1 } else { index.checked_sub(1)? };
+        Some(group.members[next].clone())
+    }
+
     /// Returns the remaining active member, including when the last pair dissolves.
     pub fn detach(&mut self, member: &str) -> Option<String> {
+        let selected = self.successor(member)?;
         let i = self.groups.iter().position(|g| g.members.iter().any(|m| m == member))?;
         let group = &mut self.groups[i];
-        let index = group.members.iter().position(|m| m == member).unwrap();
-        group.members.remove(index);
-        if group.selected == member {
-            group.selected = group.members[index.min(group.members.len() - 1)].clone();
-        }
-        let selected = group.selected.clone();
+        group.members.retain(|m| m != member);
+        group.selected = selected.clone();
         if group.members.len() < 2 {
             self.groups.remove(i);
         }
@@ -200,6 +227,26 @@ pub fn groups_to_save(current: Vec<SavedGroup>, not_reopened: Vec<SavedGroup>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tab_the_system_shows_becomes_the_selection() {
+        let mut groups = WindowGroups::default();
+        groups.merge(members(&["a", "b", "c"]), "a").unwrap();
+        assert!(groups.shown("c"));
+        assert_eq!(groups.group("a").unwrap().selected, "c");
+        assert!(!groups.shown("c"));
+        assert!(!groups.shown("other"));
+    }
+
+    #[test]
+    fn tab_join_waits_for_transitions_and_other_fullscreen_spaces() {
+        // Switching tabs adds no window: never blocked, even mid transition.
+        assert_eq!(tab_join_blocker(true, []), None);
+        assert_eq!(tab_join_blocker(false, [(false, false)]), None);
+        assert!(tab_join_blocker(true, [(false, false)]).is_some());
+        assert!(tab_join_blocker(false, [(false, false), (false, true)]).is_some());
+        assert!(tab_join_blocker(false, [(true, false)]).is_some());
+    }
     fn members(values: &[&str]) -> Vec<String> {
         values.iter().map(|s| (*s).into()).collect()
     }
@@ -222,22 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn replacing_with_platform_groups_reports_changes_and_drops_invalid_groups() {
-        let mut groups = WindowGroups::default();
-        let reported = vec![
-            WindowGroup { members: members(&["a", "b"]), selected: "b".into() },
-            WindowGroup { members: members(&["lone"]), selected: "lone".into() },
-            WindowGroup { members: members(&["c", "d"]), selected: "gone".into() },
-        ];
-        assert!(groups.replace(reported.clone()));
-        assert_eq!(groups.groups(), &reported[..1]);
-        assert!(!groups.replace(reported));
-        assert_eq!(groups.group("b").unwrap().selected, "b");
-        assert!(groups.replace(Vec::new()));
-        assert!(groups.group("a").is_none());
-    }
-
-    #[test]
     fn selecting_and_detaching_preserve_the_other_sessions() {
         let mut groups = WindowGroups::default();
         groups.merge(members(&["a", "b", "c"]), "b").unwrap();
@@ -247,6 +278,19 @@ mod tests {
         assert_eq!(groups.group("a").unwrap().members, members(&["a", "b"]));
         assert_eq!(groups.detach("b"), Some("a".into()));
         assert!(groups.group("a").is_none());
+    }
+
+    #[test]
+    fn the_successor_is_the_member_detach_selects() {
+        let mut groups = WindowGroups::default();
+        groups.merge(members(&["a", "b", "c"]), "b").unwrap();
+        assert_eq!(groups.successor("a"), Some("b".into()));
+        assert_eq!(groups.successor("b"), Some("c".into()));
+        groups.select("a", "c").unwrap();
+        assert_eq!(groups.successor("c"), Some("b".into()));
+        assert_eq!(groups.successor("unrelated"), None);
+        assert_eq!(groups.detach("c"), Some("b".into()));
+        assert_eq!(groups.group("a").unwrap().selected, "b");
     }
 
     #[test]
