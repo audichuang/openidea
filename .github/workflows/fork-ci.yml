@@ -530,16 +530,16 @@ jobs:
       - run: pnpm test --shard=${{ matrix.shard }}/3
 
   e2e:
-    name: E2E (${{ matrix.shard }}/4)
+    name: E2E (${{ matrix.shard }}/5)
     needs: scope
     if: needs.scope.outputs.web == 'true'
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # Four shards: two took about 14 min each (184 tests on 2 workers); standard runners
-        # are free for this public repository.
-        shard: [1, 2, 3, 4]
+        # Five shards: a slow runner exceeded 30 min; side-by-side runs with 2/3/4 workers
+        # showed no reliable speedup from more workers, and 4 broke tests (#697).
+        shard: [1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04
     # Keep the tag in step with @playwright/test (same as ci.yml).
     container: mcr.microsoft.com/playwright:v1.64.1-noble
@@ -550,7 +550,7 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - run: pnpm e2e --shard=${{ matrix.shard }}/4
+      - run: pnpm e2e --shard=${{ matrix.shard }}/5
         env:
           HOME: /root
       - uses: actions/upload-artifact@v6
