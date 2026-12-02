@@ -594,20 +594,32 @@ jobs:
     if: always() && needs.passed.result == 'failure' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       issues: write
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          title="develop 的 Fork CI 紅了：${GITHUB_SHA::9}"
-          # Why: a rerun of the same run reaches this job again. No --search: the search index lags
-          # behind a just-created issue, so it let a duplicate through.
-          open=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --limit 200 --json title --jq "[.[] | select(.title == \"$title\")] | length")
-          [ "$open" = 0 ] || { echo "issue for ${GITHUB_SHA::9} already open"; exit 0; }
-          gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "commit：$GITHUB_SHA
-          run：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          jobs=$(gh api --paginate --slurp "$repo/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100")
+          # The gate itself fails for a cancelled matrix leg, even when a sibling actually failed.
+          results=$(jq '[.[].jobs[] | select(.name != "Fork CI passed" and .name != "Alert on red develop") | .conclusion]' <<< "$jobs")
+          if jq -e 'any(.[]; . == "cancelled") and all(.[]; . == "cancelled" or . == "skipped" or . == "success")' <<< "$results" >/dev/null; then
+            echo "Only cancellations; no alert."
+            exit 0
+          fi
 
-          這個 commit 可能已經發版：發版不再等 develop push 的這次 run（見 FORK.md Release）。
-          處理：先照 FORK.md Merge gate 重跑失敗的 job 一次；再紅就修。
+          title="Fork CI failures on develop"
+          # List directly: the issue search index can lag behind the preceding develop run.
+          issue=$(gh api --paginate "$repo/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" |
+            jq -r --arg title "$title" '.[] | select(.title == $title and (has("pull_request") | not)) | .number')
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          body="@audichuang Fork CI failed for \`$GITHUB_SHA\`. [View this attempt]($run)."
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" -R "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$body
 
-          @audichuang"
+          This commit may already have shipped. Follow the merge gate in FORK.md to rerun the failed jobs and investigate a repeated failure."
+          fi
