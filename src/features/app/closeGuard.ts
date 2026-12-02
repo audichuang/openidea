@@ -350,7 +350,14 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   let frozen: (() => void) | undefined;
   const acquirePromptTurn = async () => {
     if (!promptHeld) {
-      promptHeld = await commands.windowBeginPrompt();
+      // Fork: a peer's dialog may hold the turn for long, and a tab returning to Welcome closes its
+      // project right after it without asking again: an edit made meanwhile would be lost.
+      const thaw = freezeInput();
+      try {
+        promptHeld = await commands.windowBeginPrompt();
+      } finally {
+        thaw();
+      }
       batchAborted = !promptHeld;
     }
     return promptHeld;
