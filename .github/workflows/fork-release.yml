@@ -36,8 +36,10 @@ permissions:
 
 concurrency:
   group: fork-release-${{ github.ref }}
-  # A newer push or dispatch on a branch supersedes the candidate in flight; tags never cancel each other.
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  # develop candidates run to the end, the newest one queued behind (a merge from another session
+  # cancelled a 76-minute candidate, 12-03); a newer push or dispatch on another branch supersedes
+  # its candidate in flight; tags never cancel each other.
+  cancel-in-progress: ${{ github.ref_type != 'tag' && github.ref != 'refs/heads/develop' }}
 
 env:
   CARGO_TERM_COLOR: always
