@@ -71,16 +71,20 @@ The rebase inventory's "真 bug／效能可送上游" label is a lead, not a ver
 - Test fixtures with multi-root commits: put the `repo` field on a variable, not a `Commit` literal, or tsc rejects it (#5718's red CI).
 - Commit with `PATH="$HOME/.cargo/bin:$PATH"`: the pre-commit hook runs `rustfmt` and fails with `EACCES` without it.
 - Keep upstream's deliberate UI rules even when they limit the fix (#5718: Commit's left divider stays header-only, so Repository is resizable from rows only when a fixed column leads). Say so in the body and offer the alternative.
-- English UI for screenshots: `commands.settingsSet("global", "appearance.locale", JSON.stringify("en"))` in the dev app (its settings are in the worktree's own dev data dir, not the user's). Real drags: `.agents/skills/fork-verify/scripts/drag.swift`. Images: the fork's `pr-assets` branch.
+- English UI for screenshots: `commands.settingsSet("global", "appearance.locale", JSON.stringify("en"))` in the dev app (its settings are in the worktree's own dev data dir, not the user's). Real drags: `.agents/skills/fork-verify/scripts/drag.swift`. Images: the fork's `pr-assets` branch. Crop to the editor island: the Project tree shows the checkout's local path and the title bar the fork branch (upstream PR 7589's review). While a PR is in review, upload changed shots to a new path instead of overwriting the ones its body shows.
 - Examples of merged external UI fixes: #5645 #5620 #5578 #5662 #5484 #5428 #5458 #5505 #5473 #5440.
 
 ## A red job unrelated to the change
 
-Per `pr`'s `after-open.md`. Known flaky here: `ide-host::mcp` timing tests (~10 s timeouts on the Linux runner; #5754, where the maintainer named it himself on merge). Run the test alone with `rust-remote nextest run -p ide-host --test mcp -E 'test(<name>)'`.
+Per `pr`'s `after-open.md`. Known flaky here: `ide-host::mcp` timing tests (~10 s timeouts on the Linux runner; #5754, where the maintainer named it himself on merge). Run the test alone with `rust-remote nextest run -p ide-host --test mcp -E 'test(<name>)'`. On macOS, `ide-agent` `tests::shutdown_reasons_mark_only_in_flight_tasks_interrupted_and_keep_idle_tasks_clean` can hang until the job's time limit (twice on upstream PR 7589, once on 7612); it ends `shutdown_with` without waiting for the fake agent's `wait` loop, which the file's `shut_down` helper exists to avoid. Frontend's `runConfigForm.test.tsx` `waitFor` times out on a loaded runner.
 
 A local full `pnpm test` needs `~/.cargo/bin` on `PATH` (`scripts/smoke-paths.test.ts` spawns cargo, `EACCES` without it), and must not overlap a dev-app Rust build: `perf/lib/causality.test.ts` then hits its 10 s timeouts (15 reds on upstream PR 7669, 15/15 green alone).
 
 Proving a red is upstream's own (upstream PRs 7572 and 7578, 2026-12-03): upstream's `main` runs of `ci.yml` are often all cancelled, so there may be no finished `main` run to cite. Reproduce each failure locally on the PR's base commit and on the current `origin/main` with the same numbers, and name both shas. A Frontend job that stops at `pnpm format:check` on a file the PR doesn't touch never ran its tests: run `pnpm test` locally and say so. `gh-wait` may report the skipped "PR check" of an older head as success; check that the run's `headSha` is the PR's current head.
+
+A red that only this branch's runs show: before blaming the runner, look for the same failure in other PRs' jobs. List runs with `gh run list --workflow CI`, read jobs from `gh api repos/l0ng-ai/openidea/actions/runs/<id>/jobs` (cancelled runs often have no jobs at all), and grep each job's `gh api --allow-escape-sequences …/actions/jobs/<id>/logs` with the colour codes stripped. A hang on an unrelated PR is the evidence the reviewer accepted for 7589; 30 green runs of `rust-remote nextest run -p <crate> -E 'test(=<name>)' --stress-count 30` on the head and on the base support it but don't show a runner-only hang.
+
+When upstream cancels CI on many PRs and `main` in the same minute (it did twice on 2026-12-03), a push only starts runs that get cancelled too. Wait with `gh-wait run <id>` for the queued `main` run, then for half an hour without bulk cancellations, then merge `origin/main` and push once.
 
 ## Branch, push, open
 
