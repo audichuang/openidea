@@ -205,10 +205,13 @@ export function currentPlan(): PlannedCommit {
     (scope && !plan.included.length) || (roots.length === 0 && unavailableRoots.length > 0)
       ? []
       : commitRepos(plan.included, roots, currentRepo());
-  // A repository unticked in the staging area stays out: concluding its merge would commit its whole index.
+  // A repository unticked in the staging area stays out while it has staged files: concluding its
+  // merge would commit them. Without any, its merge can still be concluded (it has no row to tick).
   const leftOut = staging && roots.length > 1 ? stagingExcludedRoots : null;
+  const hidesStaged = (r: string | null) =>
+    !!r && !!leftOut?.has(r) && plan.exclude.some((p) => rootOf(p, roots) === r);
   const concludesMerge =
-    !plan.included.length && !amend && repositories.some((r) => mergeInProgress(r) && !(r && leftOut?.has(r)));
+    !plan.included.length && !amend && repositories.some((r) => mergeInProgress(r) && !hidesStaged(r));
   return {
     ...plan,
     // Excluded files are committed as HEAD has them: the merge would be recorded without its changes.

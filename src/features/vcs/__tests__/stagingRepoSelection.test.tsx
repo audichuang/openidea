@@ -173,6 +173,21 @@ describe("the repository checkboxes of the staging area", () => {
     expect(currentPlan().included.map((f) => f.path)).toEqual([`${A}/a.ts`]);
   });
 
+  it("still concludes the merge of an unticked repository left with no staged files", () => {
+    // The merge's conflicts were resolved back to HEAD: the repository has no row to tick again.
+    useVcs.setState({
+      operations: { [A]: "merge" },
+      branch: { operation: "merge" } as never,
+      status: [file(B, "b.ts", "modified", null)],
+    });
+    act(() => useCommit.setState({ stagingExcludedRoots: new Set(roots) }));
+    const plan = currentPlan();
+    expect(plan.concludesMerge).toBe(true);
+    expect(plan.repositories).toEqual([A]);
+    render(<CommitToolWindow />);
+    expect((screen.getByRole("button", { name: "Commit" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("disables Commit once every repository is unticked", () => {
     render(<CommitToolWindow />);
     const commit = () => screen.getByRole("button", { name: "Commit" }) as HTMLButtonElement;
