@@ -8,7 +8,9 @@ name: Fork Release
 # fork releases and never to upstream ones. A `fork-release-dryrun-*` tag builds both and uploads
 # them as workflow artifacts only.
 #
-# Every develop push (and a weekly run) builds a release candidate: the same signed, notarized
+# Every develop push (and a weekly run) builds a release candidate, except a push that touches only
+# the paths-ignore list below (docs: nothing the app embeds; keep it in sync with fork-ci.yml's scope
+# case), which would otherwise cancel the candidate in flight. A candidate is the same signed, notarized
 # build under the version the next release will carry (the fork base plus the next free fork.N),
 # kept as a workflow artifact, and rolls the release target cache forward. A candidate can also be
 # dispatched on another branch (`gh workflow run fork-release.yml --ref rebase/vX`) to build the
@@ -21,6 +23,8 @@ on:
   push:
     tags: ["v*-fork.*", "fork-release-dryrun-*"]
     branches: [develop]
+    # Tag pushes ignore path filters. fork.8's candidate was cancelled by a docs-only merge (#735).
+    paths-ignore: ["**.md", "docs/**", LICENSE, NOTICE, ".claude/**", "scripts/fork/**"]
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
