@@ -1,11 +1,14 @@
 # Topic map for scripts/fork/regroup.py: glob -> topic, first match wins (fnmatch: * also
 # matches "/"). Commit order is the order below, except "last = true" topics, which go last.
 # A path that differs from upstream and that no glob matches makes regroup.py fail: add it.
+# Topics hold whole files. A file several features changed goes to 接線與生成檔, so a topic
+# commit holds only its own feature; still, going back to upstream is a PR per feature, never
+# a revert of a topic commit.
 
 [[topic]]
 name = "接線與生成檔"
 last = true
-about = "Upstream files several fork features register in: locales, lib.rs/mod.rs, generated bindings, command snapshot, manifests and lockfile, keymaps, shared settings types."
+about = "Upstream files several fork features change: locales, lib.rs/mod.rs, generated bindings, command snapshot, manifests and lockfile, keymaps, shared settings types, and files that mix features."
 globs = [
   "src/platform/locales/*",
   "src/bindings.ts",
@@ -33,6 +36,12 @@ globs = [
   "src/features/index.ts",
   "src/features/fork.ts",
   "src/workbench/contributions.ts",
+  "crates/ide-workspace/src/history.rs",
+  "crates/ide-workspace/src/documents/workspace_edit.rs",
+  "src/features/vcs/CommitView*",
+  "src/features/project-tree/contextMenu*",
+  "src/features/project-tree/roots.test.ts",
+  "src/features/templates/__tests__/create.test.ts",
 ]
 
 [[topic]]
@@ -68,6 +77,9 @@ globs = [
   "crates/ide-host/tests/fixtures/clip-*",
   "docs/clipcode/*",
   "src/features/vcs/*[Cc]lip*",
+  "src/features/vcs/PathText*",
+  "src/features/vcs/fitText*",
+  "src/features/vcs/__tests__/fitText*",
   "src/features/settings/pages/*[Cc]lip*",
   "crates/ide-clipboard/*",
   "src/platform/clipboard*",
@@ -129,6 +141,7 @@ globs = [
   "crates/ide-vfs/*",
   "crates/ide-workspace/src/documents.rs",
   "crates/ide-workspace/tests/documents.rs",
+  "crates/ide-workspace/tests/workspace_edits.rs",
   "crates/ide-host/tests/light_edit.rs",
   "src/features/deployment/*",
   "src/features/vcs/CombinedDiff.tsx",
@@ -142,12 +155,9 @@ about = "Rename/move of tracked files updates the git index (to go back to upstr
 globs = [
   "crates/ide-workspace/src/git_index.rs",
   "crates/ide-workspace/src/file_moves.rs",
-  "crates/ide-workspace/src/history*",
   "crates/ide-workspace/src/unity/*",
-  "crates/ide-workspace/src/documents/workspace_edit.rs",
-  "crates/ide-workspace/tests/*",
+  "crates/ide-workspace/tests/file_operations.rs",
   "crates/ide-host/tests/workspace_edits.rs",
-  "crates/ide-workspace/src/settings.rs",
 ]
 
 [[topic]]
@@ -164,14 +174,10 @@ globs = ["src/features/http-client/*", "e2e/httpResponseBody*"]
 name = "Commit 視窗與 New 選單外觀"
 about = "Commit window Show Diff, counts, middle truncation, summary; New menu ordering; repository filter (to go back to upstream, user decision 12-04)."
 globs = [
-  "src/features/vcs/CommitView*",
   "src/features/vcs/commitSummary*",
   "src/features/vcs/__tests__/commitSummary*",
   "src/features/vcs/changesExpansion*",
   "src/features/vcs/__tests__/changesExpansion*",
-  "src/features/vcs/fitText*",
-  "src/features/vcs/__tests__/fitText*",
-  "src/features/vcs/PathText*",
   "src/features/vcs/pathDetail*",
   "src/features/vcs/__tests__/pathDetail*",
   "src/features/vcs/RepositoryFilterPopup*",
@@ -288,6 +294,8 @@ globs = [
   "src/workbench/*",
   "crates/ide-agent/*",
   "crates/ide-language/*",
+  "crates/ide-workspace/src/settings.rs",
+  "crates/ide-workspace/src/history_recorder.rs",
   "crates/ide-host/tests/plugins.rs",
   "e2e/*",
 ]
