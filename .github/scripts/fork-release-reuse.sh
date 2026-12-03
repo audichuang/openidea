@@ -46,6 +46,15 @@ oldest_success() {
   done <<< "$1"
 }
 
+build() {
+  local id status conclusion
+  while read -r id status conclusion _; do
+    [ -z "$id" ] || echo "::notice::candidate run $id: $status ${conclusion/null/unfinished}"
+  done <<< "$list"
+  echo "::notice::no usable candidate for $GITHUB_SHA: building"
+  exit 0
+}
+
 # Stops after two listings in a row with nothing running: one that timed out, or one the first
 # listing did not show yet, may have finished or appeared since.
 quiet=0
@@ -59,7 +68,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
   now=$(date +%s)
   running=$(awk -v now="$now" -v max="$max_age" '$2 != "completed" && now - $4 < max { printf "%s ", $1 }' <<< "$list")
   if [ -z "$running" ]; then
-    [ "$quiet" = 0 ] || break
+    [ "$quiet" = 0 ] || build
     quiet=1
     continue
   fi
@@ -68,10 +77,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
   sleep 60
 done
 
-# The deadline may have ended the loop between a candidate's success and the next listing.
+# Only the deadline gets here: a candidate may have succeeded since the last listing.
 list=$(candidates) || list=""
 oldest_success "$list"
-while read -r id status conclusion _; do
-  [ -z "$id" ] || echo "::notice::candidate run $id: $status ${conclusion/null/unfinished}"
-done <<< "$list"
-echo "::notice::no usable candidate for $GITHUB_SHA: building"
+build

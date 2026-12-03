@@ -118,6 +118,12 @@ check "final recheck catches a candidate the first listing missed" 5 0
 reset; state 1 ""; state 2 "5 develop in_progress - 10"; state 3 "5 develop completed success 10"; builds 5
 check "a running candidate the first listing missed is awaited" 5 1
 
+# Codex round 3: the decision is the second empty listing; a later listing must not overrule it
+# with a success-only check (a candidate appearing after it is not seen at all).
+reset; state 1 ""; state 3 "5 develop in_progress - 1"; state 4 "5 develop completed success 1"; builds 5
+check "two empty listings build without a third" "" 0
+[ "$(cat "$t/calls")" = 2 ] || { echo "FAIL two empty listings: $(cat "$t/calls") listings"; failed=1; }
+
 reset; state 1 "5 develop in_progress - 0"; state 181 "5 develop completed success 0"; builds 5
 check "a success right at the deadline is still used" 5 180
 
