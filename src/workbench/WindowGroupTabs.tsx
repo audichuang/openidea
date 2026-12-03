@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, typ
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import type { RemoteTarget } from "@/platform/ipc";
-import { usePlatform } from "@/platform/platformInfo";
 import { basename } from "@/platform/project";
 import { parseRemoteLocation, recentRemotes, sameTarget, targetName } from "@/platform/remote";
 import { refreshWindowGroup, reorderedTabs, useWindowGroup } from "@/platform/windowGroups";
@@ -53,20 +52,9 @@ function run(work: Promise<unknown>) {
   );
 }
 
-/**
- * The window group's project tabs, below the toolbar. On macOS the group is an AppKit tab group
- * whose own tab bar is hidden (`hide_system_tab_bars`), so the tabs stay below the toolbar in
- * fullscreen too, as in IntelliJ. `hidePageTabs` (Distraction Free) hides them.
- */
-export function WindowGroupTabs({ hidePageTabs = false }: { hidePageTabs?: boolean }) {
-  return hidePageTabs ? null : <PageTabs />;
-}
-
-function PageTabs() {
+export function WindowGroupTabs() {
   const tabs = useWindowGroup((state) => state.tabs);
   useSyncExternalStore(subscribeTabColors, tabColorsVersion);
-  // macOS: IntelliJ's look there, equal tabs with the title centred and close on hover.
-  const mac = usePlatform((s) => s.os === "macos");
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<number | null>(null);
   const tx = useTx();
@@ -154,7 +142,7 @@ function PageTabs() {
 
   if (tabs.length < 2) return null;
   return (
-    <div ref={bar} className={`${styles.bar} ${mac ? styles.mac : ""}`} data-window-group>
+    <div ref={bar} className={styles.bar} data-window-group>
       <div
         className={styles.tabs}
         role="tablist"
@@ -203,8 +191,6 @@ function PageTabs() {
                 showContextMenu(e, [
                   {
                     label: "Move Tab to New Window",
-                    // macOS (AppKit tab group): only the shown tab moves out, as before upstream's per-tab arrows.
-                    disabled: mac && !tab.current ? true : undefined,
                     run: () => executeAction("window.detachTab", tab.label),
                   },
                   {
@@ -274,15 +260,13 @@ function PageTabs() {
                 title={tx`Close ${tab.name}`}
                 onClick={() => run(executeAction("window.closeTab", tab.label))}
               />
-              {!mac && (
-                <IconButton
-                  icon="external-link"
-                  size="small"
-                  className={styles.detach}
-                  title={tx`Move ${tab.name} to New Window`}
-                  onClick={() => run(executeAction("window.detachTab", tab.label))}
-                />
-              )}
+              <IconButton
+                icon="external-link"
+                size="small"
+                className={styles.detach}
+                title={tx`Move ${tab.name} to New Window`}
+                onClick={() => run(executeAction("window.detachTab", tab.label))}
+              />
             </div>
           );
         })}
