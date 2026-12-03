@@ -13,6 +13,7 @@ import { useProject } from "@/platform/project";
 import { useContextMenuStore } from "@/ui/Menu";
 import { ChangesTree, CommitToolWindow } from "../CommitView";
 import { planCommit } from "../changes";
+import { currentPlan } from "../commitSelection";
 import { useChangelists } from "../changelists";
 import { useCommit } from "../commitStore";
 import { isCommitAll, stagingChecks } from "../staging";
@@ -156,6 +157,20 @@ describe("the repository checkboxes of the staging area", () => {
     useVcs.setState({ roots: [A], status: [file(A, "a.ts", "modified", null), file(A, "b.ts", null, "modified")] });
     render(<ChangesTree mode="commit" />);
     expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+  });
+
+  it("does not conclude a merge in a repository the user unticked", () => {
+    useVcs.setState({
+      operations: { [A]: "merge" },
+      status: [file(A, "a.ts", "modified", null), file(B, "b.ts", "modified", null)],
+    });
+    act(() => useCommit.setState({ stagingExcludedRoots: new Set(roots) }));
+    const plan = currentPlan();
+    expect(plan.concludesMerge).toBe(false);
+    // The unticked repositories' staged files stay out of the commit, as before upstream's merge conclusion.
+    expect(plan.exclude).toEqual([`${A}/a.ts`, `${B}/b.ts`]);
+    act(() => useCommit.setState({ stagingExcludedRoots: new Set([B]) }));
+    expect(currentPlan().included.map((f) => f.path)).toEqual([`${A}/a.ts`]);
   });
 
   it("disables Commit once every repository is unticked", () => {
