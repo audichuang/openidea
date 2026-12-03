@@ -58,7 +58,16 @@ pub enum ClipCopySource {
     /// The files a commit changed, at that commit.
     CommitFiles { repo: PathBuf, rev: String, paths: Vec<PathBuf> },
     /// The files changed between two revisions (`base`..`tip` endpoints), at `tip`.
-    Range { repo: PathBuf, base: String, tip: String, paths: Vec<PathBuf> },
+    Range {
+        repo: PathBuf,
+        base: String,
+        tip: String,
+        paths: Vec<PathBuf>,
+        /// In PR views, spell files relative to a selected linked worktree.
+        #[serde(default, rename = "repoRelative")]
+        #[specta(optional)]
+        repo_relative: bool,
+    },
     /// The files changed between a root commit's empty base and `tip`, at `tip`
     /// (a range whose oldest commit has no parent).
     RootRange { repo: PathBuf, tip: String, paths: Vec<PathBuf> },
@@ -293,6 +302,18 @@ fn git_copy(
     settings: &Settings,
     mode: ClipNonTextMode,
 ) -> IdeResult<ClipCopyResult> {
+    git_copy_spelled(project, content_roots, found, settings, mode, false)
+}
+
+/// [`git_copy`]; `worktree_relative` spells each file by its path in its repository (see [`worktree_selection`]).
+fn git_copy_spelled(
+    project: &Path,
+    content_roots: &[PathBuf],
+    found: GitItems,
+    settings: &Settings,
+    mode: ClipNonTextMode,
+    worktree_relative: bool,
+) -> IdeResult<ClipCopyResult> {
     // Named as the payload would spell them: relative to the project when the repository is inside it.
     let project_canon = dunce::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
     let shown = |root: &Path, rel: String| match root.strip_prefix(&project_canon) {
@@ -309,13 +330,14 @@ fn git_copy(
     let portable = |i: &ExportItem| {
         let rel = &i.relative_path;
         ide_clip::paths::is_exportable_relative_path(rel)
-            && match i.root.path().strip_prefix(&project_canon) {
-                Ok(sub) if !sub.as_os_str().is_empty() => {
-                    ide_clip::paths::is_exportable_relative_path(&shown(i.root.path(), rel.clone()))
-                }
-                Ok(_) => true,
-                Err(_) => !i.root.path().to_string_lossy().chars().any(char::is_control),
-            }
+            && (worktree_relative
+                || match i.root.path().strip_prefix(&project_canon) {
+                    Ok(sub) if !sub.as_os_str().is_empty() => {
+                        ide_clip::paths::is_exportable_relative_path(&shown(i.root.path(), rel.clone()))
+                    }
+                    Ok(_) => true,
+                    Err(_) => !i.root.path().to_string_lossy().chars().any(char::is_control),
+                })
     };
     let (items, unportable): (Vec<_>, Vec<_>) = found.items.into_iter().partition(portable);
     for item in unportable {
@@ -325,7 +347,12 @@ fn git_copy(
     if items.is_empty() && skipped > 0 {
         return Ok(refused_result(skipped, Vec::new(), refusals, settings));
     }
-    file_copy(git_selection(project, content_roots, items)?, skipped, Vec::new(), refusals, settings, mode)
+    let sel = if worktree_relative {
+        worktree_selection(project, content_roots, items)?
+    } else {
+        git_selection(project, content_roots, items)?
+    };
+    file_copy(sel, skipped, Vec::new(), refusals, settings, mode)
 }
 
 /// A files result that copied nothing because every selected path was skipped: it names what was skipped, which
@@ -442,6 +469,36 @@ fn git_selection(project: &Path, content_roots: &[PathBuf], items: Vec<ExportIte
     ExportSelection::anchored(roots, None, project, content_roots, &[], items).map_err(err)
 }
 
+/// A PR copy of a linked worktree of the project's own repository: headers are the paths Git gives
+/// relative to the worktree, while the filters and the `clipcode-root` line stay those of the
+/// project-anchored copy, so rules and paste routing see what the Git Log copy of the commit does.
+fn worktree_selection(project: &Path, content_roots: &[PathBuf], items: Vec<ExportItem>) -> IdeResult<ExportSelection> {
+    let Some(root) = items.first().map(|i| i.root.path().to_path_buf()) else {
+        return Err(IdeError::invalid("Nothing to copy"));
+    };
+    let project = dunce::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+    // As the anchored copy: the project's name unless another content root exists (an empty name writes no line).
+    let alone = content_roots.iter().filter_map(|r| dunce::canonicalize(r).ok()).all(|r| r == project);
+    let name = if alone { ide_clip::paths::source_root_name(&[&project]) } else { Some(String::new()) };
+    Ok(ExportSelection::new(vec![root.clone()], Some(root), items)
+        .map_err(err)?
+        .with_filter_root(Some(project))
+        .with_source_root(name))
+}
+
+/// Whether `root` is a linked worktree of the repository holding `project` (not of a nested one).
+fn is_project_worktree(project: &Path, root: &Path) -> IdeResult<bool> {
+    let canon = |p: PathBuf| dunce::canonicalize(&p).unwrap_or(p);
+    let Some(worktree) = ide_vcs::Repo::discover(root)? else { return Ok(false) };
+    let [git_dir, common_dir] = worktree.metadata_dirs()?.map(canon);
+    if git_dir == common_dir {
+        return Ok(false);
+    }
+    let Some(main) = ide_vcs::Repo::discover(project)? else { return Ok(false) };
+    let [_, project_common] = main.metadata_dirs()?.map(canon);
+    Ok(common_dir == project_common)
+}
+
 fn commit_result(export: commits::CommitExport, settings: &Settings) -> ClipCopyResult {
     let summary = commits::copy_summary(&export.payload, &export.text);
     // Carried non-text files keep their `notCopied` reason on the wire: not skipped.
@@ -489,9 +546,8 @@ fn commit_result(export: commits::CommitExport, settings: &Settings) -> ClipCopy
 }
 
 /// Builds the clipboard text for `source`. Every file copy is anchored on
-/// `project`, git-sourced ones included: headers are relative to it (a nested
-/// repository's files read `repo/…`) and its name is the `clipcode-root` line,
-/// as in ClipCode for IntelliJ, VS Code and Orca.
+/// `project` by default: headers are relative to it and its name is the
+/// `clipcode-root` line. A PR view spells a linked worktree of the project's repository relative to it.
 pub fn copy(project: &Path, source: ClipCopySource, settings: &Settings) -> IdeResult<ClipCopyResult> {
     copy_in(project, &[], source, settings)
 }
@@ -636,14 +692,16 @@ pub fn copy_in_with(
             }
             git_copy(project, content_roots, found, settings, non_text)
         }
-        ClipCopySource::Range { repo, base, tip, paths } => {
+        ClipCopySource::Range { repo, base, tip, paths, repo_relative } => {
             let root = repo_root(&repo)?;
             let no_filter = paths.is_empty();
             let found = git_items(&[(root.clone(), paths)], || GitSource::Range(base.clone(), tip.clone()))?;
             if found.items.is_empty() && found.non_utf8.is_empty() && no_filter {
                 return Err(IdeError::no_net_changes());
             }
-            git_copy(project, content_roots, found, settings, non_text)
+            // Nested repositories, submodules and their worktrees keep the project path.
+            let worktree_relative = repo_relative && is_project_worktree(project, &root)?;
+            git_copy_spelled(project, content_roots, found, settings, non_text, worktree_relative)
         }
         ClipCopySource::RootRange { repo, tip, paths } => {
             let root = repo_root(&repo)?;
@@ -1844,7 +1902,16 @@ mod tests {
         let modified = "// file: [MODIFIED] repo/src/a.ts\n";
         let cases = [
             (ClipCopySource::CommitFiles { repo: r.clone(), rev: c2.clone(), paths: vec![] }, modified),
-            (ClipCopySource::Range { repo: r.clone(), base: c1.clone(), tip: c2.clone(), paths: vec![] }, modified),
+            (
+                ClipCopySource::Range {
+                    repo: r.clone(),
+                    base: c1.clone(),
+                    tip: c2.clone(),
+                    paths: vec![],
+                    repo_relative: false,
+                },
+                modified,
+            ),
             (
                 ClipCopySource::RootRange { repo: r.clone(), tip: c2.clone(), paths: vec![] },
                 "// file: [NEW] repo/src/a.ts\n",
@@ -2673,7 +2740,13 @@ mod tests {
         let tip = git(&a, &["rev-parse", "HEAD"]);
         let files = copy(
             &a,
-            ClipCopySource::Range { repo: a.clone(), base: base.clone(), tip: tip.clone(), paths: vec![] },
+            ClipCopySource::Range {
+                repo: a.clone(),
+                base: base.clone(),
+                tip: tip.clone(),
+                paths: vec![],
+                repo_relative: false,
+            },
             &Settings::default(),
         )
         .unwrap();
@@ -2681,6 +2754,257 @@ mod tests {
         let commits =
             copy(&a, ClipCopySource::CommitRange { repo: a.clone(), base, tip }, &Settings::default()).unwrap();
         assert_eq!(commits.commits, 1);
+    }
+
+    #[test]
+    fn pr_range_copies_paths_relative_to_the_selected_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = repo(&tmp.path().join("project"));
+        let independent = repo(&project.join("tools"));
+        let tools_base = git(&independent, &["rev-parse", "HEAD"]);
+        let tools_tip = commit_file(&independent, "feature.txt", Some("independent repo\n"), "tools feature");
+        let base = commit_file(&project, "before.txt", Some("renamed content\n"), "base");
+        let first = project.join("worktrees").join("feature-a");
+        let second = project.with_file_name("feature-b");
+        fs::create_dir_all(first.parent().unwrap()).unwrap();
+        git(&project, &["worktree", "add", "-q", "-b", "feature-a", first.to_str().unwrap()]);
+        git(&project, &["worktree", "add", "-q", "-b", "feature-b", second.to_str().unwrap()]);
+        let other = commit_file(&second, "other.txt", Some("other branch\n"), "feature B");
+        git(&first, &["mv", "before.txt", "after.txt"]);
+        let tip = commit_file(&first, "feature.txt", Some("committed feature\n"), "feature A");
+        fs::write(first.join("feature.txt"), "dirty worktree\n").unwrap();
+
+        let copy_pr = |repo: &Path, base: &str, tip: &str| {
+            copy_in(
+                &project,
+                &[],
+                ClipCopySource::Range {
+                    repo: repo.to_path_buf(),
+                    base: base.into(),
+                    tip: tip.into(),
+                    paths: vec![],
+                    repo_relative: true,
+                },
+                &Settings::default(),
+            )
+            .unwrap()
+            .text
+        };
+        let text = copy_pr(&first, &base, &tip);
+        let (_, mut paths) = spelling(&text);
+        paths.sort();
+        assert_eq!(paths, ["after.txt", "feature.txt"], "{text}");
+        assert!(text.contains("committed feature"), "{text}");
+        assert!(!text.contains("dirty worktree") && !text.contains("independent repo"), "{text}");
+        assert_eq!(spelling(&copy_pr(&second, &base, &other)).1, ["other.txt"]);
+        assert_eq!(spelling(&copy_pr(&independent, &tools_base, &tools_tip)).1, ["tools/feature.txt"]);
+
+        let dest = repo(&tmp.path().join("destination"));
+        let preview = paste_preview(&dest, &text, false, &[], &Settings::default()).unwrap();
+        assert!(
+            preview
+                .files
+                .iter()
+                .any(|f| { f.target.as_deref().map(Path::new) == Some(dest.join("feature.txt").as_path()) })
+        );
+    }
+
+    /// `tmp/project` with a linked worktree at `worktrees/<name>` whose branch adds `src/app.txt` and
+    /// `private.txt` and changes `README.md`. Returns (project, worktree, base, tip).
+    fn pr_worktree(tmp: &Path, name: &str) -> (PathBuf, PathBuf, String, String) {
+        let project = repo(&tmp.join("project"));
+        let base = git(&project, &["rev-parse", "HEAD"]);
+        let wt = project.join("worktrees").join(name);
+        fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        git(&project, &["worktree", "add", "-q", "-b", "feature", wt.to_str().unwrap()]);
+        fs::create_dir_all(wt.join("src")).unwrap();
+        fs::write(wt.join("src/app.txt"), "app body\n").unwrap();
+        fs::write(wt.join("private.txt"), "private body\n").unwrap();
+        let tip = commit_file(&wt, "README.md", Some("readme body\n"), "feature");
+        (project, wt, base, tip)
+    }
+
+    fn range_copy(
+        project: &Path,
+        content_roots: &[PathBuf],
+        repo: &Path,
+        (base, tip): (&str, &str),
+        repo_relative: bool,
+        settings: &Settings,
+    ) -> String {
+        let source = ClipCopySource::Range {
+            repo: repo.to_path_buf(),
+            base: base.into(),
+            tip: tip.into(),
+            paths: vec![],
+            repo_relative,
+        };
+        copy_in(project, content_roots, source, settings).map_or_else(|e| format!("error: {e:?}"), |r| r.text)
+    }
+
+    fn path_rule(action: ide_clip::settings::FilterAction, value: &str) -> Settings {
+        Settings {
+            use_filters: true,
+            use_include_filters: true,
+            use_exclude_filters: true,
+            filter_rules: vec![ide_clip::settings::FilterRule {
+                kind: ide_clip::settings::FilterType::Path,
+                action,
+                value: value.into(),
+                enabled: true,
+            }],
+            ..Settings::default()
+        }
+    }
+
+    fn kept(text: &str) -> Vec<&'static str> {
+        ["app body", "private body", "readme body"].into_iter().filter(|b| text.contains(b)).collect()
+    }
+
+    #[test]
+    fn pr_range_filters_decide_like_the_git_log_copy() {
+        use ide_clip::settings::FilterAction::{Exclude, Include};
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, wt, base, tip) = pr_worktree(tmp.path(), "feature-a");
+        let all = vec!["app body", "private body", "readme body"];
+        let cases = [
+            (path_rule(Exclude, "worktrees/feature-a/private.txt"), vec!["app body", "readme body"]),
+            (path_rule(Include, "worktrees/feature-a/src"), vec!["app body"]),
+            // The project's own README.md, not the worktree's.
+            (path_rule(Exclude, "README.md"), all.clone()),
+            (path_rule(Exclude, &slash(&wt.join("private.txt"))), vec!["app body", "readme body"]),
+        ];
+        for (settings, expected) in cases {
+            let rule = &settings.filter_rules[0].value;
+            let log = range_copy(&project, &[], &wt, (&base, &tip), false, &settings);
+            let pr = range_copy(&project, &[], &wt, (&base, &tip), true, &settings);
+            assert_eq!(kept(&log), expected, "Git Log, rule {rule}:\n{log}");
+            assert_eq!(kept(&pr), expected, "PR, rule {rule}:\n{pr}");
+        }
+        let pr = range_copy(&project, &[], &wt, (&base, &tip), true, &Settings::default());
+        let (_, mut paths) = spelling(&pr);
+        paths.sort();
+        assert_eq!(paths, ["README.md", "private.txt", "src/app.txt"], "{pr}");
+    }
+
+    /// The project with a linked worktree `feature-c` beside it whose branch adds `private.txt` and changes
+    /// `README.md`. Returns (project, worktree, base, tip).
+    fn outside_worktree(tmp: &Path) -> (PathBuf, PathBuf, String, String) {
+        let (project, _, _, _) = pr_worktree(tmp, "feature-a");
+        let base = git(&project, &["rev-parse", "main"]);
+        let outside = project.with_file_name("feature-c");
+        git(&project, &["worktree", "add", "-q", "-b", "feature-c", outside.to_str().unwrap()]);
+        fs::write(outside.join("private.txt"), "private body\n").unwrap();
+        let tip = commit_file(&outside, "README.md", Some("readme body\n"), "feature C");
+        (project, outside, base, tip)
+    }
+
+    #[test]
+    fn pr_range_filters_of_a_worktree_outside_the_project_decide_like_the_git_log_copy() {
+        use ide_clip::settings::FilterAction::Exclude;
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, outside, base, tip) = outside_worktree(tmp.path());
+        for content_roots in [vec![], vec![outside.clone()]] {
+            // The project's own README.md, and what Ignore When Copying stores for a path outside the project.
+            for rule in ["README.md".to_string(), slash(&outside.join("private.txt"))] {
+                let settings = path_rule(Exclude, &rule);
+                let log = range_copy(&project, &content_roots, &outside, (&base, &tip), false, &settings);
+                let pr = range_copy(&project, &content_roots, &outside, (&base, &tip), true, &settings);
+                let expected =
+                    if rule == "README.md" { vec!["private body", "readme body"] } else { vec!["readme body"] };
+                assert_eq!(kept(&log), expected, "{log}");
+                assert_eq!(kept(&pr), kept(&log), "rule {rule}\nGit Log:\n{log}\nPR:\n{pr}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "known gap: filter_root is one root, so a content root's label spelling needs ide-clip"]
+    fn pr_range_filters_of_a_worktree_under_a_content_root_decide_like_the_git_log_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, outside, base, tip) = outside_worktree(tmp.path());
+        let content_roots = [outside.clone()];
+        // The Git Log copy spells this file `feature-c/private.txt` (the content root's label).
+        let settings = path_rule(ide_clip::settings::FilterAction::Exclude, "feature-c/private.txt");
+        let log = range_copy(&project, &content_roots, &outside, (&base, &tip), false, &settings);
+        let pr = range_copy(&project, &content_roots, &outside, (&base, &tip), true, &settings);
+        assert_eq!(kept(&pr), kept(&log), "Git Log:\n{log}\nPR:\n{pr}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pr_range_of_a_worktree_named_with_a_trailing_space() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, wt, base, tip) = pr_worktree(tmp.path(), "feature-a ");
+        let log = range_copy(&project, &[], &wt, (&base, &tip), false, &Settings::default());
+        assert!(spelling(&log).1.contains(&"worktrees/feature-a /src/app.txt".to_string()), "{log}");
+        let pr = range_copy(&project, &[], &wt, (&base, &tip), true, &Settings::default());
+        assert!(spelling(&pr).1.contains(&"src/app.txt".to_string()), "{pr}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "pre-existing: PathResolver trims the anchor root's trailing space (ide-clip)"]
+    fn a_git_log_range_of_a_project_named_with_a_trailing_space() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = repo(&tmp.path().join("project "));
+        let base = git(&project, &["rev-parse", "HEAD"]);
+        let tip = commit_file(&project, "app.txt", Some("app body\n"), "app");
+        let log = range_copy(&project, &[], &project, (&base, &tip), false, &Settings::default());
+        assert_eq!(spelling(&log).1, ["app.txt"], "{log}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pr_range_through_a_symlinked_project_path() {
+        use ide_clip::settings::FilterAction::Exclude;
+        let tmp = tempfile::tempdir().unwrap();
+        let real = dunce::canonicalize(tmp.path()).unwrap().join("real");
+        let (_, _, base, tip) = pr_worktree(&real, "feature-a");
+        let link = real.with_file_name("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let project = link.join("project");
+        let wt = project.join("worktrees/feature-a");
+        let pr = range_copy(&project, &[], &wt, (&base, &tip), true, &Settings::default());
+        let (_, mut paths) = spelling(&pr);
+        paths.sort();
+        assert_eq!(paths, ["README.md", "private.txt", "src/app.txt"], "{pr}");
+        let settings = path_rule(Exclude, "worktrees/feature-a/private.txt");
+        let pr = range_copy(&project, &[], &wt, (&base, &tip), true, &settings);
+        assert_eq!(kept(&pr), ["app body", "readme body"], "{pr}");
+    }
+
+    #[test]
+    fn pr_range_names_the_project_and_pastes_like_a_git_log_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, wt, base, tip) = pr_worktree(tmp.path(), "feature-a");
+        let other = repo(&tmp.path().join("other"));
+        for content_roots in [vec![], vec![other]] {
+            let log = range_copy(&project, &content_roots, &wt, (&base, &tip), false, &Settings::default());
+            let pr = range_copy(&project, &content_roots, &wt, (&base, &tip), true, &Settings::default());
+            let root = ide_clip::format::extract_source_root;
+            assert_eq!(root(&pr), root(&log), "Git Log:\n{log}\nPR:\n{pr}");
+        }
+        let pr = range_copy(&project, &[], &wt, (&base, &tip), true, &Settings::default());
+        assert!(pr.starts_with("// clipcode-root: project\n"), "{pr}");
+        let into_project = paste_preview(&project, &pr, false, &[], &Settings::default()).unwrap();
+        assert_eq!(into_project.suggestion, None);
+        let parent = dunce::canonicalize(tmp.path()).unwrap();
+        let into_parent = paste_preview(&parent, &pr, false, &[], &Settings::default()).unwrap();
+        assert_eq!(into_parent.suggestion.as_deref(), Some("place everything under \"project/\""));
+    }
+
+    #[test]
+    fn pr_range_of_a_nested_repositorys_worktree_keeps_project_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = repo(&tmp.path().join("project"));
+        let tools = repo(&project.join("tools"));
+        let base = git(&tools, &["rev-parse", "HEAD"]);
+        let wt = project.join("tools-wt");
+        git(&tools, &["worktree", "add", "-q", "-b", "feature", wt.to_str().unwrap()]);
+        let tip = commit_file(&wt, "feature.txt", Some("tools feature\n"), "tools feature");
+        let pr = range_copy(&project, &[], &wt, (&base, &tip), true, &Settings::default());
+        assert_eq!(spelling(&pr).1, ["tools-wt/feature.txt"], "{pr}");
     }
 
     fn commit_file(dir: &Path, name: &str, body: Option<&str>, msg: &str) -> String {
