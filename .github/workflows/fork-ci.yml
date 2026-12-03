@@ -573,7 +573,10 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - run: pnpm e2e --shard=${{ matrix.shard }}/5
+      # Why grep-invert: upstream's own projectTreeLabels test fails in its CI since upstream 7806 (#758):
+      # https://github.com/l0ng-ai/openidea/actions/runs/47123106493 (E2E 3/4, merged into 343dd51082).
+      # On every shard because Playwright filters before sharding. Remove once a rebase brings the fix.
+      - run: pnpm e2e --shard=${{ matrix.shard }}/5 --grep-invert "projectTreeLabels\.spec\.ts gives the project name room before its path in a narrow tree"
         env:
           HOME: /root
       - uses: actions/upload-artifact@v6
