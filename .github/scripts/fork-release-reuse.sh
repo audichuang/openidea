@@ -14,7 +14,7 @@ set -euo pipefail
 # this is stuck in a runner queue or hung, so it stops counting as running. The fixed 90-minute cap
 # this replaced gave up on v0.1.56-fork.7's macOS candidate 23 minutes before it succeeded.
 max_age=$((180 * 60))
-# Bounds the wait when the runs list itself cannot be read.
+# Bounds the whole wait too: candidates that keep appearing, or a runs list that cannot be read.
 deadline=$(($(date +%s) + max_age))
 
 # Oldest first: "<id> <status> <conclusion> <created epoch>". Releases only trust develop and
@@ -46,14 +46,12 @@ oldest_success() {
   done <<< "$1"
 }
 
-while :; do
+while [ "$(date +%s)" -lt "$deadline" ]; do
   if ! list=$(candidates); then
-    [ "$(date +%s)" -lt "$deadline" ] || { echo "::warning::cannot list the candidate runs: building"; exit 0; }
     echo "::warning::cannot list the candidate runs; retrying"
     sleep 60
     continue
   fi
-  [ -n "$list" ] || { echo "::notice::no candidate for $GITHUB_SHA: building"; exit 0; }
   oldest_success "$list"
   now=$(date +%s)
   running=$(awk -v now="$now" -v max="$max_age" '$2 != "completed" && now - $4 < max { printf "%s ", $1 }' <<< "$list")
@@ -62,10 +60,11 @@ while :; do
   sleep 60
 done
 
-# Nothing left to wait for: one that timed out above may still have succeeded since it was listed.
+# Nothing left to wait for: one that timed out above, or one the list did not show yet, may still
+# have succeeded since.
 list=$(candidates) || list=""
 oldest_success "$list"
 while read -r id status conclusion _; do
-  echo "::notice::candidate run $id: $status ${conclusion/null/unfinished}"
+  [ -z "$id" ] || echo "::notice::candidate run $id: $status ${conclusion/null/unfinished}"
 done <<< "$list"
 echo "::notice::no usable candidate for $GITHUB_SHA: building"

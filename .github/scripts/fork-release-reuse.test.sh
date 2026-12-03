@@ -42,7 +42,7 @@ reset() {
 # state <n> "<id> <branch> <status> <conclusion> <minutes before T0>"...: the n-th listing onwards.
 state() {
   local n=$1; shift
-  printf '%s\n' "$@" | jq -R 'split(" ") | {id: (.[0] | tonumber), head_branch: .[1], status: .[2],
+  printf '%s\n' "$@" | jq -R 'select(length > 0) | split(" ") | {id: (.[0] | tonumber), head_branch: .[1], status: .[2],
       conclusion: (if .[3] == "-" then null else .[3] end), run_attempt: 1,
       created_at: ('"$T0"' - (.[4] | tonumber) * 60 | todateiso8601)}' |
     jq -s '{workflow_runs: .}' > "$t/runs.$n.json"
@@ -106,6 +106,16 @@ check "final recheck catches a just-finished success" 5 0
 
 reset; state 1 "5 develop in_progress - 10"; touch "$t/fail.2" "$t/fail.3"; state 4 "5 develop completed success 10"; builds 5
 check "listing errors are retried" 5 3
+
+# Codex round 1: new candidates keep appearing; the whole wait still ends at 180 minutes.
+reset; state 1 "5 develop queued - 0"; state 61 "6 develop queued - -60"; state 121 "7 develop queued - -120"
+check "candidates that keep appearing do not extend the wait" "" 181
+
+reset; state 1 ""; state 2 "5 develop completed success 10"; builds 5
+check "final recheck catches a candidate the first listing missed" 5 0
+
+reset; state 1 "5 develop in_progress - 10"; for n in $(seq 2 200); do touch "$t/fail.$n"; done
+check "a runs list that stays unreadable ends at the deadline" "" 181
 
 reset; state 1 "5 feature/x completed success 10"; builds 5
 check "release ignores other branches" "" 0
