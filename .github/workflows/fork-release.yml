@@ -169,7 +169,9 @@ jobs:
             done < <(candidates)
           }
           # Rescanned each round: whichever older candidate finishes first is still the oldest success.
-          for _ in $(seq 1 90); do
+          # 130 rounds outlast the build job's 120-minute timeout: the macOS candidate of v0.1.56-fork.7
+          # took ~115 min (warm cache, slow runner and bigger crates), and a 90-round cap rebuilt it.
+          for _ in $(seq 1 130); do
             oldest_success
             read -r id status conclusion <<< "$(candidates | tail -1)" || true
             [ -n "${id:-}" ] || { echo "::notice::no candidate for $GITHUB_SHA: building"; exit 0; }
