@@ -477,9 +477,9 @@ fn worktree_selection(project: &Path, content_roots: &[PathBuf], items: Vec<Expo
         return Err(IdeError::invalid("Nothing to copy"));
     };
     let project = dunce::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
-    // An empty name writes no line, as the anchored copy writes none beside content roots.
-    let name =
-        if content_roots.is_empty() { ide_clip::paths::source_root_name(&[&project]) } else { Some(String::new()) };
+    // As the anchored copy: the project's name unless another content root exists (an empty name writes no line).
+    let alone = content_roots.iter().filter_map(|r| dunce::canonicalize(r).ok()).all(|r| r == project);
+    let name = if alone { ide_clip::paths::source_root_name(&[&project]) } else { Some(String::new()) };
     Ok(ExportSelection::new(vec![root.clone()], Some(root), items)
         .map_err(err)?
         .with_filter_root(Some(project))
@@ -547,7 +547,7 @@ fn commit_result(export: commits::CommitExport, settings: &Settings) -> ClipCopy
 
 /// Builds the clipboard text for `source`. Every file copy is anchored on
 /// `project` by default: headers are relative to it and its name is the
-/// `clipcode-root` line. A PR view can anchor a linked worktree on its own root.
+/// `clipcode-root` line. A PR view spells a linked worktree of the project's repository relative to it.
 pub fn copy(project: &Path, source: ClipCopySource, settings: &Settings) -> IdeResult<ClipCopyResult> {
     copy_in(project, &[], source, settings)
 }
@@ -2887,24 +2887,48 @@ mod tests {
         assert_eq!(paths, ["README.md", "private.txt", "src/app.txt"], "{pr}");
     }
 
-    #[test]
-    #[ignore = "known gap: filter_root is one root, so a content root's label spelling needs ide-clip"]
-    fn pr_range_filters_of_a_worktree_under_a_content_root_decide_like_the_git_log_copy() {
-        use ide_clip::settings::FilterAction::Exclude;
-        let tmp = tempfile::tempdir().unwrap();
-        let (project, _, _, _) = pr_worktree(tmp.path(), "feature-a");
+    /// The project with a linked worktree `feature-c` beside it whose branch adds `private.txt` and changes
+    /// `README.md`. Returns (project, worktree, base, tip).
+    fn outside_worktree(tmp: &Path) -> (PathBuf, PathBuf, String, String) {
+        let (project, _, _, _) = pr_worktree(tmp, "feature-a");
         let base = git(&project, &["rev-parse", "main"]);
         let outside = project.with_file_name("feature-c");
         git(&project, &["worktree", "add", "-q", "-b", "feature-c", outside.to_str().unwrap()]);
         fs::write(outside.join("private.txt"), "private body\n").unwrap();
         let tip = commit_file(&outside, "README.md", Some("readme body\n"), "feature C");
-        let content_roots = [outside.clone()];
-        for rule in ["feature-c/private.txt", "README.md"] {
-            let settings = path_rule(Exclude, rule);
-            let log = range_copy(&project, &content_roots, &outside, (&base, &tip), false, &settings);
-            let pr = range_copy(&project, &content_roots, &outside, (&base, &tip), true, &settings);
-            assert_eq!(kept(&pr), kept(&log), "rule {rule}\nGit Log:\n{log}\nPR:\n{pr}");
+        (project, outside, base, tip)
+    }
+
+    #[test]
+    fn pr_range_filters_of_a_worktree_outside_the_project_decide_like_the_git_log_copy() {
+        use ide_clip::settings::FilterAction::Exclude;
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, outside, base, tip) = outside_worktree(tmp.path());
+        for content_roots in [vec![], vec![outside.clone()]] {
+            // The project's own README.md, and what Ignore When Copying stores for a path outside the project.
+            for rule in ["README.md".to_string(), slash(&outside.join("private.txt"))] {
+                let settings = path_rule(Exclude, &rule);
+                let log = range_copy(&project, &content_roots, &outside, (&base, &tip), false, &settings);
+                let pr = range_copy(&project, &content_roots, &outside, (&base, &tip), true, &settings);
+                let expected =
+                    if rule == "README.md" { vec!["private body", "readme body"] } else { vec!["readme body"] };
+                assert_eq!(kept(&log), expected, "{log}");
+                assert_eq!(kept(&pr), kept(&log), "rule {rule}\nGit Log:\n{log}\nPR:\n{pr}");
+            }
         }
+    }
+
+    #[test]
+    #[ignore = "known gap: filter_root is one root, so a content root's label spelling needs ide-clip"]
+    fn pr_range_filters_of_a_worktree_under_a_content_root_decide_like_the_git_log_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, outside, base, tip) = outside_worktree(tmp.path());
+        let content_roots = [outside.clone()];
+        // The Git Log copy spells this file `feature-c/private.txt` (the content root's label).
+        let settings = path_rule(ide_clip::settings::FilterAction::Exclude, "feature-c/private.txt");
+        let log = range_copy(&project, &content_roots, &outside, (&base, &tip), false, &settings);
+        let pr = range_copy(&project, &content_roots, &outside, (&base, &tip), true, &settings);
+        assert_eq!(kept(&pr), kept(&log), "Git Log:\n{log}\nPR:\n{pr}");
     }
 
     #[cfg(unix)]
