@@ -46,6 +46,9 @@ oldest_success() {
   done <<< "$1"
 }
 
+# Stops after two listings in a row with nothing running: one that timed out, or one the first
+# listing did not show yet, may have finished or appeared since.
+quiet=0
 while [ "$(date +%s)" -lt "$deadline" ]; do
   if ! list=$(candidates); then
     echo "::warning::cannot list the candidate runs; retrying"
@@ -55,13 +58,17 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
   oldest_success "$list"
   now=$(date +%s)
   running=$(awk -v now="$now" -v max="$max_age" '$2 != "completed" && now - $4 < max { printf "%s ", $1 }' <<< "$list")
-  [ -n "$running" ] || break
+  if [ -z "$running" ]; then
+    [ "$quiet" = 0 ] || break
+    quiet=1
+    continue
+  fi
+  quiet=0
   echo "candidate runs ${running}still running; waiting"
   sleep 60
 done
 
-# Nothing left to wait for: one that timed out above, or one the list did not show yet, may still
-# have succeeded since.
+# The deadline may have ended the loop between a candidate's success and the next listing.
 list=$(candidates) || list=""
 oldest_success "$list"
 while read -r id status conclusion _; do

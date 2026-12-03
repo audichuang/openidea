@@ -114,6 +114,13 @@ check "candidates that keep appearing do not extend the wait" "" 181
 reset; state 1 ""; state 2 "5 develop completed success 10"; builds 5
 check "final recheck catches a candidate the first listing missed" 5 0
 
+# Codex round 2: the recheck after an empty listing shows a running candidate; keep waiting for it.
+reset; state 1 ""; state 2 "5 develop in_progress - 10"; state 3 "5 develop completed success 10"; builds 5
+check "a running candidate the first listing missed is awaited" 5 1
+
+reset; state 1 "5 develop in_progress - 0"; state 181 "5 develop completed success 0"; builds 5
+check "a success right at the deadline is still used" 5 180
+
 reset; state 1 "5 develop in_progress - 10"; for n in $(seq 2 200); do touch "$t/fail.$n"; done
 check "a runs list that stays unreadable ends at the deadline" "" 181
 
