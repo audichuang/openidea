@@ -16,7 +16,8 @@ name: Fork Release
 # dispatched on another branch (`gh workflow run fork-release.yml --ref rebase/vX`) to build the
 # final commit while its CI runs; only develop candidates save caches. A release tag whose commit
 # and version match a successful candidate (the oldest one) publishes that candidate's assets
-# instead of building again, waiting for the newest if none has finished. A release or dry run
+# instead of building again, waiting while any candidate for the commit is still running
+# (.github/scripts/fork-release-reuse.sh). A release or dry run
 # also needs a complete green Fork CI run for the commit (.github/scripts/fork-ci-evidence.sh).
 # Release rules: FORK.md.
 on:

@@ -39,11 +39,11 @@ reset() {
   rm -f "$t"/runs.* "$t"/artifacts-* "$t"/fail.* "$t/out"
   echo 0 > "$t/calls"; echo 0 > "$t/sleeps"; echo "$T0" > "$t/clock"; touch "$t/out"
 }
-# state <n> "<id> <branch> <status> <conclusion> <minutes before T0>"...: the n-th listing onwards.
+# state <n> "<id> <branch> <status> <conclusion> <minutes before T0> [attempt]"...: the n-th listing onwards.
 state() {
   local n=$1; shift
   printf '%s\n' "$@" | jq -R 'select(length > 0) | split(" ") | {id: (.[0] | tonumber), head_branch: .[1], status: .[2],
-      conclusion: (if .[3] == "-" then null else .[3] end), run_attempt: 1,
+      conclusion: (if .[3] == "-" then null else .[3] end), run_attempt: ((.[5] // "1") | tonumber),
       created_at: ('"$T0"' - (.[4] | tonumber) * 60 | todateiso8601)}' |
     jq -s '{workflow_runs: .}' > "$t/runs.$n.json"
 }
@@ -128,7 +128,10 @@ reset; state 1 "5 develop in_progress - 0"; state 181 "5 develop completed succe
 check "a success right at the deadline is still used" 5 180
 
 reset; state 1 "5 develop in_progress - 10"; for n in $(seq 2 200); do touch "$t/fail.$n"; done
-check "a runs list that stays unreadable ends at the deadline" "" 181
+check "a runs list that stays unreadable builds after five tries" "" 5
+
+reset; state 1 "5 develop completed success 10 2"; builds 5
+check "a rerun candidate (attempt 2) is not used" "" 0
 
 reset; state 1 "5 feature/x completed success 10"; builds 5
 check "release ignores other branches" "" 0

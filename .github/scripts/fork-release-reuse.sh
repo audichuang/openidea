@@ -14,7 +14,7 @@ set -euo pipefail
 # this is stuck in a runner queue or hung, so it stops counting as running. The fixed 90-minute cap
 # this replaced gave up on v0.1.56-fork.7's macOS candidate 23 minutes before it succeeded.
 max_age=$((180 * 60))
-# Bounds the whole wait too: candidates that keep appearing, or a runs list that cannot be read.
+# Bounds the whole wait too, against candidates that keep appearing.
 deadline=$(($(date +%s) + max_age))
 
 # Oldest first: "<id> <status> <conclusion> <created epoch>". Releases only trust develop and
@@ -58,12 +58,17 @@ build() {
 # Stops after two listings in a row with nothing running: one that timed out, or one the first
 # listing did not show yet, may have finished or appeared since.
 quiet=0
+# A runs list that stays unreadable (403, 5xx, bad JSON) is not a passing outage: build after five.
+failures=0
 while [ "$(date +%s)" -lt "$deadline" ]; do
   if ! list=$(candidates); then
+    failures=$((failures + 1))
+    [ "$failures" -lt 5 ] || { echo "::warning::cannot list the candidate runs: building"; exit 0; }
     echo "::warning::cannot list the candidate runs; retrying"
     sleep 60
     continue
   fi
+  failures=0
   oldest_success "$list"
   now=$(date +%s)
   running=$(awk -v now="$now" -v max="$max_age" '$2 != "completed" && now - $4 < max { printf "%s ", $1 }' <<< "$list")
