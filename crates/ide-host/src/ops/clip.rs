@@ -58,7 +58,16 @@ pub enum ClipCopySource {
     /// The files a commit changed, at that commit.
     CommitFiles { repo: PathBuf, rev: String, paths: Vec<PathBuf> },
     /// The files changed between two revisions (`base`..`tip` endpoints), at `tip`.
-    Range { repo: PathBuf, base: String, tip: String, paths: Vec<PathBuf> },
+    Range {
+        repo: PathBuf,
+        base: String,
+        tip: String,
+        paths: Vec<PathBuf>,
+        /// In PR views, spell files relative to a selected linked worktree.
+        #[serde(default, rename = "repoRelative")]
+        #[specta(optional)]
+        repo_relative: bool,
+    },
     /// The files changed between a root commit's empty base and `tip`, at `tip`
     /// (a range whose oldest commit has no parent).
     RootRange { repo: PathBuf, tip: String, paths: Vec<PathBuf> },
@@ -489,9 +498,8 @@ fn commit_result(export: commits::CommitExport, settings: &Settings) -> ClipCopy
 }
 
 /// Builds the clipboard text for `source`. Every file copy is anchored on
-/// `project`, git-sourced ones included: headers are relative to it (a nested
-/// repository's files read `repo/…`) and its name is the `clipcode-root` line,
-/// as in ClipCode for IntelliJ, VS Code and Orca.
+/// `project` by default: headers are relative to it and its name is the
+/// `clipcode-root` line. A PR view can anchor a linked worktree on its own root.
 pub fn copy(project: &Path, source: ClipCopySource, settings: &Settings) -> IdeResult<ClipCopyResult> {
     copy_in(project, &[], source, settings)
 }
@@ -636,12 +644,23 @@ pub fn copy_in_with(
             }
             git_copy(project, content_roots, found, settings, non_text)
         }
-        ClipCopySource::Range { repo, base, tip, paths } => {
+        ClipCopySource::Range { repo, base, tip, paths, repo_relative } => {
             let root = repo_root(&repo)?;
             let no_filter = paths.is_empty();
             let found = git_items(&[(root.clone(), paths)], || GitSource::Range(base.clone(), tip.clone()))?;
             if found.items.is_empty() && found.non_utf8.is_empty() && no_filter {
                 return Err(IdeError::no_net_changes());
+            }
+            // Keep the existing project path for nested repositories and submodules.
+            // A worktree's basename can become a single-line `clipcode-root` label.
+            if repo_relative
+                && root.file_name().is_some_and(|name| !name.to_string_lossy().chars().any(char::is_control))
+                && let Some(repo) = ide_vcs::Repo::discover(&root)?
+            {
+                let [git_dir, common_dir] = repo.metadata_dirs()?;
+                if git_dir != common_dir {
+                    return git_copy(&root, &[], found, settings, non_text);
+                }
             }
             git_copy(project, content_roots, found, settings, non_text)
         }
@@ -1844,7 +1863,16 @@ mod tests {
         let modified = "// file: [MODIFIED] repo/src/a.ts\n";
         let cases = [
             (ClipCopySource::CommitFiles { repo: r.clone(), rev: c2.clone(), paths: vec![] }, modified),
-            (ClipCopySource::Range { repo: r.clone(), base: c1.clone(), tip: c2.clone(), paths: vec![] }, modified),
+            (
+                ClipCopySource::Range {
+                    repo: r.clone(),
+                    base: c1.clone(),
+                    tip: c2.clone(),
+                    paths: vec![],
+                    repo_relative: false,
+                },
+                modified,
+            ),
             (
                 ClipCopySource::RootRange { repo: r.clone(), tip: c2.clone(), paths: vec![] },
                 "// file: [NEW] repo/src/a.ts\n",
@@ -2673,7 +2701,13 @@ mod tests {
         let tip = git(&a, &["rev-parse", "HEAD"]);
         let files = copy(
             &a,
-            ClipCopySource::Range { repo: a.clone(), base: base.clone(), tip: tip.clone(), paths: vec![] },
+            ClipCopySource::Range {
+                repo: a.clone(),
+                base: base.clone(),
+                tip: tip.clone(),
+                paths: vec![],
+                repo_relative: false,
+            },
             &Settings::default(),
         )
         .unwrap();
@@ -2681,6 +2715,59 @@ mod tests {
         let commits =
             copy(&a, ClipCopySource::CommitRange { repo: a.clone(), base, tip }, &Settings::default()).unwrap();
         assert_eq!(commits.commits, 1);
+    }
+
+    #[test]
+    fn pr_range_copies_paths_relative_to_the_selected_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = repo(&tmp.path().join("project"));
+        let independent = repo(&project.join("tools"));
+        let tools_base = git(&independent, &["rev-parse", "HEAD"]);
+        let tools_tip = commit_file(&independent, "feature.txt", Some("independent repo\n"), "tools feature");
+        let base = commit_file(&project, "before.txt", Some("renamed content\n"), "base");
+        let first = project.join("worktrees").join("feature-a");
+        let second = project.with_file_name("feature-b");
+        fs::create_dir_all(first.parent().unwrap()).unwrap();
+        git(&project, &["worktree", "add", "-q", "-b", "feature-a", first.to_str().unwrap()]);
+        git(&project, &["worktree", "add", "-q", "-b", "feature-b", second.to_str().unwrap()]);
+        let other = commit_file(&second, "other.txt", Some("other branch\n"), "feature B");
+        git(&first, &["mv", "before.txt", "after.txt"]);
+        let tip = commit_file(&first, "feature.txt", Some("committed feature\n"), "feature A");
+        fs::write(first.join("feature.txt"), "dirty worktree\n").unwrap();
+
+        let copy_pr = |repo: &Path, base: &str, tip: &str| {
+            copy_in(
+                &project,
+                &[],
+                ClipCopySource::Range {
+                    repo: repo.to_path_buf(),
+                    base: base.into(),
+                    tip: tip.into(),
+                    paths: vec![],
+                    repo_relative: true,
+                },
+                &Settings::default(),
+            )
+            .unwrap()
+            .text
+        };
+        let text = copy_pr(&first, &base, &tip);
+        let (_, mut paths) = spelling(&text);
+        paths.sort();
+        assert_eq!(paths, ["after.txt", "feature.txt"], "{text}");
+        assert!(text.contains("committed feature"), "{text}");
+        assert!(!text.contains("dirty worktree") && !text.contains("independent repo"), "{text}");
+        assert_eq!(spelling(&copy_pr(&second, &base, &other)).1, ["other.txt"]);
+        assert_eq!(spelling(&copy_pr(&independent, &tools_base, &tools_tip)).1, ["tools/feature.txt"]);
+
+        let dest = repo(&tmp.path().join("destination"));
+        let preview = paste_preview(&dest, &text, false, &[], &Settings::default()).unwrap();
+        assert!(
+            preview
+                .files
+                .iter()
+                .any(|f| { f.target.as_deref().map(Path::new) == Some(dest.join("feature.txt").as_path()) })
+        );
     }
 
     fn commit_file(dir: &Path, name: &str, body: Option<&str>, msg: &str) -> String {

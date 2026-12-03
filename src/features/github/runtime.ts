@@ -49,7 +49,9 @@ async function copyPullRequest(number: number, mode: "files" | "commits") {
   const { copyClip } = await import("@/features/vcs/clip");
   const { root: repo, base, head: tip } = revs;
   await copyClip(
-    mode === "files" ? { kind: "range", repo, base, tip, paths: [] } : { kind: "commitRange", repo, base, tip },
+    mode === "files"
+      ? { kind: "range", repo, base, tip, paths: [], repoRelative: true }
+      : { kind: "commitRange", repo, base, tip },
   );
 }
 

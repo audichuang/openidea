@@ -6537,7 +6537,9 @@ export type ClipCopySource =
 /**  The files a commit changed, at that commit. */
 { kind: "commitFiles"; repo: string; rev: string; paths: string[] } | 
 /**  The files changed between two revisions (`base`..`tip` endpoints), at `tip`. */
-{ kind: "range"; repo: string; base: string; tip: string; paths: string[] } | 
+{ kind: "range"; repo: string; base: string; tip: string; paths: string[]; 
+/**  In PR views, spell files relative to a selected linked worktree. */
+repoRelative?: boolean } | 
 /**
  *  The files changed between a root commit's empty base and `tip`, at `tip`
  *  (a range whose oldest commit has no parent).
