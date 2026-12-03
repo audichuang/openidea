@@ -591,7 +591,13 @@ mod against_snip_cli {
             (
                 "range",
                 run(&snip, &repo, &["copy", "--range", &format!("{base}..{c3}"), "--stdout"], None),
-                ClipCopySource::Range { repo: repo.clone(), base: base.clone(), tip: c3.clone(), paths: vec![] },
+                ClipCopySource::Range {
+                    repo: repo.clone(),
+                    base: base.clone(),
+                    tip: c3.clone(),
+                    paths: vec![],
+                    repo_relative: false,
+                },
             ),
             (
                 "commits",

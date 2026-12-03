@@ -545,9 +545,17 @@ describe("git graph bridge", () => {
     expect(input.data.chain).toHaveLength(2);
   });
 
-  it("copies a revision range with ClipCode's Copy Changed Files", async () => {
-    await bridge().copyRange(REPO, MB.rev, "feature");
-    expect(copyClip).toHaveBeenCalledWith({ kind: "range", repo: REPO, base: MB.rev, tip: "feature", paths: [] });
+  it("copies the selected checkout’s PR range with repository-relative paths", async () => {
+    const worktree = `${REPO}/worktrees/feature`;
+    await bridge().copyRange(worktree, MB.rev, "feature");
+    expect(copyClip).toHaveBeenCalledWith({
+      kind: "range",
+      repo: worktree,
+      base: MB.rev,
+      tip: "feature",
+      paths: [],
+      repoRelative: true,
+    });
   });
 
   const filterBranches = [

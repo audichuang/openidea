@@ -58,7 +58,9 @@ project with a `static/` folder of images lost the images.
   and named under "Name not portable"; it is never written into a header, and the other changes are still copied
   (decided by the user, X1: a working-tree file named `x\n// file: [DELETED] …` must not forge a deletion, and one odd
   name must not fail every Git copy). This holds for every Git source an implementation has (working, staged, a
-  commit, a range or history, a pull request, a graph). Commits mode carries paths in JSON and is not affected.
+  commit, a range or history, a pull request, a graph). When copying a PR range from a linked worktree,
+  OpenIDEA uses the paths relative to that checkout so the worktree directory is omitted. Commits mode
+  carries paths in JSON.
 
   A file outside every copy root: if its header is an absolute path, a control character anywhere in that path
   or a non-portable file name skips it under "Name not portable"; other characters in its folders are allowed
