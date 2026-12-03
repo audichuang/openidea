@@ -26,9 +26,9 @@ import {
 } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
 import { whenAllSynced, whenSynced, type EditorDocContext } from "@/editor/api";
-import { structure, type NodeAt } from "@/editor/structure";
+import { structure } from "@/editor/structure";
 import { docOf, incompleteNote, isUnavailable, lspRequest, reportLspError } from "./lsp";
-import { offsetToPos, posToOffset, rangeToOffsets } from "./positions";
+import { offsetToPos, rangeToOffsets } from "./positions";
 import { showHint } from "./hint";
 import { openPopup, type PreviewOccurrence } from "./popupStore";
 import { needsPreview, summarizeWorkspaceEdit } from "./workspaceEdit";
@@ -46,7 +46,6 @@ import { tx } from "@/platform/i18n";
 import { synchronizeDocumentIndexes } from "@/workbench/contributions";
 import { contributedRename, type ContributedRename } from "@/editor/refactorProviders";
 import { searchInComments, searchInCommentsAvailable } from "./renameOptions";
-import { fileStem, renamesFileInstead, wordQueryRange } from "./renameFallback";
 
 async function applyEdit(view: EditorView, edit: WorkspaceEdit) {
   try {
@@ -128,14 +127,6 @@ export async function startRename(view: EditorView) {
       reportLspError(view, e, true);
       return;
     }
-    // Only this known jdtls refusal allows a top-level type to rename its file.
-    if (
-      e instanceof IpcError &&
-      e.kind === "protocol" &&
-      /^jdtls: Renaming this element is not supported\.?$/.test(e.message) &&
-      (await renameFileInstead(view, doc))
-    )
-      return;
     if (await startSyntaxRename(view, doc, pos, e, current)) return;
     // No server covers this file (a plain text file): Shift+F6 renames the file, like IDEA.
     if (isNoServer(e) && (await executeAction("project.rename"))) return;
@@ -147,7 +138,6 @@ export async function startRename(view: EditorView) {
     if ((await hasSyntaxErrors(doc.doc)) && current() && (await startSyntaxRename(view, doc, pos, undefined, current)))
       return;
     if (!current()) return;
-    if (await renameFileInstead(view, doc)) return;
     showHint(view, "This element can't be renamed");
     return;
   }
@@ -160,7 +150,7 @@ export async function startRename(view: EditorView) {
       initial,
       themeClasses: view.themeClasses,
       commentsOption: searchInCommentsAvailable(doc.path),
-      onSubmit: (newName) => void finishRename(view, doc, pos, oldName, newName, true),
+      onSubmit: (newName) => void finishRename(view, doc, pos, oldName, newName),
     });
   if (from === to) {
     dialog(oldName);
@@ -178,25 +168,6 @@ export async function startRename(view: EditorView) {
     commit: (newName) => void commitInplace(view, doc, pos, oldName, newName),
     dialog,
   });
-}
-
-/** Opens Rename File for this file when the word at `head` (the caret) is its top-level type. */
-async function renameFileInstead(
-  view: EditorView,
-  doc: EditorDocContext,
-  head = view.state.selection.main.head,
-): Promise<boolean> {
-  const word = view.state.wordAt(head);
-  const name = word ? view.state.sliceDoc(word.from, word.to) : null;
-  if (!word || !name || name !== fileStem(doc.path)) return false;
-  let at: NodeAt | null = null;
-  try {
-    at = await structure.nodeAt(doc.doc, wordQueryRange(view.state.doc, word));
-  } catch (e) {
-    if (isCancelled(e)) return false;
-  }
-  if (!renamesFileInstead({ path: doc.path, language: doc.language, name, at })) return false;
-  return executeAction("project.rename", doc.path);
 }
 
 /** `name` with `[at, at + length)` replaced. */
@@ -303,21 +274,13 @@ async function commitInplace(view: EditorView, doc: EditorDocContext, pos: Pos, 
   if (!newName.trim() || newName === oldName) return;
   // The server renames from the original text, which the session just restored.
   await whenSynced(view);
-  await finishRename(view, doc, pos, oldName, newName, true);
+  await finishRename(view, doc, pos, oldName, newName);
 }
 
 /** The rename waiting for the server's edit: a newer one replaces it. */
 let renameRequest: RequestId | null = null;
 
-/** `renamesFile`: ⇧F6 itself, whose empty edit may rename the file instead; a typo fix keeps its spelling and says so. */
-async function finishRename(
-  view: EditorView,
-  doc: EditorDocContext,
-  pos: Pos,
-  oldName: string,
-  newName: string,
-  renamesFile = false,
-) {
+async function finishRename(view: EditorView, doc: EditorDocContext, pos: Pos, oldName: string, newName: string) {
   if (!newName || newName === oldName) return;
   if (renameRequest !== null) void commands.cancelRequest(renameRequest).catch(() => {});
   const request = nextRequestId();
@@ -364,15 +327,11 @@ async function finishRename(
     note || null,
     preview,
     async () => {
-      if (await hasSyntaxErrors(doc.doc)) {
-        const plan = await syntaxPlan(view, doc, pos);
-        if (plan && plan.symbol.name === oldName) {
-          await commitSyntaxRename(view, doc, plan, newName);
-          return true;
-        }
-      }
-      // jdtls accepts a top-level type outside a source folder, then edits nothing.
-      return renamesFile && !note && (await renameFileInstead(view, doc, posToOffset(view.state.doc, pos)));
+      if (!(await hasSyntaxErrors(doc.doc))) return false;
+      const plan = await syntaxPlan(view, doc, pos);
+      if (!plan || plan.symbol.name !== oldName) return false;
+      await commitSyntaxRename(view, doc, plan, newName);
+      return true;
     },
     mentions,
   );
