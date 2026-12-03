@@ -83,23 +83,29 @@ check "approved, develop already moved" 0 0 v0.1.35 v0.1.35 v0.1.35 "1 0 abc"
 check "approved an older tip"           1 0 v0.1.35 v0.1.34 v0.1.35 "1 0 def"
 check "approved, then develop-moved"    1 0 v0.1.35 v0.1.35 v0.1.35 "1 1 abc" 1
 check "approved, released run died"     0 0 v0.1.35 v0.1.35 v0.1.35 "1 1 abc" 8
-COMMENTS='{"comments":[{"body":"<!-- auto-rebase:needs-human -->\\nlook"},{"body":"<!-- auto-rebase:approved abc -->\\nok"}]}' \
+ME='"author":{"login":"audichuang"}'
+COMMENTS="{\"comments\":[{$ME,\"body\":\"<!-- auto-rebase:needs-human -->\\nlook\"},{$ME,\"body\":\"<!-- auto-rebase:approved abc -->\\nok\"}]}" \
   check "real filter: approved tip"     0 0 v0.1.35 v0.1.34 v0.1.35 ""
-COMMENTS='{"comments":[{"body":"<!-- auto-rebase:needs-human -->"},{"body":"<!-- auto-rebase:approved def -->"}]}' \
+COMMENTS="{\"comments\":[{$ME,\"body\":\"<!-- auto-rebase:needs-human -->\"},{$ME,\"body\":\"<!-- auto-rebase:approved def -->\"}]}" \
   check "real filter: approved old tip" 1 0 v0.1.35 v0.1.34 v0.1.35 ""
-COMMENTS='{"comments":[{"body":"<!-- auto-rebase:needs-human -->"}]}' \
+COMMENTS="{\"comments\":[{$ME,\"body\":\"<!-- auto-rebase:needs-human -->\"}]}" \
   check "real filter: not approved"     1 0 v0.1.35 v0.1.34 v0.1.35 ""
-NH='{"body":"<!-- auto-rebase:needs-human -->"}'
-AP='{"body":"<!-- auto-rebase:approved abc -->"}'
+NH="{$ME,\"body\":\"<!-- auto-rebase:needs-human -->\"}"
+AP="{$ME,\"body\":\"<!-- auto-rebase:approved abc -->\"}"
 COMMENTS="{\"comments\":[$NH,$AP,$NH]}" \
   check "real filter: approval rejected, lock current"  1 0 v0.1.35 v0.1.34 v0.1.35 ""
 COMMENTS="{\"comments\":[$NH,$AP,$NH,$AP]}" \
   check "real filter: re-approved after rejection"      0 0 v0.1.35 v0.1.34 v0.1.35 ""
 # Why: the skill posts corrections after a handback without the marker (PR #511), so they keep a later approval.
-COMMENTS="{\"comments\":[$NH,$AP,{\"body\":\"更正上一則\"}]}" \
+COMMENTS="{\"comments\":[$NH,$AP,{$ME,\"body\":\"更正上一則\"}]}" \
   check "real filter: plain correction after approval"  0 0 v0.1.35 v0.1.34 v0.1.35 ""
 COMMENTS="{\"comments\":[$NH,$AP,$NH]}" \
   check "real filter: approval rejected, upstream newer" 0 0 v0.1.36 v0.1.34 v0.1.35 ""
+# Why: the fork is public; anyone can comment, and an approval moves develop and ships to the user's machines.
+COMMENTS="{\"comments\":[$NH,{\"author\":{\"login\":\"mallory\"},\"body\":\"<!-- auto-rebase:approved abc -->\"}]}" \
+  check "real filter: outsider's approval"              1 0 v0.1.35 v0.1.34 v0.1.35 ""
+COMMENTS="{\"comments\":[$NH,$AP,{\"author\":{\"login\":\"mallory\"},\"body\":\"<!-- auto-rebase:needs-human -->\"}]}" \
+  check "real filter: outsider's needs-human after approval" 0 0 v0.1.35 v0.1.34 v0.1.35 ""
 FORKTAG= check "same release, never released, CI green" 0 0 v0.1.46 v0.1.46 "" ""
 FORKTAG= DEVCI="in_progress " check "same release, never released, CI running" 1 0 v0.1.46 v0.1.46 "" ""
 FORKTAG= DEVCI="completed failure" check "same release, never released, CI red" 1 0 v0.1.46 v0.1.46 "" ""

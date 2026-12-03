@@ -68,7 +68,8 @@ if [ -n "$lock" ]; then
   moved=0
   approved=-
   if [ -n "$pr" ]; then
-    marks=$(gh pr view "${pr%% *}" -R audichuang/openidea --json comments --jq '[.comments[].body] | . as $b | ([range(length) | select($b[.] | startswith("<!-- auto-rebase:needs-human -->"))] | last // -1) as $nh | ([range(length) | select($b[.] | startswith("<!-- auto-rebase:approved "))] | last // -1) as $ap | "\([$b[] | select(startswith("<!-- auto-rebase:needs-human -->"))] | length) \([$b[] | select(startswith("<!-- auto-rebase:develop-moved "))] | length) \(if $ap > $nh then $b[$ap] | split(" ")[2] // "-" else "-" end)"') || skip "gh pr view failed"
+    # Why only audichuang: the fork is public, and an outsider's approved marker would move develop and ship a release.
+    marks=$(gh pr view "${pr%% *}" -R audichuang/openidea --json comments --jq '[.comments[] | select(.author.login == "audichuang") | .body] | . as $b | ([range(length) | select($b[.] | startswith("<!-- auto-rebase:needs-human -->"))] | last // -1) as $nh | ([range(length) | select($b[.] | startswith("<!-- auto-rebase:approved "))] | last // -1) as $ap | "\([$b[] | select(startswith("<!-- auto-rebase:needs-human -->"))] | length) \([$b[] | select(startswith("<!-- auto-rebase:develop-moved "))] | length) \(if $ap > $nh then $b[$ap] | split(" ")[2] // "-" else "-" end)"') || skip "gh pr view failed"
     read -r waiting moved approved <<<"$marks"
   fi
   # Why before the obsolete check: the user may move develop onto the approved commit themselves, which makes the
