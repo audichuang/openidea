@@ -37,6 +37,8 @@ globs = [
   "src/features/fork.ts",
   "src/workbench/contributions.ts",
   "crates/ide-workspace/src/history.rs",
+  "crates/ide-workspace/src/file_moves.rs",
+  "crates/ide-host/src/ops/refactor.rs",
   "crates/ide-workspace/src/documents/workspace_edit.rs",
   "src/features/vcs/CommitView*",
   "src/features/project-tree/contextMenu*",
@@ -154,7 +156,6 @@ name = "改名同步 git index"
 about = "Rename/move of tracked files updates the git index (to go back to upstream, user decision 12-04)."
 globs = [
   "crates/ide-workspace/src/git_index.rs",
-  "crates/ide-workspace/src/file_moves.rs",
   "crates/ide-workspace/src/unity/*",
   "crates/ide-workspace/tests/file_operations.rs",
   "crates/ide-host/tests/workspace_edits.rs",
@@ -163,7 +164,7 @@ globs = [
 [[topic]]
 name = "Java 改名退回改檔名"
 about = "Shift+F6 on a Java class falls back to a file rename (to go back to upstream, user decision 12-04)."
-globs = ["crates/ide-host/src/ops/refactor.rs", "src/editor/lsp/rename*"]
+globs = ["src/editor/lsp/rename*"]
 
 [[topic]]
 name = "HTTP Client 大回應"

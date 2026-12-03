@@ -54,6 +54,8 @@ def assign(paths, topics):
 def regroup(base, tip, map_file):
     topics = tomllib.loads(pathlib.Path(map_file).read_text())["topic"]
     base, tip = git("rev-parse", base + "^{commit}").strip(), git("rev-parse", tip + "^{commit}").strip()
+    if subprocess.run(["git", "merge-base", "--is-ancestor", base, tip]).returncode:
+        sys.exit(f"{base} is not an ancestor of {tip}: the regrouped history would revert upstream commits")
     diff = changes(base, tip)
     groups, unmatched = assign(diff, topics)
     if unmatched:
@@ -135,6 +137,11 @@ def self_test():
             assert log == ["fork: wiring（1 個路徑）", "fork: B（2 個路徑）", "fork: A（5 個路徑）"], log
             assert run("git", "diff-tree", "-r", "--name-only", "--no-commit-id", head) == "lib.rs"
             assert regroup(base, tip, good) == head, "same input must give the same SHA"
+            try:
+                regroup(tip, base, good)
+                raise AssertionError("a base that is not an ancestor must fail")
+            except SystemExit as e:
+                assert "not an ancestor" in str(e), e
             pathlib.Path("short.toml").write_text('[[topic]]\nname = "A"\nglobs = ["a/*"]\n')
             try:
                 regroup(base, tip, "short.toml")
