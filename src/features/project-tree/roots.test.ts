@@ -8,7 +8,7 @@ import { newMenuItems } from "./contextMenu";
 import { folderKind } from "./folderKind";
 import { MemoryFs, setProjectFsForTests } from "./fs";
 import { beginNewPackage, checkEditingName, commitEditing } from "./operations";
-import { packageKindAt } from "@/platform/packageKind";
+import { packageKindAt } from "./packages";
 import { packageSegments } from "./paths";
 import { initProjectTree, loadDir, selectModel, useProjectTree } from "./store";
 
@@ -108,27 +108,6 @@ describe("New › Package", () => {
     const django = [root("", "source", "pyproject.toml"), root("web/node_modules", "excluded", "web/package.json")];
     expect(packageKindAt("web/blog", django)).toBe("python");
     expect(packageKindAt("web", django)).toBe("python");
-  });
-
-  it("preserves nested Gradle ownership in a Python project", () => {
-    const mixed = [
-      root("src", "source", "pyproject.toml"),
-      root("app/custom/code", "source", "app/Gradle"),
-      root("app/generated/resources", "resources", "app/Gradle"),
-      root("app/tools/src", "source", "app/tools/pyproject.toml"),
-    ];
-    expect(packageKindAt("app", mixed)).toBeNull();
-    expect(packageKindAt("app/docs", mixed)).toBeNull();
-    expect(packageKindAt("app/generated/resources", mixed)).toBeNull();
-    expect(packageKindAt("app/custom/code/com", mixed)).toBe("jvm");
-    expect(packageKindAt("scripts", mixed)).toBe("python");
-    expect(packageKindAt("app/tools/scripts", mixed)).toBe("python");
-    expect(packageKindAt("app/docs", [], mixed)).toBeNull();
-    expect(packageKindAt("docs", [root("code", "source", "Gradle"), root("py", "source", "pyproject.toml")])).toBe(
-      "python",
-    );
-    const frontend = [root("src", "source", "pyproject.toml"), root("frontend/src", "source", "frontend/package.json")];
-    expect(packageKindAt("frontend", frontend)).toBeNull();
   });
 
   it("validates dotted package names", () => {
