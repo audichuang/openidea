@@ -13,5 +13,6 @@ One file per user-facing feature: what it is, how a user reaches it, how to driv
 | Git performance on a large repository (hermes-agent fixture)  | [git-perf.md](git-perf.md)                                           | MCP + native    |
 | All-in-one diff scrolling (reveal, Previous/Next File, wheel) | [combined-diff-scroll.md](combined-diff-scroll.md)                   | native + bridge |
 | ClipCode copy picker and paste Move All To                    | [clipcode-pick-and-destination.md](clipcode-pick-and-destination.md) | bridge          |
+| ClipCode copy / paste performance (60k-file fixture)          | [clipcode-perf.md](clipcode-perf.md)                                 | bridge          |
 
 Not mapped yet, so plan them from source: Git staging mode (`src/features/vcs/staging.ts`; what a rebase must keep is in `FORK.md`, Rebase conflicts) and the updater (`src-tauri/src/fork_updater.rs`; the fork endpoint is injected only by release builds, so endpoint checks need a candidate build).
