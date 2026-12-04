@@ -7,15 +7,18 @@ vi.mock("@/platform/clipboard", () => ({
 }));
 
 import { hideContextMenu, selectableText, showContextMenu, useContextMenuStore } from "@/ui";
+import { forkTextFieldCut } from "@/ui/forkTextFieldCut";
 import { installBrowserGuards } from "./browserGuards";
 
 let dispose: () => void;
 
 beforeEach(() => {
+  forkTextFieldCut.upstream = true;
   dispose = installBrowserGuards({ blockReload: false });
 });
 
 afterEach(() => {
+  forkTextFieldCut.upstream = false;
   dispose();
   hideContextMenu();
   window.getSelection()?.removeAllRanges();
@@ -79,6 +82,20 @@ describe("browser guards: context menu", () => {
     expect(document.activeElement).toBe(input);
     run("Select All");
     expect([input.selectionStart, input.selectionEnd]).toEqual([0, 11]);
+  });
+
+  it("leaves Cut out of a text field's menu by default (fork)", () => {
+    forkTextFieldCut.upstream = false;
+    document.body.innerHTML = `<input id="i" value="hello world">`;
+    const input = document.getElementById("i") as HTMLInputElement;
+    input.setSelectionRange(0, 5);
+    rightClick(input);
+    expect(useContextMenuStore.getState().menu!.items.map((i) => ("label" in i ? i.label : i.kind))).toEqual([
+      "Copy",
+      "Paste",
+      "separator",
+      "Select All",
+    ]);
   });
 
   it("offers only what a read-only, password or empty field allows", () => {

@@ -1,7 +1,7 @@
 //! Window grouping is independent of a window's project or workspace.
 use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Selects every open project window eligible to merge with `caller`.
 /// `is_project` returns `true` for open local or remote project windows and `false` for
@@ -13,27 +13,21 @@ pub fn merge_candidates(windows: &[String], caller: &str, is_project: impl Fn(&s
     windows.iter().filter(|label| is_project(label)).cloned().collect()
 }
 
-/// Platform adapters supply the system's tab preference and active project state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TabbingPreference {
-    Always,
-    InFullScreen,
-    Manually,
-}
-
-pub fn should_group_new_project(
-    preference: TabbingPreference,
-    fullscreen: bool,
-    active_project: bool,
-    light_edit: bool,
-) -> bool {
-    active_project
-        && !light_edit
-        && match preference {
-            TabbingPreference::Always => true,
-            TabbingPreference::InFullScreen => fullscreen,
-            TabbingPreference::Manually => false,
-        }
+/// Why windows cannot join a native tab group now (macOS), given whether the group is entering or
+/// leaving fullscreen and, for each window that must join, whether it is in a fullscreen Space of
+/// its own and whether it is entering or leaving fullscreen. With no window to join, nothing is
+/// blocked: switching tabs never waits on a transition.
+pub fn tab_join_blocker(group_moving: bool, joining: impl IntoIterator<Item = (bool, bool)>) -> Option<&'static str> {
+    let mut joining = joining.into_iter().peekable();
+    joining.peek()?;
+    let (fullscreen, moving) = joining.fold((false, group_moving), |(f, m), (fs, mv)| (f || fs, m || mv));
+    if moving {
+        Some("A project window is entering or leaving full screen. Try again when it has.")
+    } else if fullscreen {
+        Some("Another project window is in its own full screen space. Exit full screen there first.")
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,49 +143,90 @@ impl WindowGroups {
     }
 }
 
-/// One entry of the window session reopened at the next start (`window-groups.json`): a
-/// window group, or a single project window (one project).
+/// A window group as saved between launches: its projects in tab order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SavedWindows {
+pub struct SavedGroup {
     pub projects: Vec<PathBuf>,
-    /// Index into `projects` of the group's selected tab.
     pub selected: usize,
+    /// The group was in a fullscreen Space (files saved before this field: not).
+    #[serde(default)]
+    pub fullscreen: bool,
 }
 
-/// The project windows open now, to reopen at the next start: every group with its selected
-/// tab, then each window outside a group, in the order of `windows`. `project_of` gives a
-/// window's project (`None` for the welcome screen or LightEdit). `None` while a grouped
-/// window has no project yet (a restored member still opening): keep the previous session.
-pub fn session(
-    groups: &[WindowGroup],
-    windows: &[String],
-    project_of: impl Fn(&str) -> Option<PathBuf>,
-) -> Option<Vec<SavedWindows>> {
-    let mut saved = Vec::new();
-    for group in groups {
-        let projects: Option<Vec<PathBuf>> = group.members.iter().map(|label| project_of(label)).collect();
-        let selected = group.members.iter().position(|l| l == &group.selected).unwrap_or(0);
-        saved.push(SavedWindows { projects: projects?, selected });
+/// A saved group to reopen: the projects that still exist, in tab order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedGroup {
+    pub projects: Vec<PathBuf>,
+    pub selected: usize,
+    pub fullscreen: bool,
+    /// Holds `main`'s project, which anchors the group.
+    pub main: bool,
+}
+
+impl PlannedGroup {
+    /// Fewer than two projects left: they reopen as a plain window, not a group.
+    pub fn grouped(&self) -> bool {
+        self.projects.len() > 1
     }
-    for label in windows {
-        if groups.iter().any(|g| g.members.contains(label)) {
+
+    /// Once reopened as a group: `Some(on)` to enter (`true`) or leave (`false`) fullscreen,
+    /// `None` to keep it as it is. `main_fullscreen`: whether `main` is in fullscreen now. The
+    /// saved group decides, also for `main`'s group: `main` reopened in the fullscreen state it
+    /// last recorded, which may be stale or about a project of another group.
+    pub fn fullscreen_change(&self, main_fullscreen: bool) -> Option<bool> {
+        // The other groups open in new windows, never in fullscreen.
+        let now = self.main && main_fullscreen;
+        (self.fullscreen != now).then_some(self.fullscreen)
+    }
+}
+
+/// Which saved groups to reopen and with which projects. Projects that no longer exist (`exists`)
+/// or already belong to an earlier group are left out; the group holding `main_root` comes first.
+pub fn restore_plan(
+    saved: &[SavedGroup],
+    main_root: Option<&Path>,
+    exists: impl Fn(&Path) -> bool,
+) -> Vec<PlannedGroup> {
+    let mut taken: Vec<&Path> = Vec::new();
+    let mut plan = Vec::new();
+    for group in saved {
+        let mut projects = Vec::new();
+        for path in &group.projects {
+            let main = main_root == Some(path.as_path());
+            if !taken.contains(&path.as_path()) && (main || exists(path)) {
+                taken.push(path);
+                projects.push(path.clone());
+            }
+        }
+        if projects.is_empty() {
             continue;
         }
-        if let Some(project) = project_of(label)
-            && !saved.iter().any(|s| s.projects.contains(&project))
-        {
-            saved.push(SavedWindows { projects: vec![project], selected: 0 });
-        }
+        let selected = group.projects.get(group.selected).and_then(|s| projects.iter().position(|p| p == s));
+        let main = main_root.and_then(|root| projects.iter().position(|p| p == root));
+        plan.push(PlannedGroup {
+            selected: selected.or(main).unwrap_or(0),
+            projects,
+            fullscreen: group.fullscreen,
+            main: main.is_some(),
+        });
     }
-    Some(saved)
+    plan.sort_by_key(|g| !g.main);
+    plan
+}
+
+/// What to save: `current` (the open groups), plus each group of `not_reopened` that shares no
+/// project with an open one, so a quit or a save part way through startup, or a group that failed
+/// to reopen, doesn't drop saved groups. `not_reopened`: the saved groups until the restore has
+/// run, then the ones it failed to reopen.
+pub fn groups_to_save(current: Vec<SavedGroup>, not_reopened: Vec<SavedGroup>) -> Vec<SavedGroup> {
+    let open = |path: &PathBuf| current.iter().any(|g| g.projects.contains(path));
+    let kept: Vec<_> = not_reopened.into_iter().filter(|g| !g.projects.iter().any(open)).collect();
+    current.into_iter().chain(kept).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn members(values: &[&str]) -> Vec<String> {
-        values.iter().map(|s| (*s).into()).collect()
-    }
 
     #[test]
     fn a_tab_the_system_shows_becomes_the_selection() {
@@ -204,25 +239,16 @@ mod tests {
     }
 
     #[test]
-    fn new_project_grouping_follows_system_preference_and_excludes_light_edit() {
-        for preference in [TabbingPreference::Always, TabbingPreference::InFullScreen, TabbingPreference::Manually] {
-            for fullscreen in [false, true] {
-                for active_project in [false, true] {
-                    for light_edit in [false, true] {
-                        let expected = matches!(
-                            (preference, fullscreen, active_project, light_edit),
-                            (TabbingPreference::Always, _, true, false)
-                                | (TabbingPreference::InFullScreen, true, true, false)
-                        );
-                        assert_eq!(
-                            should_group_new_project(preference, fullscreen, active_project, light_edit),
-                            expected,
-                            "{preference:?}, fullscreen={fullscreen}, active={active_project}, light={light_edit}"
-                        );
-                    }
-                }
-            }
-        }
+    fn tab_join_waits_for_transitions_and_other_fullscreen_spaces() {
+        // Switching tabs adds no window: never blocked, even mid transition.
+        assert_eq!(tab_join_blocker(true, []), None);
+        assert_eq!(tab_join_blocker(false, [(false, false)]), None);
+        assert!(tab_join_blocker(true, [(false, false)]).is_some());
+        assert!(tab_join_blocker(false, [(false, false), (false, true)]).is_some());
+        assert!(tab_join_blocker(false, [(true, false)]).is_some());
+    }
+    fn members(values: &[&str]) -> Vec<String> {
+        values.iter().map(|s| (*s).into()).collect()
     }
 
     #[test]
@@ -279,28 +305,114 @@ mod tests {
         assert_eq!(groups.group("a").unwrap().members[0], "d");
     }
 
+    fn paths(values: &[&str]) -> Vec<PathBuf> {
+        values.iter().map(PathBuf::from).collect()
+    }
+
+    fn saved(projects: &[&str], selected: usize, fullscreen: bool) -> SavedGroup {
+        SavedGroup { projects: paths(projects), selected, fullscreen }
+    }
+
     #[test]
-    fn the_session_keeps_groups_and_every_ungrouped_project_window() {
-        let groups = vec![WindowGroup { members: members(&["project-1", "project-2"]), selected: "project-2".into() }];
-        let windows = members(&["main", "project-1", "project-2", "project-3", "project-4"]);
-        let project_of = |label: &str| match label {
-            "main" => Some(PathBuf::from("/a")),
-            "project-1" => Some(PathBuf::from("/b")),
-            "project-2" => Some(PathBuf::from("/c")),
-            "project-3" => Some(PathBuf::from("/d")),
-            // The welcome screen or LightEdit.
-            _ => None,
-        };
+    fn restore_plan_reopens_every_group_with_main_first() {
+        let groups = [saved(&["/delta", "/epsilon"], 1, true), saved(&["/alpha", "/beta", "/gamma"], 2, false)];
+        let plan = restore_plan(&groups, Some(Path::new("/beta")), |_| true);
         assert_eq!(
-            session(&groups, &windows, project_of).unwrap(),
-            [
-                SavedWindows { projects: vec!["/b".into(), "/c".into()], selected: 1 },
-                SavedWindows { projects: vec!["/a".into()], selected: 0 },
-                SavedWindows { projects: vec!["/d".into()], selected: 0 },
+            plan,
+            vec![
+                PlannedGroup {
+                    projects: paths(&["/alpha", "/beta", "/gamma"]),
+                    selected: 2,
+                    fullscreen: false,
+                    main: true
+                },
+                PlannedGroup { projects: paths(&["/delta", "/epsilon"]), selected: 1, fullscreen: true, main: false },
             ]
         );
-        // A grouped window still opening its project: keep the previous session.
-        assert_eq!(session(&groups, &windows, |l| (l != "project-2").then(|| PathBuf::from(l))), None);
+        assert!(plan.iter().all(PlannedGroup::grouped));
+        // `main` showing a project of no saved group: every group still reopens.
+        let plan = restore_plan(&groups, Some(Path::new("/other")), |_| true);
+        assert_eq!(plan.len(), 2);
+        assert!(plan.iter().all(|g| !g.main));
+    }
+
+    #[test]
+    fn mains_group_takes_its_saved_fullscreen_not_mains_own() {
+        let group = |fullscreen, main| PlannedGroup { projects: paths(&["/a", "/b"]), selected: 0, fullscreen, main };
+        // `main` reopened windowed (`main-window-fullscreen.json` stale or about another project).
+        assert_eq!(group(true, true).fullscreen_change(false), Some(true));
+        // `main` reopened in fullscreen, but its group was saved out of fullscreen.
+        assert_eq!(group(false, true).fullscreen_change(true), Some(false));
+        assert_eq!(group(true, true).fullscreen_change(true), None);
+        assert_eq!(group(false, true).fullscreen_change(false), None);
+        // The other groups open in new windows, whatever `main` is in.
+        for main_fullscreen in [false, true] {
+            assert_eq!(group(true, false).fullscreen_change(main_fullscreen), Some(true));
+            assert_eq!(group(false, false).fullscreen_change(main_fullscreen), None);
+        }
+    }
+
+    #[test]
+    fn restore_plan_skips_missing_projects_and_keeps_a_lone_survivor_ungrouped() {
+        let groups = [
+            saved(&["/alpha", "/beta", "/gamma"], 1, false),
+            saved(&["/delta", "/gone"], 1, true),
+            saved(&["/gone", "/also-gone"], 0, false),
+        ];
+        let exists = |p: &Path| !p.starts_with("/gone") && !p.starts_with("/also-gone") && p != Path::new("/beta");
+        let plan = restore_plan(&groups, Some(Path::new("/alpha")), exists);
+        assert_eq!(plan.len(), 2);
+        // The selected project is gone: `main`'s tab is shown instead.
+        assert_eq!(plan[0].projects, paths(&["/alpha", "/gamma"]));
+        assert_eq!(plan[0].selected, 0);
+        assert!(plan[0].grouped());
+        assert_eq!(plan[1].projects, paths(&["/delta"]));
+        assert_eq!(plan[1].selected, 0);
+        assert!(!plan[1].grouped());
+    }
+
+    #[test]
+    fn restore_plan_reopens_a_project_saved_in_two_groups_once() {
+        let groups = [saved(&["/a", "/b"], 0, false), saved(&["/b", "/c", "/d"], 0, false)];
+        let plan = restore_plan(&groups, None, |_| true);
+        assert_eq!(plan[0].projects, paths(&["/a", "/b"]));
+        assert_eq!(plan[1].projects, paths(&["/c", "/d"]));
+        assert_eq!(plan[1].selected, 0);
+    }
+
+    #[test]
+    fn saved_groups_without_fullscreen_read_as_not_fullscreen() {
+        let groups: Vec<SavedGroup> = serde_json::from_str(r#"[{"projects":["/a","/b"],"selected":1}]"#).unwrap();
+        assert_eq!(groups, vec![saved(&["/a", "/b"], 1, false)]);
+        let json = serde_json::to_string(&saved(&["/a", "/b"], 0, true)).unwrap();
+        assert_eq!(serde_json::from_str::<SavedGroup>(&json).unwrap(), saved(&["/a", "/b"], 0, true));
+    }
+
+    #[test]
+    fn saving_before_the_restore_keeps_the_groups_not_reopened_yet() {
+        let on_disk = vec![saved(&["/alpha", "/beta"], 0, false), saved(&["/delta", "/epsilon"], 1, true)];
+        // Only the first group has been reopened (with its tabs reordered).
+        let current = vec![saved(&["/beta", "/alpha"], 1, false)];
+        assert_eq!(
+            groups_to_save(current.clone(), on_disk),
+            vec![saved(&["/beta", "/alpha"], 1, false), saved(&["/delta", "/epsilon"], 1, true)]
+        );
+        // Once every group has been reopened, the open groups are the whole truth.
+        assert_eq!(groups_to_save(current.clone(), Vec::new()), current);
+        // A saved group sharing a project with an open one was reopened (perhaps changed).
+        let on_disk = vec![saved(&["/beta", "/gamma"], 0, false)];
+        assert_eq!(groups_to_save(current.clone(), on_disk), current);
+    }
+
+    #[test]
+    fn saving_after_the_restore_keeps_the_groups_that_failed_to_reopen() {
+        let current = vec![saved(&["/alpha", "/beta"], 0, false)];
+        let failed = vec![saved(&["/delta", "/epsilon"], 1, true), saved(&["/beta", "/gamma"], 0, false)];
+        // A failed group sharing a project with an open one was opened again since.
+        assert_eq!(
+            groups_to_save(current.clone(), failed),
+            vec![saved(&["/alpha", "/beta"], 0, false), saved(&["/delta", "/epsilon"], 1, true)]
+        );
     }
 
     #[test]
