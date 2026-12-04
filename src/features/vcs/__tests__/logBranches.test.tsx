@@ -675,36 +675,6 @@ describe("Git Log branches pane with several repositories", () => {
     }
   });
 
-  it("keeps a multi-selection that filtered the log for its context menu when branchClickFilters is enabled", async () => {
-    repoData.branches = {
-      "/p/a": [b("dev", { upstream: "origin/dev" })],
-      "/p/b": [b("dev", { upstream: "origin/dev" })],
-    };
-    setLogOptions({ branchClickFilters: true });
-    try {
-      render(
-        <>
-          <BranchesPanel />
-          <ContextMenuHost />
-        </>,
-      );
-      fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
-      const rows = await screen.findAllByText("dev");
-      fireEvent.mouseDown(rows[0]!);
-      fireEvent.mouseUp(rows[0]!);
-      fireEvent.mouseDown(rows[1]!, cmd());
-      execute.mockClear();
-      fireEvent.contextMenu(rows[0]!);
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Update Selected" }));
-      expect(execute).toHaveBeenLastCalledWith("vcs.log.branches.update", [
-        expect.objectContaining({ repo: "/p/a", ref: "dev" }),
-        expect.objectContaining({ repo: "/p/b", ref: "dev" }),
-      ]);
-    } finally {
-      setLogOptions({ branchClickFilters: false });
-    }
-  });
-
   it("updates only the clicked repository when a branch filter highlights two rows", async () => {
     repoData.branches = {
       "/p/a": [b("dev", { upstream: "origin/dev" })],

@@ -316,14 +316,8 @@ export function BranchesPanel() {
   const selected = manualSelection ?? highlighted;
   if (shownKey !== filterKey) {
     // The filter changed elsewhere (Show Log, the filter bar): highlight it.
-    // A click that filtered the log (branchClickFilters) keeps the selection it made.
     setShownKey(filterKey);
-    if (
-      !manualSelection ||
-      manualSelection.size !== highlighted.size ||
-      ![...manualSelection].every((k) => highlighted.has(k))
-    )
-      setManualSelection(null);
+    setManualSelection(null);
   }
   // Refs in tree order, for Copy: full refs, so the folder path comes along
   // (`feat/x`, `origin/main`).
