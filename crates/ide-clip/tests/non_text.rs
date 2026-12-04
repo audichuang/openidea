@@ -917,3 +917,21 @@ fn over_the_payload_limit_the_estimate_is_never_below_the_raw_total() {
         s.estimated_include_payload_bytes
     );
 }
+
+/// Past the bytes the Exclude walk may hold for Include, the Include plan still gives the dialog's number.
+#[test]
+fn over_the_held_bytes_limit_the_estimate_still_equals_include() {
+    let repo = Repo::new();
+    let settings = Settings { max_non_text_file_size_kb: 30.0, ..small_limits() };
+    let names: Vec<String> = (0..6).map(|i| format!("img/p{i}.png")).collect();
+    for name in &names {
+        repo.write(name, &png(9000));
+    }
+    let items: Vec<_> = names.iter().map(|n| (n.as_str(), SourceKind::File, None)).collect();
+    let sel = repo.selection(&items);
+    let real = plan_export(&sel.clone().with_non_text(NonTextMode::Include), &settings, None).unwrap().payload.len();
+    // Budget = Include's size: Include fits, but the 54 KB held exceed it minus the 30 KB per-file cap.
+    assert!(54_000 > real - 30 * 1024, "{real}");
+    let plan = plan_export(&sel.with_non_text(NonTextMode::Exclude), &settings, Some(real)).unwrap();
+    assert_eq!(plan.non_text.estimated_include_payload_bytes, real);
+}

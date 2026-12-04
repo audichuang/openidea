@@ -2272,6 +2272,12 @@ fn plan_export_once(
         let mut include_entries: Option<Vec<(usize, bool, PayloadFile)>> = shadow_include.then(Vec::new);
         let mut include_fallback = false;
         let non_text_max = settings.max_non_text_file_bytes();
+        // Past this many held non-text bytes Include's payload cannot pass the check after the walk (it is at
+        // least those bytes), so stop holding them and let the Include plan run as before.
+        let include_hold_limit = max_payload_bytes.map_or(usize::MAX, |max| {
+            max.saturating_sub(((settings.max_file_size_kb * 1024.0) as u64).max(non_text_max) as usize)
+        });
+        let mut include_held = 0usize;
         non_text_summary.unread_limit_bytes = non_text_max.max((settings.max_file_size_kb * 1024.0) as u64);
 
         for item in &selection.items {
@@ -2641,7 +2647,14 @@ fn plan_export_once(
                                 // What the Include arms below produce for this file.
                                 include_alt = match (fact.within, fact.bytes) {
                                     (false, _) => Some((Some(over_reason), None)),
-                                    (true, Some(bytes)) => Some((None, Some(bytes))),
+                                    (true, Some(bytes)) if include_held + bytes.len() <= include_hold_limit => {
+                                        include_held += bytes.len();
+                                        Some((None, Some(bytes)))
+                                    }
+                                    (true, Some(_)) => {
+                                        include_entries = None;
+                                        None
+                                    }
                                     (true, None) => {
                                         include_entries = None;
                                         None
@@ -2801,7 +2814,8 @@ fn plan_export_once(
         non_text_summary.estimated_include_payload_bytes = payload.len();
 
         let include_len = match include_entries {
-            Some(entries) => {
+            // No non-text file: the dialog shows no Include size, so skip serializing it.
+            Some(entries) if !entries.is_empty() => {
                 let len = include_payload_len(
                     &mut files,
                     entries,
@@ -2817,7 +2831,7 @@ fn plan_export_once(
                 let most = len.saturating_add(initial_wrappers);
                 max_payload_bytes.is_none_or(|max| max.saturating_sub(most) >= cap).then_some(len)
             }
-            None => None,
+            _ => None,
         };
 
         Ok((
