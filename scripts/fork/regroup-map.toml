@@ -152,42 +152,6 @@ globs = [
 ]
 
 [[topic]]
-name = "改名同步 git index"
-about = "Rename/move of tracked files updates the git index (to go back to upstream, user decision 12-04)."
-globs = [
-  "crates/ide-workspace/src/git_index.rs",
-  "crates/ide-workspace/src/unity/*",
-  "crates/ide-workspace/tests/file_operations.rs",
-  "crates/ide-host/tests/workspace_edits.rs",
-]
-
-[[topic]]
-name = "Java 改名退回改檔名"
-about = "Shift+F6 on a Java class falls back to a file rename (to go back to upstream, user decision 12-04)."
-globs = ["src/editor/lsp/rename*"]
-
-[[topic]]
-name = "HTTP Client 大回應"
-about = "Large HTTP Client responses (to go back to upstream, user decision 12-04)."
-globs = ["src/features/http-client/*", "e2e/httpResponseBody*"]
-
-[[topic]]
-name = "Commit 視窗與 New 選單外觀"
-about = "Commit window Show Diff, counts, middle truncation, summary; New menu ordering; repository filter (to go back to upstream, user decision 12-04)."
-globs = [
-  "src/features/vcs/commitSummary*",
-  "src/features/vcs/__tests__/commitSummary*",
-  "src/features/vcs/changesExpansion*",
-  "src/features/vcs/__tests__/changesExpansion*",
-  "src/features/vcs/pathDetail*",
-  "src/features/vcs/__tests__/pathDetail*",
-  "src/features/vcs/RepositoryFilterPopup*",
-  "src/features/project-tree/*",
-  "src/features/templates/*",
-  "src/platform/packageKind.ts",
-]
-
-[[topic]]
 name = "staging 勾選與 push 預設"
 about = "Staging-mode repository checkboxes, Push not checked by default."
 globs = [
@@ -299,4 +263,10 @@ globs = [
   "crates/ide-workspace/src/history_recorder.rs",
   "crates/ide-host/tests/plugins.rs",
   "e2e/*",
+  "crates/ide-workspace/tests/file_operations.rs",
+  "crates/ide-workspace/src/unity/assets/tests.rs",
+  "crates/ide-workspace/src/unity/assets/tests/*",
+  "src/features/project-tree/packages.ts",
+  "src/features/project-tree/paths.test.ts",
+  "src/features/project-tree/store.test.ts",
 ]
