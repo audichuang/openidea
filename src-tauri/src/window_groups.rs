@@ -206,8 +206,6 @@ pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
 struct JoinRollback {
     already_in_anchor_group: bool,
     previous_selected: Option<String>,
-    /// The group `new_window` left for this join (an open project moved in as a New Tab).
-    source_group: Option<ide_workspace::window_groups::WindowGroup>,
 }
 
 fn prepare_join(
@@ -218,9 +216,8 @@ fn prepare_join(
     let previous = groups.group(anchor).cloned();
     let already_in_anchor_group = previous.as_ref().is_some_and(|g| g.members.iter().any(|m| m == new_window));
     let previous_selected = previous.map(|g| g.selected);
-    let source_group = if already_in_anchor_group { None } else { groups.group(new_window).cloned() };
     groups.join(anchor, new_window)?;
-    Ok(JoinRollback { already_in_anchor_group, previous_selected, source_group })
+    Ok(JoinRollback { already_in_anchor_group, previous_selected })
 }
 
 fn rollback_join(
@@ -232,9 +229,6 @@ fn rollback_join(
     let mut reverted = false;
     if !rollback.already_in_anchor_group {
         reverted |= groups.detach(member).is_some();
-    }
-    if let Some(source) = &rollback.source_group {
-        reverted |= groups.merge(source.members.clone(), &source.selected).is_ok();
     }
     if let Some(selected) = &rollback.previous_selected
         && groups.group(anchor).is_some_and(|g| g.selected != *selected)
@@ -1219,21 +1213,6 @@ mod join_rollback_tests {
         assert!(rollback_join(&mut groups, "a", "b", &rollback));
 
         assert!(groups.group("a").is_none());
-    }
-
-    #[test]
-    fn rolling_back_a_join_restores_the_group_the_member_left() {
-        let mut groups = WindowGroups::default();
-        groups.merge(members(&["a", "b"]), "a").unwrap();
-        groups.merge(members(&["c", "d"]), "d").unwrap();
-        let rollback = prepare_join(&mut groups, "a", "c").unwrap();
-
-        assert!(rollback_join(&mut groups, "a", "c", &rollback));
-
-        assert_eq!(groups.group("a").unwrap().members, members(&["a", "b"]));
-        let source = groups.group("c").unwrap();
-        assert_eq!(source.members, members(&["c", "d"]));
-        assert_eq!(source.selected, "d");
     }
 
     #[test]

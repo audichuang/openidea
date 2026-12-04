@@ -31,12 +31,8 @@ pub async fn window_open_project(
 ) -> IdeResult<OpenOutcome> {
     let tab_anchor = in_tab.then(|| window.label());
     let outcome = windows::open_project_window(&app, &path, new_window, files, tab_anchor)?;
-    // The window is open by now: a failed save must not report the open as failed.
-    if tab_anchor.is_some()
-        && !matches!(outcome, OpenOutcome::Current)
-        && let Err(e) = crate::window_groups::persist(&app).await
-    {
-        tracing::warn!("cannot save window groups: {}", e.message);
+    if tab_anchor.is_some() && !matches!(outcome, OpenOutcome::Current) {
+        crate::window_groups::persist(&app).await?;
     }
     Ok(outcome)
 }
@@ -98,12 +94,8 @@ pub async fn window_open_remote(
 ) -> IdeResult<OpenOutcome> {
     let tab_anchor = in_tab.then(|| window.label());
     let outcome = windows::open_remote_window(&app, &target, &path, new_window, tab_anchor)?;
-    // The window is open by now: a failed save must not report the open as failed.
-    if tab_anchor.is_some()
-        && !matches!(outcome, OpenOutcome::Current)
-        && let Err(e) = crate::window_groups::persist(&app).await
-    {
-        tracing::warn!("cannot save window groups: {}", e.message);
+    if tab_anchor.is_some() && !matches!(outcome, OpenOutcome::Current) {
+        crate::window_groups::persist(&app).await?;
     }
     Ok(outcome)
 }

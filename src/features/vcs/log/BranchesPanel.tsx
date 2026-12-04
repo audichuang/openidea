@@ -405,11 +405,14 @@ export function BranchesPanel() {
   const [shownKey, setShownKey] = useState(filterKey);
   const highlighted = useMemo(() => new Set(filterKeys), [filterKeys]);
   const [manualSelection, setManualSelection] = useState<ReadonlySet<string> | null>(null);
+  // A click that filters the log (branchClickFilters) keeps the selection it made.
+  const [keepSelection, setKeepSelection] = useState(false);
   const selected = manualSelection ?? highlighted;
   if (shownKey !== filterKey) {
     // The filter changed elsewhere (Show Log, the filter bar): highlight it.
     setShownKey(filterKey);
-    setManualSelection(null);
+    if (keepSelection) setKeepSelection(false);
+    else setManualSelection(null);
   }
   const targets = useMemo(
     (): BranchTarget[] =>
@@ -586,7 +589,10 @@ export function BranchesPanel() {
           onSelectionChange={(sel, _lead, reason) => {
             setManualSelection(sel);
             if (!branchClickFilters || reason === "contextMenu") return;
-            filterTo(refs.filter((r) => sel.has(r.key)));
+            const picked = refs.filter((r) => sel.has(r.key));
+            if (!picked.length) return;
+            setKeepSelection(true);
+            filterTo(picked);
           }}
           onActivate={(n) => {
             if (!n.ref) return;
@@ -618,8 +624,7 @@ export function BranchesPanel() {
             }
             // Only an explicit multi-selection extends a row action to other repositories.
             const picked: BranchTarget[] =
-              // With single-click filtering the highlighted filter is the selection the click made.
-              n && (manualSelection ?? (branchClickFilters ? highlighted : null))?.has(n.key)
+              n && manualSelection?.has(n.key)
                 ? targets.map((target) => ({ ...target, repo: target.repo ?? repo }))
                 : n?.ref
                   ? expand(n, scopedRepo).map((target) => ({ ...target, repo: target.repo ?? repo }))
