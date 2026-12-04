@@ -58,3 +58,12 @@ filter = """
 | (package(ide-db) & test(=watch::tests::ignores_other_files))
 """
 threads-required = "num-cpus"
+
+# A hung test on the macOS runner used to hold the whole job until its 100-minute timeout. The slowest
+# normal macOS test in the last green Fork CI runs took 131 s (ide-clip's
+# fuzz_the_summary_equals_the_include_result_with_placeholders_in_the_window); 10 minutes is 4.6× that.
+# The svn override above matches first and keeps its 5 minutes.
+[[profile.default.overrides]]
+platform = 'cfg(target_os = "macos")'
+filter = 'all()'
+slow-timeout = { period = "60s", terminate-after = 10 }
