@@ -380,6 +380,9 @@ export function collapseLinear<
 export function pruneFilteredEdges(commits: readonly GraphCommit[]): GraphCommit[] {
   const positions = new Map(commits.map((c, i) => [c.id, i]));
   const kindOf = (c: GraphCommit, i: number) => c.edgeTypes?.[i] ?? (c.dashed?.[i] ? "filtered" : "normal");
+  const pruned = (c: GraphCommit) => c.parents.length >= 2 && c.parents.some((_, i) => kindOf(c, i) === "filtered");
+  if (!commits.some(pruned)) return [...commits];
+  const reaches = filteredReachability(commits, positions);
   // Rows whose history continues below the page (parents come later in the log).
   const leavesPage: boolean[] = [];
   for (let at = commits.length - 1; at >= 0; at--) {
@@ -388,40 +391,23 @@ export function pruneFilteredEdges(commits: readonly GraphCommit[]): GraphCommit
       return pos == null || (pos > at && leavesPage[pos]!);
     });
   }
-  return commits.map((c) => {
-    if (c.parents.length < 2) return c;
-    if (!c.parents.some((_, i) => kindOf(c, i) === "filtered")) return c;
-    // Walk the loaded parents shallowest first, tracking the rows the kept connections
-    // reach: a filtered parent already covered by them adds nothing (and a dropped one
-    // was covered itself, so its own reach is covered too). Parents only appear later
-    // in the log, so no walk goes past the deepest parent of the commit.
-    const limit = Math.max(...c.parents.map((p) => positions.get(p) ?? -1));
+  return commits.map((c, row) => {
+    if (!pruned(c)) return c;
+    // Walk the loaded parents shallowest first: a filtered parent that a kept connection already
+    // reaches adds nothing (and a dropped one was reached itself, so what it reaches is too).
     const drop = new Set<number>();
-    const covered = new Set<number>();
+    const kept: number[] = [];
     const indices = c.parents.map((_, i) => i);
     const loaded = indices.filter((i) => positions.has(c.parents[i]!));
     for (const i of loaded.sort((a, b) => positions.get(c.parents[a]!)! - positions.get(c.parents[b]!)!)) {
       const pos = positions.get(c.parents[i]!)!;
-      if (kindOf(c, i) === "filtered" && covered.has(pos)) {
-        drop.add(i);
-        continue;
-      }
-      for (const stack = [pos]; stack.length;) {
-        const at = stack.pop()!;
-        if (covered.has(at)) continue;
-        covered.add(at);
-        for (const p of commits[at]!.parents) {
-          const next = positions.get(p);
-          if (next != null && next <= limit) stack.push(next);
-        }
-      }
+      if (kindOf(c, i) === "filtered" && reaches(row, kept, pos)) drop.add(i);
+      else kept.push(pos);
     }
     // Targets below the page: one connection leading there is enough until they load.
     const unloaded = indices.filter((i) => !positions.has(c.parents[i]!));
     const filteredBelow = unloaded.filter((i) => kindOf(c, i) === "filtered");
-    const leads =
-      unloaded.some((i) => kindOf(c, i) !== "filtered") ||
-      loaded.some((i) => !drop.has(i) && leavesPage[positions.get(c.parents[i]!)!]);
+    const leads = unloaded.some((i) => kindOf(c, i) !== "filtered") || kept.some((pos) => leavesPage[pos]);
     for (const i of leads ? filteredBelow : filteredBelow.slice(1)) drop.add(i);
     if (!drop.size) return c;
     const keep = indices.filter((i) => !drop.has(i));
@@ -434,6 +420,128 @@ export function pruneFilteredEdges(commits: readonly GraphCommit[]): GraphCommit
   });
 }
 
+/**
+ * `reaches(row, from, target)`: whether row `target` is in `from` or an ancestor of one of
+ * them, walking only rows no deeper than the deepest parent of row `row`.
+ *
+ * In log order (parents after their children) that depth bound never cuts a path to a
+ * parent of `c`, so the answer depends only on the two rows and is shared between rows:
+ * a spanning-forest interval proves most hits at once, a post-order bound rules out most
+ * misses, and the remaining walks are memoised per target. Logs with a parent listed
+ * above its child keep a bounded walk per row.
+ */
+function filteredReachability(commits: readonly GraphCommit[], positions: ReadonlyMap<string, number>) {
+  const n = commits.length;
+  const parents = commits.map((c) =>
+    c.parents.flatMap((p) => {
+      const at = positions.get(p);
+      return at == null ? [] : [at];
+    }),
+  );
+  if (parents.some((ps, i) => ps.some((p) => p <= i))) {
+    // One walk per row as before, extended as `from` grows within the row.
+    let current = -1;
+    let covered = new Set<number>();
+    let walked = 0;
+    return (row: number, from: readonly number[], target: number) => {
+      if (row !== current) {
+        current = row;
+        covered = new Set();
+        walked = 0;
+      }
+      const limit = Math.max(...commits[row]!.parents.map((p) => positions.get(p) ?? -1));
+      for (const stack = from.slice(walked); stack.length;) {
+        const at = stack.pop()!;
+        if (covered.has(at)) continue;
+        covered.add(at);
+        for (const p of parents[at]!) if (p <= limit) stack.push(p);
+      }
+      walked = from.length;
+      return covered.has(target);
+    };
+  }
+
+  // Depth-first spanning forest from the top rows: pre/post order intervals, and `low`,
+  // the smallest post order among everything a row reaches (descendants finish first).
+  const pre = new Int32Array(n).fill(-1);
+  const post = new Int32Array(n);
+  const low = new Int32Array(n);
+  let clock = 0;
+  let finished = 0;
+  for (let root = 0; root < n; root++) {
+    if (pre[root] !== -1) continue;
+    pre[root] = clock++;
+    const stack = [root];
+    const next = [0];
+    while (stack.length) {
+      const at = stack.at(-1)!;
+      const ps = parents[at]!;
+      const k = next.at(-1)!;
+      if (k < ps.length) {
+        next[next.length - 1] = k + 1;
+        const p = ps[k]!;
+        if (pre[p] === -1) {
+          pre[p] = clock++;
+          stack.push(p);
+          next.push(0);
+        }
+        continue;
+      }
+      post[at] = finished++;
+      let min = post[at]!;
+      for (const p of ps) min = Math.min(min, low[p]!);
+      low[at] = min;
+      stack.pop();
+      next.pop();
+    }
+  }
+  const inTree = (from: number, target: number) => pre[from]! <= pre[target]! && post[target]! <= post[from]!;
+  const excluded = (from: number, target: number) =>
+    from > target || post[target]! < low[from]! || post[target]! > post[from]!;
+
+  // Walk results per target, dropped once they outgrow the log so memory stays linear.
+  const memo = new Map<number, Map<number, boolean>>();
+  let memoSize = 0;
+  const reachesOne = (from: number, target: number): boolean => {
+    if (from === target || inTree(from, target)) return true;
+    if (excluded(from, target)) return false;
+    if (memoSize > 4 * n) {
+      memo.clear();
+      memoSize = 0;
+    }
+    let known = memo.get(target);
+    if (!known) memo.set(target, (known = new Map()));
+    const cached = known.get(from);
+    if (cached != null) return cached;
+    const path = [from];
+    const next = [0];
+    const settle = (value: boolean, nodes: readonly number[]) => {
+      for (const at of nodes) known.set(at, value);
+      memoSize += nodes.length;
+      return value;
+    };
+    while (path.length) {
+      const at = path.at(-1)!;
+      const ps = parents[at]!;
+      const k = next.at(-1)!;
+      if (k === ps.length) {
+        settle(false, [at]);
+        path.pop();
+        next.pop();
+        continue;
+      }
+      next[next.length - 1] = k + 1;
+      const p = ps[k]!;
+      if (p === target || inTree(p, target) || known.get(p) === true) return settle(true, path);
+      if (excluded(p, target) || known.has(p)) continue;
+      path.push(p);
+      next.push(0);
+    }
+    return false;
+  };
+  return (_row: number, from: readonly number[], target: number) => from.some((at) => reachesOne(at, target));
+}
+
 /** Ids reachable from the given heads (log order: children before parents). */
 export function reachableFrom(
   commits: ReadonlyArray<{ id: string; parents: readonly string[] }>,
@@ -443,6 +551,68 @@ export function reachableFrom(
   if (!out.size) return out;
   for (const c of commits) if (out.has(c.id)) for (const p of c.parents) out.add(p);
   return out;
+}
+
+const refRank = (c: GraphCommit, ref: string) =>
+  `${ref === "HEAD" ? 0 : ref === "main" || ref === "master" ? 1 : ref.startsWith("tag: ") ? 4 : c.remoteNames?.includes(ref) ? 3 : 2}${ref}`;
+
+/** The order `graphLayout` takes heads in (`localeCompare`): by their best ref, refless ones by id. */
+export const headPriority = (c: GraphCommit) =>
+  c.refs?.length ? c.refs.map((r) => refRank(c, r)).sort()[0]! : `5${c.id}`;
+
+/**
+ * `graphLayout`'s DFS, given each commit's loaded parents (rows, in parent order) and the heads in
+ * the order it takes them. Owners are built when asked for.
+ */
+export function layoutChains(
+  commits: readonly GraphCommit[],
+  parents: readonly (readonly number[])[],
+  heads: readonly number[],
+) {
+  const layout = new Int32Array(commits.length);
+  // The head whose DFS reached each commit, and the layout that DFS started at.
+  const headOf = new Int32Array(commits.length);
+  const starts = new Map<number, number>();
+  // Parents before a commit's cursor are laid out already: they stay so.
+  const cursor = new Int32Array(commits.length);
+  let next = 1;
+  const stack: number[] = [];
+  for (const head of heads) {
+    if (layout[head]) continue;
+    starts.set(head, next);
+    stack.push(head);
+    while (stack.length) {
+      const node = stack[stack.length - 1]!;
+      const first = !layout[node];
+      if (first) {
+        layout[node] = next;
+        headOf[node] = head;
+      }
+      const own = parents[node]!;
+      let k = cursor[node]!;
+      while (k < own.length && layout[own[k]!]) k++;
+      cursor[node] = k;
+      if (k < own.length) stack.push(own[k]!);
+      else {
+        if (first) next++;
+        stack.pop();
+      }
+    }
+  }
+  const names = new Map<number, string>();
+  const owner = (i: number) => {
+    const head = headOf[i]!;
+    let name = names.get(head);
+    if (name === undefined) {
+      const c = commits[head]!;
+      name =
+        c.refs?.filter((r) => r !== "HEAD").sort((a, b) => refRank(c, a).localeCompare(refRank(c, b)))[0] ??
+        (c.refs?.includes("HEAD") ? "HEAD" : c.id);
+      names.set(head, name);
+    }
+    return `${name}\0${layout[i]! - starts.get(head)!}`;
+  };
+  return { layout, owner };
 }
 
 /** Ref-priority DFS layout, shared by Bek fragment recognition and lane colours.
@@ -457,40 +627,11 @@ export function graphLayout(commits: readonly GraphCommit[]) {
   );
   const children = commits.map(() => [] as number[]);
   parents.forEach((ps, i) => ps.forEach((p) => children[p]!.push(i)));
-  const refRank = (c: GraphCommit, ref: string) =>
-    `${ref === "HEAD" ? 0 : ref === "main" || ref === "master" ? 1 : ref.startsWith("tag: ") ? 4 : c.remoteNames?.includes(ref) ? 3 : 2}${ref}`;
-  const priority = (i: number) =>
-    commits[i]!.refs?.length ? commits[i]!.refs!.map((r) => refRank(commits[i]!, r)).sort()[0]! : `5${commits[i]!.id}`;
-  const heads = commits
-    .flatMap((c, i) => (!children[i]!.length || c.refs?.length ? [i] : []))
-    .sort((a, b) => priority(a).localeCompare(priority(b)));
-  const layout = commits.map(() => 0);
-  const owners = commits.map(() => "");
-  let next = 1;
-  for (const head of heads) {
-    if (layout[head]) continue;
-    const owner =
-      commits[head]!.refs?.filter((r) => r !== "HEAD").sort((a, b) =>
-        refRank(commits[head]!, a).localeCompare(refRank(commits[head]!, b)),
-      )[0] ?? (commits[head]!.refs?.includes("HEAD") ? "HEAD" : commits[head]!.id);
-    const startLayout = next;
-    const stack = [head];
-    while (stack.length) {
-      const node = stack.at(-1)!;
-      const first = !layout[node];
-      if (first) {
-        layout[node] = next;
-        owners[node] = `${owner}\0${next - startLayout}`;
-      }
-      const parent = parents[node]!.find((p) => !layout[p]);
-      if (parent != null) stack.push(parent);
-      else {
-        if (first) next++;
-        stack.pop();
-      }
-    }
-  }
-  return { layout, owners, parents, children };
+  const heads = commits.flatMap((c, i) => (!children[i]!.length || c.refs?.length ? [i] : []));
+  const priorities = new Map(heads.map((i) => [i, headPriority(commits[i]!)]));
+  heads.sort((a, b) => priorities.get(a)!.localeCompare(priorities.get(b)!));
+  const { layout, owner } = layoutChains(commits, parents, heads);
+  return { layout, owners: commits.map((_, i) => owner(i)), parents, children };
 }
 
 /** LinearBek fragment recognition and nested expansion.
@@ -626,60 +767,68 @@ const LONG_EDGE = 30;
 /** Rows of a hidden long edge still drawn next to each of its ends. */
 const LONG_EDGE_STUB = 2;
 
-const onLane = (i: number) => (s: GraphSegment) => s.from === i && s.to === i;
-
-/** Lanes a row's vertical lines pass straight through (other than its node's). */
-function passingLanes(row: GraphRow): Set<number> {
-  const out = new Set<number>();
-  for (const s of row.up)
-    if (s.from === s.to && s.from !== row.lane && row.down.some((d) => d.from === s.from && d.to === s.from))
-      out.add(s.from);
-  return out;
-}
-
 /**
  * Show Long Edges off: the middle of a straight run of a lane through `minLength` or
  * more rows is not drawn; the visible stubs end in arrows (IDEA's long-edge arrows).
  */
 export function hideLongEdges(rows: readonly GraphRow[], minLength = LONG_EDGE): GraphRow[] {
-  const out = rows.slice();
-  const edit = (r: number, fn: (row: GraphRow) => GraphRow) => {
-    out[r] = fn(out[r]!);
-  };
-  const hide = (i: number, start: number, end: number) => {
-    const lane = onLane(i);
-    const from = start + LONG_EDGE_STUB;
-    const to = end - 1 - LONG_EDGE_STUB;
-    for (let k = from; k <= to; k++) {
-      edit(k, (row) => ({
-        ...row,
-        up: row.up.filter((s) => !lane(s)),
-        down: row.down.filter((s) => !lane(s)),
-        upTargets: row.upTargets?.filter((_, i) => !lane(row.up[i]!)),
-        downTargets: row.downTargets?.filter((_, i) => !lane(row.down[i]!)),
-      }));
-    }
-    edit(from - 1, (row) => ({
-      ...row,
-      down: row.down.map((s) => (lane(s) ? { ...s, arrow: "down", targetRow: end } : s)),
-    }));
-    edit(to + 1, (row) => ({
-      ...row,
-      up: row.up.map((s) => (lane(s) ? { ...s, arrow: "up", targetRow: start - 1 } : s)),
-    }));
-  };
-  // One pass over the rows, following every lane's current run at once.
+  type Run = { lane: number; from: number; to: number; start: number; end: number };
+  const starts = new Map<number, Run[]>();
+  const ends = new Map<number, Run[]>();
   const runs = new Map<number, number>();
-  for (let r = 0; r <= rows.length; r++) {
-    const through = r < rows.length ? passingLanes(rows[r]!) : new Set<number>();
+  const record = (events: Map<number, Run[]>, at: number, run: Run) => {
+    const existing = events.get(at);
+    if (existing) existing.push(run);
+    else events.set(at, [run]);
+  };
+  const finish = (lane: number, start: number, end: number) => {
+    if (end - start < minLength) return;
+    const from = start + LONG_EDGE_STUB;
+    const to = end - LONG_EDGE_STUB;
+    const run = { lane, from, to, start, end };
+    record(starts, from - 1, run);
+    record(ends, to, run);
+  };
+
+  for (const [index, row] of rows.entries()) {
+    const outgoing = new Set<number>();
+    for (const s of row.down) if (s.from === s.to && s.from !== row.lane) outgoing.add(s.from);
+    const through = new Set<number>();
+    for (const s of row.up) if (s.from === s.to && outgoing.has(s.from)) through.add(s.from);
     for (const [lane, start] of runs) {
       if (through.has(lane)) continue;
-      if (r - start >= minLength) hide(lane, start, r);
+      finish(lane, start, index);
       runs.delete(lane);
     }
-    for (const lane of through) if (!runs.has(lane)) runs.set(lane, r);
+    for (const lane of through) if (!runs.has(lane)) runs.set(lane, index);
   }
-  return out;
+  for (const [lane, start] of runs) finish(lane, start, rows.length);
+  if (!starts.size) return rows.slice();
+
+  // Sweep the intervals together so a row crossed by many long edges is only
+  // filtered once. Both half-edges keep their matching navigation targets.
+  const hidden = new Map<number, Run>();
+  return rows.map((row, index) => {
+    for (const run of starts.get(index) ?? []) hidden.set(run.lane, run);
+    if (!hidden.size) return row;
+    const filter = (segments: GraphSegment[], targets: string[] | undefined, up: boolean) => {
+      const visible: GraphSegment[] = [];
+      const visibleTargets = targets ? ([] as string[]) : undefined;
+      for (const [i, s] of segments.entries()) {
+        const run = s.from === s.to ? hidden.get(s.from) : undefined;
+        if (run && index >= run.from && index < run.to) continue;
+        const targetRow =
+          run && (up && index === run.to ? run.start - 1 : !up && index === run.from - 1 ? run.end : undefined);
+        visible.push(targetRow === undefined ? s : { ...s, arrow: up ? "up" : "down", targetRow });
+        visibleTargets?.push(targets![i]!);
+      }
+      return [visible, visibleTargets] as const;
+    };
+    const [up, upTargets] = filter(row.up, row.upTargets, true);
+    const [down, downTargets] = filter(row.down, row.downTargets, false);
+    for (const run of ends.get(index) ?? []) hidden.delete(run.lane);
+    return { ...row, up, down, upTargets, downTargets };
+  });
 }
 
 /**
