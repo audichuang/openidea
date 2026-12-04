@@ -792,6 +792,8 @@ pub fn escapes_all_roots<P: AsRef<Path>>(roots: &[P], target_path: impl AsRef<Pa
 
 /// Real locations resolved during one walk or one validation. A copy of 60,000 files resolves each
 /// folder and root once instead of once per file (macOS `realpath` is one `getattrlist` per component).
+/// It assumes folders are not swapped for symlinks while it lives; a check never guarded the window
+/// between it and the read anyway, so a cache only lengthens that window.
 #[derive(Default)]
 pub(crate) struct RealPaths(HashMap<PathBuf, Option<PathBuf>>);
 
