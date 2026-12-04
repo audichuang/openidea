@@ -2,9 +2,7 @@
 
 mod download;
 
-use crate::commands::window::{
-    UpdateChannel, UpdateSource, check_update, update_endpoint_env, updater, updates_configured,
-};
+use crate::commands::window::{UpdateSource, check_update, update_endpoint_env, updater, updates_configured};
 use crate::state::AppState;
 use ide_core::updates::{UpdateCheck, UpdatePolicy};
 use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult};
@@ -38,11 +36,6 @@ pub fn configured_source(state: &AppState) -> UpdateSource {
         &settings.appearance.locale,
         &state.updates.system_locale.lock(),
     )
-}
-
-/// The update channel the settings pick (Stable or Nightly; the build's own by default).
-pub fn configured_channel(state: &AppState) -> UpdateChannel {
-    UpdateChannel::resolve(&state.global_settings.effective().general.update_channel)
 }
 
 #[derive(Default)]

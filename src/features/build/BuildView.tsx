@@ -267,7 +267,8 @@ function ConsoleLineText({
           "data-find-current": seg.current ? "" : undefined,
         }
       : null;
-    if (seg.link) {
+    // The build console has no plugin links (only `findOutputLinks`).
+    if (seg.link && seg.link.kind !== "plugin") {
       const link = seg.link;
       out.push(
         <a
