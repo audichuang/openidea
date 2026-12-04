@@ -87,3 +87,22 @@ fn scan_lists_what_a_folder_copy_takes_and_collapses_caches() {
     cancelled.cancel();
     assert!(copy_scan(&w, &[], std::slice::from_ref(&w), true, &settings, &cancelled).is_err());
 }
+
+#[test]
+fn scan_keeps_the_listing_order_and_totals_while_scanning_in_parallel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = fs::canonicalize(tmp.path()).unwrap();
+    write(&w.join("b/x.ts"), "b\n");
+    write(&w.join("a/x.ts"), "a\n");
+    for i in (0..300).rev() {
+        write(&w.join(format!("f{i}.ts")), "x\n");
+    }
+    let cancel = CancellationToken::new();
+    let root = copy_scan(&w, &[], std::slice::from_ref(&w), true, &Settings::default(), &cancel).unwrap().remove(0);
+    let names: Vec<&str> = root.children.iter().map(|c| c.name.as_str()).collect();
+    let mut want = vec!["a".to_string(), "b".to_string()];
+    want.extend((0..300).map(|i| format!("f{i}.ts")));
+    assert_eq!(names, want);
+    assert_eq!(root.files, 302);
+    assert_eq!(root.size, 302.0 * 2.0);
+}

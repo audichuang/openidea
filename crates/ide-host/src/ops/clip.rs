@@ -1533,14 +1533,26 @@ pub fn copy_scan(
     cancel: &ide_core::CancellationToken,
 ) -> IdeResult<Vec<ClipScanNode>> {
     let scan = Scan { project, content_roots, honor_ignore, settings, cancel };
-    let mut out = Vec::new();
-    for p in paths {
-        let meta = std::fs::metadata(p)?;
-        let name = p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
-        out.push(if meta.is_dir() { scan.dir(p, name)? } else { scan.file(p, name, meta.len(), false) });
-    }
-    Ok(out)
+    SCAN_POOL.install(|| {
+        let mut out = Vec::new();
+        for p in paths {
+            let meta = std::fs::metadata(p)?;
+            let name =
+                p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+            out.push(if meta.is_dir() { scan.dir(p, name)? } else { scan.file(p, name, meta.len(), false) });
+        }
+        Ok(out)
+    })
 }
+
+/// The picker scan's own pool: it reads every file below a folder, and on the global pool that would hold up
+/// the index queries and folder listings sharing it (as `ide_index`'s `INDEX_POOL` avoids).
+static SCAN_POOL: std::sync::LazyLock<rayon::ThreadPool> = std::sync::LazyLock::new(|| {
+    rayon::ThreadPoolBuilder::new()
+        .thread_name(|i| format!("openidea-clip-scan-{i}"))
+        .build()
+        .expect("cannot build the copy picker's thread pool")
+});
 
 struct Scan<'a> {
     project: &'a Path,
@@ -1613,47 +1625,57 @@ impl Scan<'_> {
         if self.cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
+        use rayon::prelude::*;
         let mut node = ClipScanNode { path: p.to_path_buf(), name, dir: true, ..Default::default() };
-        for e in ide_vfs::read_dir(p, &[])? {
-            let path = e.path.to_path_buf();
-            let child = match (e.kind, e.target_kind) {
-                (ide_vfs::EntryKind::Dir, _) => {
-                    // A folder copy never enters these (`transfer::select`).
-                    if e.name == ".git" || path.join(".git").exists() || self.filtered(&path, true) {
-                        continue;
-                    }
-                    // A folder the user opened is read whole: its own caches are what they asked for.
-                    let excluded = if !self.honor_ignore {
-                        None
-                    } else if CACHE_DIRS.contains(&e.name.as_str()) {
-                        Some("cache")
-                    } else {
-                        e.ignored.then_some("ignored")
-                    };
-                    match excluded {
-                        Some(why) => self.collapsed(&path, e.name, why),
-                        None => self.dir(&path, e.name)?,
-                    }
-                }
-                // A symlinked folder is not followed by a folder copy.
-                (ide_vfs::EntryKind::Symlink, Some(ide_vfs::EntryKind::Dir)) => continue,
-                _ => {
-                    if self.filtered(&path, false) {
-                        continue;
-                    }
-                    let ignored = self.honor_ignore && e.ignored;
-                    self.file(&path, e.name, e.size, ignored)
-                }
-            };
-            if child.dir && child.files == 0 && !child.collapsed {
-                continue;
-            }
+        // Children in parallel (order kept): reading every file for its tokens one by one waits on the drive
+        // for each, seconds on a folder of tens of thousands of files.
+        let children =
+            ide_vfs::read_dir(p, &[])?.into_par_iter().map(|e| self.child(e)).collect::<IdeResult<Vec<_>>>()?;
+        for child in children.into_iter().flatten() {
             node.size += child.size;
             node.files += child.files;
             node.tokens += child.tokens;
             node.children.push(child);
         }
         Ok(node)
+    }
+
+    /// One entry of [`Self::dir`]: `None` for what the picker leaves out.
+    fn child(&self, e: ide_vfs::FileEntry) -> IdeResult<Option<ClipScanNode>> {
+        if self.cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let path = e.path.to_path_buf();
+        let child = match (e.kind, e.target_kind) {
+            (ide_vfs::EntryKind::Dir, _) => {
+                // A folder copy never enters these (`transfer::select`).
+                if e.name == ".git" || path.join(".git").exists() || self.filtered(&path, true) {
+                    return Ok(None);
+                }
+                // A folder the user opened is read whole: its own caches are what they asked for.
+                let excluded = if !self.honor_ignore {
+                    None
+                } else if CACHE_DIRS.contains(&e.name.as_str()) {
+                    Some("cache")
+                } else {
+                    e.ignored.then_some("ignored")
+                };
+                match excluded {
+                    Some(why) => self.collapsed(&path, e.name, why),
+                    None => self.dir(&path, e.name)?,
+                }
+            }
+            // A symlinked folder is not followed by a folder copy.
+            (ide_vfs::EntryKind::Symlink, Some(ide_vfs::EntryKind::Dir)) => return Ok(None),
+            _ => {
+                if self.filtered(&path, false) {
+                    return Ok(None);
+                }
+                let ignored = self.honor_ignore && e.ignored;
+                self.file(&path, e.name, e.size, ignored)
+            }
+        };
+        Ok((!(child.dir && child.files == 0 && !child.collapsed)).then_some(child))
     }
 
     /// A folder listed by its size and file count only (stat, no content read).

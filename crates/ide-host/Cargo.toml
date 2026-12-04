@@ -13,6 +13,7 @@ path = "src/bin/server.rs"
 encoding_rs.workspace = true
 ide-command.workspace = true
 ide-core.workspace = true
+rayon.workspace = true
 ide-mcp.workspace = true
 futures.workspace = true
 tokio-tungstenite.workspace = true
