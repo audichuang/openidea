@@ -1608,9 +1608,7 @@ export type ContextMenuId =
   | "stopProcess"
   | "selectIn"
   | "new"
-  | "copyPath"
-  /** New › kinds listed before File / Directory for the directory's kind (Java Class in a Java package). */
-  | "newPrimary";
+  | "copyPath";
 
 /**
  * Entries of open menu slots: the native main menu's (src-tauri/src/menu.rs

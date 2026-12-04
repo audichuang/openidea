@@ -263,7 +263,6 @@ function RepositorySelector({ onSignIn }: { onSignIn: () => void }) {
           }))}
           onChange={setChosen}
           aria-label="Repository"
-          searchable
         />
         <Button
           size="small"
