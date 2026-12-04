@@ -313,14 +313,17 @@ export function BranchesPanel() {
   const [shownKey, setShownKey] = useState(filterKey);
   const highlighted = useMemo(() => new Set(filterKeys), [filterKeys]);
   const [manualSelection, setManualSelection] = useState<ReadonlySet<string> | null>(null);
-  // A click that filters the log (branchClickFilters) keeps the selection it made.
-  const [keepSelection, setKeepSelection] = useState(false);
   const selected = manualSelection ?? highlighted;
   if (shownKey !== filterKey) {
     // The filter changed elsewhere (Show Log, the filter bar): highlight it.
+    // A click that filtered the log (branchClickFilters) keeps the selection it made.
     setShownKey(filterKey);
-    if (keepSelection) setKeepSelection(false);
-    else setManualSelection(null);
+    if (
+      !manualSelection ||
+      manualSelection.size !== highlighted.size ||
+      ![...manualSelection].every((k) => highlighted.has(k))
+    )
+      setManualSelection(null);
   }
   // Refs in tree order, for Copy: full refs, so the folder path comes along
   // (`feat/x`, `origin/main`).
@@ -506,7 +509,6 @@ export function BranchesPanel() {
             if (!branchClickFilters || reason === "contextMenu") return;
             const branchTargets = refs.filter((r) => sel.has(r.key)).map(({ ref, repo }) => ({ ref, repo }));
             if (!branchTargets.length) return;
-            setKeepSelection(true);
             setLogFilters({
               branches: [...new Set(branchTargets.map(({ ref }) => ref))],
               branchTargets: branchTargets.some(({ repo }) => repo) ? branchTargets : undefined,
