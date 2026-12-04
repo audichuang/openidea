@@ -95,9 +95,9 @@ export function Scrollbar({
       const offset = scrollOffset();
       const moved = offset !== lastOffset;
       lastOffset = offset;
-      // The size is already tracked by layout and resize observers. During a drag
-      // only the thumb's position changes, and the native scroll event may repeat it.
-      if (drag.current && geometry.current && thumb.current) {
+      // The size is already tracked by layout and resize observers, so a measured scroll only
+      // moves the thumb: re-measuring the track on every scroll event cost Git Log frames (fork).
+      if (geometry.current && thumb.current) {
         if (moved) positionThumb(thumb.current, geometry.current, offset, horizontal);
       } else sync();
       if (horizontal && moved && geometry.current) {
