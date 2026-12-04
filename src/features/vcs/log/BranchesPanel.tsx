@@ -405,14 +405,17 @@ export function BranchesPanel() {
   const [shownKey, setShownKey] = useState(filterKey);
   const highlighted = useMemo(() => new Set(filterKeys), [filterKeys]);
   const [manualSelection, setManualSelection] = useState<ReadonlySet<string> | null>(null);
-  // A click that filters the log (branchClickFilters) keeps the selection it made.
-  const [keepSelection, setKeepSelection] = useState(false);
   const selected = manualSelection ?? highlighted;
   if (shownKey !== filterKey) {
     // The filter changed elsewhere (Show Log, the filter bar): highlight it.
+    // A click that filtered the log (branchClickFilters) keeps the selection it made.
     setShownKey(filterKey);
-    if (keepSelection) setKeepSelection(false);
-    else setManualSelection(null);
+    if (
+      !manualSelection ||
+      manualSelection.size !== highlighted.size ||
+      ![...manualSelection].every((k) => highlighted.has(k))
+    )
+      setManualSelection(null);
   }
   const targets = useMemo(
     (): BranchTarget[] =>
@@ -589,10 +592,7 @@ export function BranchesPanel() {
           onSelectionChange={(sel, _lead, reason) => {
             setManualSelection(sel);
             if (!branchClickFilters || reason === "contextMenu") return;
-            const picked = refs.filter((r) => sel.has(r.key));
-            if (!picked.length) return;
-            setKeepSelection(true);
-            filterTo(picked);
+            filterTo(refs.filter((r) => sel.has(r.key)));
           }}
           onActivate={(n) => {
             if (!n.ref) return;
