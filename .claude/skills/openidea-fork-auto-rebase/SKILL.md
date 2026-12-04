@@ -15,7 +15,7 @@ description: Unattended pipeline that rebases the OpenIDEA fork's develop onto t
 
 變數：`SKILL_DIR`＝本檔所在目錄；`MAIN`＝Orca 為這次 run 開的 worktree（開頭 `pwd -P` 記下）；`RUN`＝`date -u +%Y%m%dT%H%M%SZ`，開頭記一次，暫時 worktree 一律叫 `../ar-$RUN-<名字>`；`vNEW`、`vOLD`、`OLD_DEVELOP`、`PR` 在第 0 步定義，`UPSTREAM_BASE`、`FOLDED` 在第 1 步。每次 Bash 呼叫都是新的 shell，變數不會留到下一次呼叫：寫進指令時一律代換成完整 sha 等實際值；shell 變數後面緊接 `:` 一律寫 `${OLD_DEVELOP}:`（zsh 修飾符）。
 
-PR 留言的標記（`<!-- auto-rebase:… -->`）一律放在留言第一行最前面：precheck 只認開頭的標記。
+PR 留言的標記（`<!-- auto-rebase:… -->`）一律放在留言第一行最前面：precheck 只認開頭的標記。precheck 與第 0 步都只認 `audichuang` 留的標記（讀留言用 `--json comments --jq '[.comments[] | select(.author.login == "audichuang") | .body]'`）：fork 是公開的，外人貼的 approved 會移動 develop 並發版。
 
 ## 0. 決定模式
 
