@@ -18,3 +18,52 @@ test-group = "windows-clipboard"
 [[profile.default.overrides]]
 filter = 'package(=ide-svn) | (package(=ide-host) & (binary(=svn) | binary(=ij_svn_roots)))'
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# `cargo nextest run --profile ubuntu-remote` skips the tests that fail on the
+# ubuntu build host for environment reasons, not code: three ide-sdk tests need Go
+# and a JDK on PATH; maven_runner_jre_overrides_the_project_jdk fails there on
+# upstream's v0.1.39 tag as well, and
+# tool_installs_resolve_project_relative_sdks_and_leave_path_fallback_unconfigured
+# finds the host's Go on PATH (fails on upstream's v0.1.40 tag there too);
+# jar_application_runs_on_the_project_jdk_unless_a_jre_is_chosen finds the host's
+# mise JDK on PATH, and ide-jvm-attach's connect_before_gives_up_on_a_full_backlog
+# hits the host's open-file limit (`Too many open files`); both fail on upstream's
+# v0.1.47 tag there too (#330).
+# java_analyzer_gets_the_project_jdk_and_maven_local_repository finds the java pin in
+# the host's global mise config (fails on upstream's v0.1.54 tag there too, #534).
+# CI uses the default profile and runs everything.
+[profile.ubuntu-remote]
+default-filter = """
+not (
+  (package(ide-sdk) & test(=tests::go_modules_configure_gopls_in_place_and_commands_with_explicit_run_overrides))
+  | (package(ide-sdk) & test(=tests::go_constraints_change_only_protocol_settings))
+  | (package(ide-sdk) & test(=tests::project_jdk_and_maven_settings))
+  | (package(ide-sdk) & test(=tests::maven_runner_jre_overrides_the_project_jdk))
+  | (package(ide-sdk) & test(=tests::tool_installs_resolve_project_relative_sdks_and_leave_path_fallback_unconfigured))
+  | (package(ide-sdk) & test(=tests::jar_application_runs_on_the_project_jdk_unless_a_jre_is_chosen))
+  | (package(ide-sdk) & test(=tests::java_analyzer_gets_the_project_jdk_and_maven_local_repository))
+  | (package(ide-jvm-attach) & test(=socket::tests::connect_before_gives_up_on_a_full_backlog))
+)
+"""
+
+# Fork CI runs macOS with `--test-threads 6` on a 3-core runner. These tests have time budgets
+# that oversubscription pushed past their limit (upstream's 3 threads run process_stdout… in
+# about 3 s; here it took 6-15 s and timed out, #253), so on macOS each runs with every thread.
+[[profile.default.overrides]]
+platform = 'cfg(target_os = "macos")'
+filter = """
+(package(ide-host) & binary(plugins) & (test(=process_stdout_accepts_large_payloads_and_reports_overflow_explicitly) | test(=thousands_of_icons_install_and_reload_within_budget)))
+| (package(ide-host) & binary(plugin_workbench) & test(=run_target_validation_gates_launches_and_preserves_selection))
+| (package(ide-vcs) & test(=compare::tests::restricted_git_does_not_execute_signature_verifier_when_asked_to_verify))
+| (package(ide-db) & test(=watch::tests::ignores_other_files))
+"""
+threads-required = "num-cpus"
+
+# A hung test on the macOS runner used to hold the whole job until its 100-minute timeout. The slowest
+# normal macOS test in the last green Fork CI runs took 131 s (ide-clip's
+# fuzz_the_summary_equals_the_include_result_with_placeholders_in_the_window); 10 minutes is 4.6× that.
+# The svn override above matches first and keeps its 5 minutes.
+[[profile.default.overrides]]
+platform = 'cfg(target_os = "macos")'
+filter = 'all()'
+slow-timeout = { period = "60s", terminate-after = 10 }
