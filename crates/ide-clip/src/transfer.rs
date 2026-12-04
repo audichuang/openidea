@@ -1692,6 +1692,7 @@ pub fn validate_export_selection(selection: &ExportSelection) -> Result<(), Tran
     }
 
     // 1. Root membership and relative path trust boundaries
+    let mut real = paths::RealPaths::default();
     for item in &selection.items {
         if !selection.roots.contains(&item.root) {
             return Err(TransferError::UnknownRoot(item.root.path().to_path_buf()));
@@ -1704,7 +1705,7 @@ pub fn validate_export_selection(selection: &ExportSelection) -> Result<(), Tran
         }
         let full = item.root.path().join(&sanitized);
         if !matches!(item.source, SourceKind::Working | SourceKind::Unstaged)
-            && escapes_all_roots(&[item.root.path()], &full)
+            && real.escapes(&[item.root.path()], &full)
         {
             return Err(TransferError::UnsafePath(item.relative_path.clone()));
         }

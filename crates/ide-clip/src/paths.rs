@@ -787,10 +787,45 @@ fn absolutize(p: &Path) -> PathBuf {
 /// not read as an escape from itself. Fails closed when containment cannot
 /// be established.
 pub fn escapes_all_roots<P: AsRef<Path>>(roots: &[P], target_path: impl AsRef<Path>) -> bool {
-    let Some(real) = containment_target(target_path.as_ref(), 0) else {
-        return true;
-    };
-    !roots.iter().map(|r| real_or_self(r.as_ref())).any(|root| is_contained(&real, &root))
+    RealPaths::default().escapes(roots, target_path)
+}
+
+/// Real locations resolved during one walk or one validation. A copy of 60,000 files resolves each
+/// folder and root once instead of once per file (macOS `realpath` is one `getattrlist` per component).
+/// It assumes folders are not swapped for symlinks while it lives; a check never guarded the window
+/// between it and the read anyway, so a cache only lengthens that window.
+#[derive(Default)]
+pub(crate) struct RealPaths(HashMap<PathBuf, Option<PathBuf>>);
+
+impl RealPaths {
+    fn resolve(&mut self, path: &Path) -> Option<PathBuf> {
+        let path = absolutize(path);
+        if let Some(hit) = self.0.get(&path) {
+            return hit.clone();
+        }
+        let real = containment_target(&path, 0);
+        self.0.insert(path, real.clone());
+        real
+    }
+
+    /// [`escapes_all_roots`], reusing what this walk already resolved.
+    pub(crate) fn escapes<P: AsRef<Path>>(&mut self, roots: &[P], target_path: impl AsRef<Path>) -> bool {
+        let target = absolutize(target_path.as_ref());
+        // A name that is not itself a symlink lands where its real parent does.
+        let real = match (target.parent(), target.file_name()) {
+            (Some(parent), Some(name)) if fs::symlink_metadata(&target).is_ok_and(|m| !m.file_type().is_symlink()) => {
+                self.resolve(parent).map(|p| p.join(name))
+            }
+            _ => containment_target(&target, 0),
+        };
+        let Some(real) = real else {
+            return true;
+        };
+        !roots.iter().any(|r| {
+            let root = self.resolve(r.as_ref()).unwrap_or_else(|| absolutize(r.as_ref()));
+            is_contained(&real, &root)
+        })
+    }
 }
 
 /// Component-wise containment on native paths, never on strings.
@@ -871,10 +906,6 @@ pub fn lands_in_git_dir(target: &Path) -> bool {
         return true;
     };
     real.ancestors().any(is_git_dir)
-}
-
-fn real_or_self(p: &Path) -> PathBuf {
-    containment_target(p, 0).unwrap_or_else(|| absolutize(p))
 }
 
 #[cfg(test)]
@@ -1007,6 +1038,34 @@ mod tests {
         let e = resolve_write_target(&[&root], "linked/escape.ts").unwrap_err();
         assert_eq!(e.reason, RejectReason::UnsafePath);
         assert!(resolve_write_target(&[&root], "node_modules/ui/index.ts").is_ok());
+    }
+
+    #[test]
+    fn a_shared_cache_still_sees_symlinks_out_of_the_root() {
+        let (_d, base) = tmp();
+        let (root, outside) = (base.join("ws"), base.join("outside"));
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(root.join("src/a.ts"), "a").unwrap();
+        fs::write(outside.join("secret.ts"), "s").unwrap();
+        #[cfg(unix)]
+        symlink(&outside.join("secret.ts"), &root.join("src/leak.ts"));
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(outside.join("secret.ts"), root.join("src/leak.ts")).unwrap();
+        symlink(&outside, &root.join("linked"));
+        // The root reached through a symlink is not an escape from itself.
+        symlink(&root, &base.join("alias"));
+
+        let mut real = RealPaths::default();
+        for (target, escapes) in [
+            (root.join("src/a.ts"), false),
+            (root.join("src/leak.ts"), true),
+            (root.join("linked/secret.ts"), true),
+            (base.join("alias/src/a.ts"), false),
+        ] {
+            assert_eq!(real.escapes(&[&root], &target), escapes, "{}", target.display());
+            assert_eq!(escapes_all_roots(&[&root], &target), escapes, "{}", target.display());
+        }
     }
 
     #[test]
