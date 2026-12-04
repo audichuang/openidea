@@ -1513,8 +1513,11 @@ fn anchor_resolver(selection: &ExportSelection) -> Option<paths::PathResolver> {
 
 /// Resolves target identity across symlinks and platform case folding.
 fn canonical_target_identity(path: &Path) -> String {
-    if let Ok(c) = dunce::canonicalize(path) {
-        return paths::path_key(&c.to_string_lossy());
+    // A paste's new target is missing: skip the failing walk from the root.
+    if fs::symlink_metadata(path).is_ok() {
+        if let Ok(c) = dunce::canonicalize(path) {
+            return paths::path_key(&c.to_string_lossy());
+        }
     }
     let mut current = path.to_path_buf();
     let mut trail = Vec::new();

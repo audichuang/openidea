@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::format::{ChangeType, ParsedEntry, ascii_trim};
-use crate::fsutil::{delete_file, must_not_overwrite, write_bytes_file, write_text_file};
+use crate::fsutil::{delete_file, flush_to_disk, must_not_overwrite, write_bytes_file, write_text_file};
 use crate::nontext;
 use crate::paths::{
     RejectReason, escapes_all_roots, has_git_segment, lands_in_git_dir, resolve_delete_target, resolve_write_target,
@@ -423,6 +423,11 @@ pub fn execute_restore_plan_observed(
         }
     }
 
+    if result.created_count + result.overwritten_count > 0 {
+        for root in &plan.roots {
+            flush_to_disk(root);
+        }
+    }
     result
 }
 

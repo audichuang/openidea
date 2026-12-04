@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::blob::{BlobRead, BlobReader, NotText};
-use crate::fsutil::{must_not_overwrite, write_bytes_file, write_text_file};
+use crate::fsutil::{flush_to_disk, must_not_overwrite, write_bytes_file, write_text_file};
 use crate::gitrun::{CancelToken, Overflow, RunOptions};
 use crate::gitsrc::{Git, GitError, RawZ};
 use crate::nontext::{self, NonTextError, NonTextHeader, NonTextSummary};
@@ -2291,6 +2291,14 @@ fn replay_commit(
     let err = |e: GitError| e.to_string();
 
     let mut paths: Vec<&str> = Vec::new();
+    // Flushes the plain fsyncs of the writes below on every exit, their error returns included.
+    struct Flush<'a>(&'a Path);
+    impl Drop for Flush<'_> {
+        fn drop(&mut self) {
+            flush_to_disk(self.0);
+        }
+    }
+    let _flush = Flush(root);
     for ((f, src), non_text) in plan.files.iter().zip(&commit.files).zip(&bytes) {
         let (ReplayAction::Write, Some(abs)) = (f.action, &f.absolute_path) else {
             continue;
