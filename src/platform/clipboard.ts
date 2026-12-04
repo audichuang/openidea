@@ -63,8 +63,10 @@ export async function readClipboardText(
   } catch {
     return text;
   }
-  // Windows also supplies the file list as text; unrelated text still wins.
-  if (text && text.replace(/\r\n/g, "\n").split("\n").map(ipcPath).join("\n") !== paths.join("\n")) return text;
+  // Windows also supplies the file list as text, Finder the file names; unrelated text still wins.
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const names = paths.map((path) => path.slice(path.lastIndexOf("/") + 1));
+  if (text && lines.map(ipcPath).join("\n") !== paths.join("\n") && lines.join("\n") !== names.join("\n")) return text;
   return formatFiles(paths);
 }
 
