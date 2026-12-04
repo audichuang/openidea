@@ -102,7 +102,7 @@ fn note_refused(skipped_paths: &mut Vec<String>, detail: &mut WalkRefusals, root
 /// it: a name a header cannot carry (`< > : " | ? *`, control characters,
 /// a trailing space, `\` on Unix), non-UTF-8, a dangling or out-of-root
 /// symlink, a FIFO/socket/device, or a file this user cannot open.
-pub(crate) fn folder_file_rel(root: &Path, path: &Path) -> Option<String> {
+pub(crate) fn folder_file_rel(root: &Path, path: &Path, real: &mut paths::RealPaths) -> Option<String> {
     let rel = path
         .strip_prefix(root)
         .ok()?
@@ -112,7 +112,7 @@ pub(crate) fn folder_file_rel(root: &Path, path: &Path) -> Option<String> {
         .join("/");
     if !paths::is_exportable_relative_path(&rel)
         || !std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
-        || paths::escapes_all_roots(&[root], path)
+        || real.escapes(&[root], path)
         || std::fs::File::open(path).is_err()
     {
         return None;
@@ -372,6 +372,7 @@ fn expand_folder_items_inner(
         sel.items.iter().map(|item| (item.root.path().to_path_buf(), item.relative_path.clone())).collect()
     };
     let mut items = Vec::with_capacity(sel.items.len());
+    let mut real = paths::RealPaths::default();
     for item in std::mem::take(&mut sel.items) {
         if !is_folder(&item) {
             if is_refused_dir(&item) {
@@ -413,7 +414,7 @@ fn expand_folder_items_inner(
             if path.file_name() == Some(".git".as_ref()) {
                 continue;
             }
-            let Some(rel) = folder_file_rel(root, &path) else {
+            let Some(rel) = folder_file_rel(root, &path, &mut real) else {
                 skipped += 1;
                 note_refused(&mut skipped_paths, &mut detail, root, &path);
                 continue;
@@ -546,7 +547,9 @@ fn collect_root_children(
                     gitlink: false,
                 });
             }
-        } else if let Some(valid_rel) = folder_file_rel(canonical_root.path(), &child_path) {
+        } else if let Some(valid_rel) =
+            folder_file_rel(canonical_root.path(), &child_path, &mut paths::RealPaths::default())
+        {
             if seen.insert(valid_rel.clone()) {
                 items.push(ExportItem {
                     root: canonical_root.clone(),
@@ -722,7 +725,7 @@ pub fn selection_from_paths_or_refused(
                     gitlink: false,
                 });
             }
-        } else if let Some(valid_rel) = folder_file_rel(strip_root, &entry_path) {
+        } else if let Some(valid_rel) = folder_file_rel(strip_root, &entry_path, &mut paths::RealPaths::default()) {
             if seen.insert(valid_rel.clone()) {
                 items.push(ExportItem {
                     root: canonical_root.clone(),
