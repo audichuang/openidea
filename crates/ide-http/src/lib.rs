@@ -17,6 +17,7 @@ mod pac;
 #[cfg(target_os = "macos")]
 pub use pac::system_pac_route;
 pub mod parse;
+pub mod system_proxy;
 pub mod tunnel;
 
 pub use body::RequestBody;
