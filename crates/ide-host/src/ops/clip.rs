@@ -1533,14 +1533,26 @@ pub fn copy_scan(
     cancel: &ide_core::CancellationToken,
 ) -> IdeResult<Vec<ClipScanNode>> {
     let scan = Scan { project, content_roots, honor_ignore, settings, cancel };
-    let mut out = Vec::new();
-    for p in paths {
-        let meta = std::fs::metadata(p)?;
-        let name = p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
-        out.push(if meta.is_dir() { scan.dir(p, name)? } else { scan.file(p, name, meta.len(), false) });
-    }
-    Ok(out)
+    SCAN_POOL.install(|| {
+        let mut out = Vec::new();
+        for p in paths {
+            let meta = std::fs::metadata(p)?;
+            let name =
+                p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+            out.push(if meta.is_dir() { scan.dir(p, name)? } else { scan.file(p, name, meta.len(), false) });
+        }
+        Ok(out)
+    })
 }
+
+/// The picker scan's own pool: it reads every file below a folder, and on the global pool that would hold up
+/// the index queries and folder listings sharing it (as `ide_index`'s `INDEX_POOL` avoids).
+static SCAN_POOL: std::sync::LazyLock<rayon::ThreadPool> = std::sync::LazyLock::new(|| {
+    rayon::ThreadPoolBuilder::new()
+        .thread_name(|i| format!("openidea-clip-scan-{i}"))
+        .build()
+        .expect("cannot build the copy picker's thread pool")
+});
 
 struct Scan<'a> {
     project: &'a Path,
@@ -1630,6 +1642,9 @@ impl Scan<'_> {
 
     /// One entry of [`Self::dir`]: `None` for what the picker leaves out.
     fn child(&self, e: ide_vfs::FileEntry) -> IdeResult<Option<ClipScanNode>> {
+        if self.cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         let path = e.path.to_path_buf();
         let child = match (e.kind, e.target_kind) {
             (ide_vfs::EntryKind::Dir, _) => {
