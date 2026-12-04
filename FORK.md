@@ -1,6 +1,6 @@
 # Maintaining this fork
 
-Personal fork of OpenIDEA (`audichuang/openidea`, remote `fork`; upstream `l0ng-ai/openidea`, remote `origin`). Fork-only code lives in fork-owned files where possible; upstream files carry the smallest diff that wires it in. Read this before rebasing, before merging fork work into `develop`, and before releasing. `AGENTS.md`, `CLAUDE.md`, `.agents/` and `.claude/` are fork-owned (upstream removed them in `fd959cc87`, v0.1.52, and re-added its own AGENTS.md and `pr`/`verify` skills in `9443517d1`): on a conflict keep the fork's files and do not take upstream's `pr`/`verify` skills.
+Personal fork of OpenIDEA (`audichuang/openidea`, remote `fork`; upstream `l0ng-ai/openidea`, remote `origin`). Fork-only code lives in fork-owned files where possible; upstream files carry the smallest diff that wires it in. Read this before rebasing, before merging fork work into `develop`, and before releasing. `AGENTS.md`, `CLAUDE.md`, `.agents/` and `.claude/` are fork-owned (upstream removed them in `fd959cc87`, v0.1.52, and re-added its own AGENTS.md and `pr`/`verify` skills in `9443517d1`): on a conflict keep the fork's files, and do not take upstream's skills (`pr`, `verify` or any it adds later) unless the user asks for one.
 
 ## Terms
 
@@ -9,7 +9,7 @@ Personal fork of OpenIDEA (`audichuang/openidea`, remote `fork`; upstream `l0ng-
 - **main**: a pointer to the last released commit. It only ever moves by force-push at release time.
 - **Rebase lock**: a `rebase/vX.Y.Z` branch on the fork. While it exists an automated rebase is in flight or waits for the user.
 - **CLEAN**: a rebase with no conflict and no extra commit.
-- **MECHANICAL**: a rebase whose only conflicts are the mechanical kinds in "Rebase conflicts" (resolved by `scripts/fork/resolve-conflicts.py` or by regenerating a file), plus at most the regenerate commit, a commit that only updates the `Upstream ci.yml unchanged` pin, and a fmt-only commit (the skill's step 1 checks both).
+- **MECHANICAL**: a rebase whose only conflicts are the mechanical kinds in "Rebase conflicts" (resolved by `scripts/fork/resolve-conflicts.py` or by regenerating a file), plus at most the regenerate commit, a commit that only updates the `Upstream ci.yml unchanged` pin, a fmt-only commit, and a commit that only deletes agent files upstream added and the fork never had (the skill's step 1 checks each).
 - **MANUAL**: any other rebase: a conflict resolved by judgement, a fix commit, a dropped commit.
 
 ## Red lines
