@@ -183,17 +183,35 @@ export function commitTargetsGit(): boolean {
 /** The included changes and their target repositories from a single status snapshot. */
 export function currentPlan(): PlannedCommit {
   const { status, root, roots, unavailableRoots } = useVcs.getState();
-  const { amend, checks: overrides, groupByRepo, excludedStagedRepos } = useCommit.getState();
+  const { amend, checks: overrides, groupByRepo, excludedStagedRepos, stagingExcludedRoots } = useCommit.getState();
   const staging = stagingAreaOn();
   const scope = stagedRepositoryScope(status, roots, staging && groupByRepo);
   const files = statusForCommit(status, roots, scope, excludedStagedRepos);
-  const checks = inclusionChecks(files, root ?? "", useChangelists.getState().state, overrides, staging);
+  const checks = inclusionChecks(
+    files,
+    root ?? "",
+    useChangelists.getState().state,
+    overrides,
+    staging,
+    undefined,
+    undefined,
+    {
+      roots,
+      excluded: stagingExcludedRoots,
+    },
+  );
   const plan = planCommit(files, checks, workflowSettings().vcs.commit.includeChangesByDefault);
   const repositories =
     (scope && !plan.included.length) || (roots.length === 0 && unavailableRoots.length > 0)
       ? []
       : commitRepos(plan.included, roots, currentRepo());
-  const concludesMerge = !plan.included.length && !amend && repositories.some(mergeInProgress);
+  // A repository unticked in the staging area stays out while it has staged files: concluding its
+  // merge would commit them. Without any, its merge can still be concluded (it has no row to tick).
+  const leftOut = staging && roots.length > 1 ? stagingExcludedRoots : null;
+  const hidesStaged = (r: string | null) =>
+    !!r && !!leftOut?.has(r) && plan.exclude.some((p) => rootOf(p, roots) === r);
+  const concludesMerge =
+    !plan.included.length && !amend && repositories.some((r) => mergeInProgress(r) && !hidesStaged(r));
   return {
     ...plan,
     // Excluded files are committed as HEAD has them: the merge would be recorded without its changes.
