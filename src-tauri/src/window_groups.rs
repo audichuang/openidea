@@ -1184,7 +1184,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod join_rollback_tests {
     use super::{prepare_join, rollback_join};
     use ide_workspace::window_groups::WindowGroups;
 

@@ -664,7 +664,7 @@ pub fn app_build_info(app: AppHandle) -> BuildInfo {
 }
 
 use ide_core::updates::UpdateInfo;
-pub use ide_core::updates::{UpdateChannel, UpdateCheck, UpdateSource, UpdateStatus};
+pub use ide_core::updates::{UpdateCheck, UpdateSource, UpdateStatus};
 
 /// `OPENIDEA_UPDATE_ENDPOINT`: a debug build checks for updates in the background only with it set.
 pub(crate) fn update_endpoint_env() -> Option<String> {
