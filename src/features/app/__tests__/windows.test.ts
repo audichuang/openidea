@@ -281,7 +281,7 @@ describe("replacing a project in this window", () => {
 
       answer = true;
       await openProjectWithPolicy("/c");
-      expect(windowOpenProject).toHaveBeenCalledWith("/c", true, []);
+      expect(windowOpenProject).toHaveBeenCalledWith("/c", true, [], false);
     } finally {
       vi.mocked(confirmProjectTrust).mockReset().mockResolvedValue();
     }

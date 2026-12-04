@@ -22,6 +22,7 @@ vi.mock("@/platform/ipc", async (original) => {
   };
 });
 vi.mock("../log/CommitDetails", () => ({
+  useDiffLocation: () => "editor",
   CommitDetails: ({ commits }: { commits: Commit[] }) => {
     shown.sizes.push(commits.length);
     return null;
