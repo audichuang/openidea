@@ -392,14 +392,6 @@ jobs:
       - name: Bindings and command snapshot are up to date
         if: runner.os == 'Linux'
         run: git diff --exit-code src/bindings.ts src-tauri/tests/commands.snap
-      - name: TEMP pdb written this job (#796)
-        if: runner.os == 'Windows' && !cancelled()
-        shell: pwsh
-        working-directory: ${{ env.DEV_DRIVE_WORKSPACE }}
-        run: |
-          $all = Get-ChildItem -LiteralPath target -Recurse -File -Force -Include *.pdb -ErrorAction SilentlyContinue
-          $new = $all | Where-Object { $_.LastWriteTime -gt (Get-Date).AddMinutes(-90) }
-          "pdb total {0} files {1:N1} GB; written in last 90 min {2} files {3:N1} GB" -f $all.Count, (($all | Measure-Object Length -Sum).Sum / 1GB), $new.Count, (($new | Measure-Object Length -Sum).Sum / 1GB)
       # What the Dev Drive holds at the end of the job (target/ only grows), for sizing it (#343).
       - name: Dev Drive usage (Windows)
         if: runner.os == 'Windows' && !cancelled()
