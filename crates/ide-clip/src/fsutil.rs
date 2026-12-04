@@ -196,16 +196,29 @@ fn write_bytes_file_observed(path: &Path, content: &[u8], written: &mut dyn FnMu
     tmp.write_all(content)?;
     tmp.flush()?;
     written(tmp.path());
-    match fs::symlink_metadata(path) {
+    let replaces = match fs::symlink_metadata(path) {
         Ok(info) if info.is_file() => {
             tmp.as_file().set_permissions(info.permissions())?;
+            true
         }
         // A symlink (never written through) or nothing at the target: a new file's mode.
-        Ok(_) => set_fresh_file_mode(&tmp, parent)?,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => set_fresh_file_mode(&tmp, parent)?,
+        Ok(_) => {
+            set_fresh_file_mode(&tmp, parent)?;
+            true
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            set_fresh_file_mode(&tmp, parent)?;
+            false
+        }
         Err(err) => return Err(err),
+    };
+    // Replacing an entry, the bytes must reach the disk before the rename: a power loss in between could
+    // otherwise leave neither the old file nor the new one. A new file only risks being missing or short.
+    if replaces {
+        tmp.as_file().sync_all()?;
+    } else {
+        sync_new(tmp.as_file())?;
     }
-    sync_written(tmp.as_file())?;
     // std's rename handles Windows long paths; tempfile's persist does not.
     // The temporary file is removed if the rename fails; after it succeeds
     // nothing at the old name is touched again.
@@ -217,29 +230,30 @@ fn write_bytes_file_observed(path: &Path, content: &[u8], written: &mut dyn FnMu
 
 /// A plain `fsync` on Apple platforms, where std's `sync_all` is `F_FULLFSYNC`: that also flushes the drive's
 /// cache and costs about 3.5 ms a file (a 60,000-file paste spent minutes in it). A batch of writes ends with
-/// one [`flush_to_disk`] instead.
+/// [`flush_to_disk`] instead.
 #[cfg(target_vendor = "apple")]
-fn sync_written(file: &fs::File) -> io::Result<()> {
+fn sync_new(file: &fs::File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     // SAFETY: `fsync` only takes the descriptor, which `file` keeps open for the call.
     if unsafe { libc::fsync(file.as_raw_fd()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 #[cfg(not(target_vendor = "apple"))]
-fn sync_written(file: &fs::File) -> io::Result<()> {
+fn sync_new(file: &fs::File) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Ends a batch of [`write_bytes_file`] calls: on Apple platforms one `F_FULLFSYNC` makes the drive write out
-/// what the batch's plain `fsync`s left in its cache. Elsewhere every write already synced to disk.
-pub fn flush_to_disk(written: Option<&Path>) {
+/// Ends a batch of [`write_bytes_file`] calls under `dir`: on Apple platforms one `F_FULLFSYNC` on the folder
+/// makes the drive holding it write out what the batch's plain `fsync`s left in its cache (one call per
+/// drive). Elsewhere every write already synced to disk.
+pub fn flush_to_disk(dir: &Path) {
     #[cfg(target_vendor = "apple")]
-    if let Some(file) = written.and_then(|p| fs::File::open(p).ok()) {
-        // Best effort, as the plain fsyncs before it already reached the drive.
-        let _ = file.sync_all();
+    if let Ok(dir) = fs::File::open(dir) {
+        // Best effort: the plain fsyncs before it already handed the bytes to the drive.
+        let _ = dir.sync_all();
     }
     #[cfg(not(target_vendor = "apple"))]
-    let _ = written;
+    let _ = dir;
 }
 
 /// Gives the temporary file of a new target the mode a new file created in `dir` gets (0666 less the umask, or

@@ -2291,7 +2291,14 @@ fn replay_commit(
     let err = |e: GitError| e.to_string();
 
     let mut paths: Vec<&str> = Vec::new();
-    let mut last_written: Option<&Path> = None;
+    // Flushes the plain fsyncs of the writes below on every exit, their error returns included.
+    struct Flush<'a>(&'a Path);
+    impl Drop for Flush<'_> {
+        fn drop(&mut self) {
+            flush_to_disk(self.0);
+        }
+    }
+    let _flush = Flush(root);
     for ((f, src), non_text) in plan.files.iter().zip(&commit.files).zip(&bytes) {
         let (ReplayAction::Write, Some(abs)) = (f.action, &f.absolute_path) else {
             continue;
@@ -2312,9 +2319,7 @@ fn replay_commit(
         .map_err(|e| format!("{}: {e}", f.path))?;
         paths.push(&f.path);
         written.insert(abs.clone());
-        last_written = Some(abs.as_path());
     }
-    flush_to_disk(last_written);
 
     // Tracked deletions are staged with `rm --cached`, never `add -A`: a
     // destination that already staged `git rm x` / `git mv x y` has the

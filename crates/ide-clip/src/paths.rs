@@ -816,8 +816,10 @@ fn is_contained(real_target: &Path, real_root: &Path) -> bool {
 /// hops are capped, because only they can cycle.
 fn containment_target(target_path: &Path, hops: u32) -> Option<PathBuf> {
     let target = absolutize(target_path);
-    // `canonicalize` fails wherever `symlink_metadata` does; the cheap probe first spares a paste's missing
-    // targets one failing walk from the root per missing ancestor.
+    // The cheap probe first spares a paste's missing targets one failing `canonicalize` walk from the root per
+    // missing ancestor; `canonicalize` fails wherever `symlink_metadata` does. Exception: on Linux a path over
+    // PATH_MAX that a symlink shortens fails `lstat` with ENAMETOOLONG while glibc `realpath` resolves it, and
+    // falls to the ancestor walk below; harmless, as every write or delete of that spelling fails the same way.
     let exists = |p: &Path| fs::symlink_metadata(p).is_ok();
     if exists(&target) {
         if let Ok(real) = dunce::canonicalize(&target) {

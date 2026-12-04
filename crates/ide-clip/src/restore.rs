@@ -382,7 +382,6 @@ pub fn execute_restore_plan_observed(
     let mut result =
         RestoreExecutionResult { planned_skipped_count: plan.skipped_operations.len(), ..Default::default() };
 
-    let mut last_written: Option<&Path> = None;
     for (i, op) in plan.create_operations.iter().enumerate() {
         if selection.unchecked_creates.contains(&i) {
             continue;
@@ -396,7 +395,6 @@ pub fn execute_restore_plan_observed(
                     CreateOutcome::Skipped | CreateOutcome::Unchanged => unreachable!(),
                 }
                 after_write(op, &outcome);
-                last_written = Some(op.absolute_path.as_path());
             }
             Ok(CreateOutcome::Skipped) => result.skipped_existing_count += 1,
             Ok(CreateOutcome::Unchanged) => result.unchanged_count += 1,
@@ -425,7 +423,11 @@ pub fn execute_restore_plan_observed(
         }
     }
 
-    flush_to_disk(last_written);
+    if result.created_count + result.overwritten_count > 0 {
+        for root in &plan.roots {
+            flush_to_disk(root);
+        }
+    }
     result
 }
 
