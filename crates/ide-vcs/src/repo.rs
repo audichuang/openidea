@@ -44,7 +44,7 @@ fn cache_files(git_dir: &Path, common_dir: &Path) -> [PathBuf; 4] {
     ]
 }
 
-fn stamp(files: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
+pub(crate) fn stamp(files: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
     files
         .iter()
         .map(|f| {
@@ -161,6 +161,7 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
         conflict_mutation: Default::default(),
         amend_recovery: Default::default(),
         incoming_observations: Default::default(),
+        blame_cache: Default::default(),
     }))
 }
 

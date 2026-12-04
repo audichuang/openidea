@@ -44,6 +44,7 @@ vi.mock("@/platform/actions", async (importOriginal) => ({
 
 import { ContextMenuHost, iconMarkup } from "@/ui";
 import syncStyles from "../BranchSync.module.css";
+import { registerClipActions } from "../clip";
 import { BranchesPanel } from "../log/BranchesPanel";
 import { FilterBar } from "../log/FilterBar";
 import { useBranchesPane } from "../logPaneActions";
@@ -81,11 +82,43 @@ beforeEach(() => {
   writeText.mockClear();
   vcsLog.mockClear();
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-  useVcs.setState({ root: "/p", repo: "/p", branches, branchesLoaded: true, branch: head });
-  useGitLog.setState({ filters: emptyFilters() });
+  useVcs.setState({ root: "/p", roots: ["/p"], repo: "/p", branches, branchesLoaded: true, branch: head });
+  useGitLog.setState({ filters: emptyFilters(), logTabs: [], shownLog: "log" });
 });
 
 describe("Git Log branches pane", () => {
+  it.each<[string[], string[], (string | null)[]]>([
+    [
+      ["/A", "/B", "/C"],
+      ["/B", "/C"],
+      ["var(--project-color-2)", "var(--project-color-3)"],
+    ],
+    [
+      ["/A", "/B", "/C"],
+      ["/X", "/Y"],
+      ["var(--project-color-1)", "var(--project-color-2)"],
+    ],
+    [["/A"], ["/A", "/X"], [null, "var(--project-color-2)"]],
+  ])("keeps repository colors consistent for workspace %j and log scope %j", (workspace, repositories, colors) => {
+    // Repository rows (and their swatches) are drawn when the pane groups by repository.
+    localStorage.setItem("openidea.vcs.branchesPane.groupByRepository", "true");
+    useVcs.setState({ roots: workspace });
+    useGitLog.setState({
+      shownLog: "scoped",
+      logTabs: [{ id: "scoped", kind: "external", target: "", repositories }],
+    });
+    render(<BranchesPanel />);
+    for (const [index, repo] of repositories.entries()) {
+      const row = screen
+        .getAllByText(repo.slice(1))
+        .map((label) => label.closest("[data-row]"))
+        .find(Boolean)!;
+      const swatch = row.querySelector<HTMLElement>('span[style*="background"]');
+      expect(swatch?.style.background ?? null).toBe(colors[index]);
+    }
+    localStorage.removeItem("openidea.vcs.branchesPane.groupByRepository");
+  });
+
   it("offers Manage Remotes… on the Remote node and on each remote, like IDEA", async () => {
     useVcs.setState({ branches: [...branches, b("origin/main", { remote: true, commit: "1" })] });
     render(
@@ -334,6 +367,29 @@ describe("Git Log branches pane with several repositories", () => {
     }
   });
 
+  it("shows ClipCode action titles in a log scoped to a different repository", async () => {
+    const unregister = registerClipActions();
+    try {
+      useGitLog.setState({
+        shownLog: "scoped",
+        logTabs: [{ id: "scoped", kind: "external", target: "", repositories: ["/p/b"] }],
+      });
+      render(
+        <>
+          <BranchesPanel />
+          <ContextMenuHost />
+        </>,
+      );
+      fireEvent.contextMenu(await screen.findByText("other"));
+      expect(screen.getByRole("menuitem", { name: "ClipCode: Copy Branch Commits" })).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: "ClipCode: Copy Branch Commits (Entire History)" }),
+      ).toBeInTheDocument();
+    } finally {
+      unregister();
+    }
+  });
+
   it("lists branches once, naming the repositories of partial ones", async () => {
     render(<BranchesPanel />);
     const solo = await screen.findByText("solo");
@@ -561,6 +617,84 @@ describe("Git Log branches pane with several repositories", () => {
     fireEvent.contextMenu(mains[1]!);
     expect(await screen.findByRole("menuitem", { name: "Merge 'origin/main' into Current" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Delete" })).toBeInTheDocument();
+  });
+
+  it.each(["Update", "Push…"])("runs %s in the single repository of a writable log", async (action) => {
+    repoData.branches["/p/b"] = [b("dev", { current: true, upstream: "origin/dev" })];
+    useGitLog.setState({
+      shownLog: "b-log",
+      logTabs: [{ id: "b-log", kind: "external", target: "", repositories: ["/p/b"] }],
+    });
+    execute.mockClear();
+    render(
+      <>
+        <BranchesPanel />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.contextMenu(await screen.findByText("dev"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: action }));
+    if (action === "Update") {
+      await waitFor(() =>
+        expect(execute).toHaveBeenCalledWith("vcs.log.branches.update", [
+          expect.objectContaining({ repo: "/p/b", ref: "dev" }),
+        ]),
+      );
+    } else {
+      await waitFor(() => expect(execute).toHaveBeenCalledWith("vcs.push", { repo: "/p/b", branch: "dev" }));
+    }
+  });
+
+  it("updates only the clicked repository when a branch filter highlights two rows", async () => {
+    repoData.branches = {
+      "/p/a": [b("dev", { upstream: "origin/dev" })],
+      "/p/b": [b("dev", { upstream: "origin/dev" })],
+    };
+    render(
+      <>
+        <BranchesPanel />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
+    act(() => useGitLog.setState({ filters: { ...emptyFilters(), branches: ["dev"] } }));
+    const rows = await screen.findAllByText("dev");
+    for (const row of rows) expect(row.closest("[data-row]")).toHaveAttribute("aria-selected", "true");
+    execute.mockClear();
+    fireEvent.contextMenu(rows[0]!);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Update" }));
+    expect(execute).toHaveBeenCalledWith("vcs.log.branches.update", [
+      expect.objectContaining({ repo: "/p/a", ref: "dev" }),
+    ]);
+
+    fireEvent.mouseDown(rows[0]!);
+    fireEvent.mouseUp(rows[0]!);
+    fireEvent.mouseDown(rows[1]!, cmd());
+    fireEvent.contextMenu(rows[0]!);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Update Selected" }));
+    expect(execute).toHaveBeenLastCalledWith("vcs.log.branches.update", [
+      expect.objectContaining({ repo: "/p/a", ref: "dev" }),
+      expect.objectContaining({ repo: "/p/b", ref: "dev" }),
+    ]);
+  });
+
+  it("shares repository grouping between open branch panels", async () => {
+    render(
+      <>
+        <BranchesPanel />
+        <BranchesPanel />
+      </>,
+    );
+    const toggles = screen.getAllByRole("button", { name: "Group by Repository" });
+    fireEvent.click(toggles[0]!);
+    expect(toggles[1]).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(screen.getAllByText("dev")).toHaveLength(4));
+    act(() => {
+      const key = "openidea.vcs.branchesPane.groupByRepository";
+      localStorage.setItem(key, "false");
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    });
+    for (const toggle of toggles) expect(toggle).toHaveAttribute("aria-pressed", "false");
   });
 
   it("a multi-selection keeps the menu acting on every selected branch", async () => {

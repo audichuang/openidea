@@ -102,6 +102,7 @@ afterEach(async () => {
   hideContextMenu();
   api.commits = [];
   await reloadLog();
+  vi.useRealTimers();
 });
 
 describe("log controls", () => {
@@ -123,6 +124,7 @@ describe("log controls", () => {
   });
 
   it("keeps a pending text edit with its original view when focus changes before the debounce", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const other = openLogTab("log", "Other");
     selectGitTab("log");
     render(
@@ -138,13 +140,12 @@ describe("log controls", () => {
     const [main, second] = screen.getAllByRole("textbox", { name: "Filter by message" });
     fireEvent.change(main!, { target: { value: "pending" } });
     fireEvent.pointerDown(second!);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 350));
-    });
+    await act(() => vi.advanceTimersByTimeAsync(300));
     expect(useGitLog.getState().shownLog).toBe(other);
     expect(useGitLog.getState().filters.text).toBe("");
     fireEvent.pointerDown(main!);
-    await waitFor(() => expect(useGitLog.getState().filters.text).toBe("pending"));
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(useGitLog.getState().filters.text).toBe("pending");
   });
 
   it("expands a single collapsed fragment from its node without changing the global option", async () => {
@@ -179,7 +180,17 @@ describe("log controls", () => {
   });
 
   it("lays the graph out again only for the options that shape it", async () => {
-    const present = vi.spyOn(logPresentation, "presentLogGraph");
+    // The fork lays pages out in its own presenter (`createLogGraphPresenter`), past presentLogGraph:
+    // count the presenter's calls.
+    const present = vi.fn();
+    const create = logPresentation.createLogGraphPresenter;
+    vi.spyOn(logPresentation, "createLogGraphPresenter").mockImplementation(() => {
+      const presenter = create();
+      return (...args: Parameters<typeof presenter>) => {
+        present();
+        return presenter(...args);
+      };
+    });
     render(<LogView />);
     const list = await screen.findByRole("listbox", { name: "Commits" });
     await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(3));
@@ -274,7 +285,9 @@ describe("log controls", () => {
     fireEvent.pointerMove(handle, { pointerId: 7, clientX: 140 });
     fireEvent.pointerUp(handle, { pointerId: 7, clientX: 140 });
     expect(useLogOptions.getState().columnWidths.repository).toBe(140); // 100 + 40
-    expect(screen.getByText("Repository").style.width).toBe("140px");
+    // fork: the filter bar has a Repository button too.
+    const header = screen.getAllByText("Repository").find((el) => !el.closest("button"))!;
+    expect(header.style.width).toBe("140px");
   });
 
   it("hides column dividers by default and shows them via the option", async () => {

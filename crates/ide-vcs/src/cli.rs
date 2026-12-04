@@ -247,7 +247,7 @@ pub(crate) fn run_paths(root: &Path, args: &[&str], paths: &[String]) -> IdeResu
     run_paths_env(root, args, paths, None, &[])
 }
 
-const RESTRICTED_CONFIG: [&str; 8] = [
+pub(crate) const RESTRICTED_CONFIG: [&str; 8] = [
     "core.fsmonitor=false",
     "core.hooksPath=",
     // `git diff` writes the index back after refreshing it, and that write runs the hooks a
@@ -287,7 +287,8 @@ pub fn restrict(cmd: &mut Command) {
         setting.push(no_program());
         cmd.arg("-c").arg(setting);
     }
-    cmd.env_remove("GIT_EXTERNAL_DIFF").env("GIT_NO_LAZY_FETCH", "1");
+    // Older Git ignores GIT_NO_LAZY_FETCH; exclude standard transports as well.
+    cmd.env_remove("GIT_EXTERNAL_DIFF").env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "none");
 }
 
 /// Builds a `git` command with the environment every invocation needs.
@@ -692,7 +693,7 @@ fn capture_with_stdout(
             StdoutSink::Lines(_) => stderr_max,
         };
         let stdout = scope.spawn(move || {
-            let _closed_tx = out_closed;
+            let closed_tx = out_closed;
             match stdout_sink {
                 StdoutSink::Buffer { max } => {
                     let mut pipe = stdout_pipe;
@@ -700,6 +701,8 @@ fn capture_with_stdout(
                     (&mut pipe).take(max.saturating_add(1) as u64).read_to_end(&mut bytes)?;
                     if bytes.len() > max {
                         out_overflow.store(true, std::sync::atomic::Ordering::Release);
+                        // Wakes the wait at once; the sender itself goes when the reader ends.
+                        let _ = closed_tx.send(());
                         std::io::copy(&mut pipe, &mut std::io::sink())?;
                     }
                     Ok::<_, std::io::Error>(bytes)
@@ -742,12 +745,13 @@ fn capture_with_stdout(
         });
         let err_overflow = overflow.clone();
         let stderr = scope.spawn(move || {
-            let _closed_tx = closed_tx;
+            let closed_tx = closed_tx;
             let mut bytes = Vec::new();
             (&mut stderr_pipe).take(stderr_max.saturating_add(1) as u64).read_to_end(&mut bytes)?;
             if bytes.len() > stderr_max {
                 if fail_on_stderr_overflow {
                     err_overflow.store(true, std::sync::atomic::Ordering::Release);
+                    let _ = closed_tx.send(());
                 } else {
                     bytes.truncate(stderr_max);
                 }
@@ -1118,6 +1122,25 @@ fn spawn_reader(
 }
 
 #[cfg(test)]
+mod fork_capture_tests {
+    use super::*;
+    use ide_core::error::ErrorKind;
+
+    #[test]
+    fn bounded_capture_rejects_overflow_and_retains_complete_output_at_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let cancel = CancellationToken::new();
+        let args = ["--version"];
+        let complete = run_cancellable(root.path(), &args, &cancel).unwrap();
+        let size = complete.stdout.len();
+        let exact = run_bounded(root.path(), &args, &cancel, size).unwrap();
+        assert_eq!(exact.stdout, complete.stdout);
+        let error = run_bounded(root.path(), &args, &cancel, size - 1).err().unwrap();
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+    }
+}
+
+#[cfg(test)]
 mod command_session_tests {
     use super::*;
 
@@ -1166,6 +1189,35 @@ mod restrict_tests {
             assert!(program.is_absolute(), "{key}.program is {program:?}: git would look that name up on PATH");
             assert!(!program.exists(), "{key}.program is {program:?}, which exists");
         }
+    }
+}
+
+#[cfg(test)]
+mod filter_override_tests {
+    use super::filter_overrides_from;
+
+    #[test]
+    fn every_filter_driver_is_switched_off() {
+        let config = "core.bare\nfalse\0filter.lfs.clean\ngit-lfs clean\0filter.Odd Name.process\nx\0\
+                      filter.lfs.required\ntrue\0filter.lfs.smudge\ny\0diff.lfs.textconv\nz\0";
+        assert_eq!(
+            filter_overrides_from(config.as_bytes()).unwrap(),
+            ["-c", "filter.lfs.clean=", "-c", "filter.Odd Name.process=", "-c", "filter.lfs.required=false"]
+        );
+    }
+
+    #[test]
+    fn a_driver_name_with_an_equals_sign_is_refused() {
+        // `-c filter.a=b.clean=` would set `filter.a` and leave driver `a=b` active.
+        assert!(filter_overrides_from(b"filter.a=b.clean\nevil\0").is_err());
+    }
+
+    #[test]
+    fn a_non_utf8_driver_name_is_refused() {
+        // A lossy decode would override `filter.\u{fffd}.clean` and leave driver `\xff` active.
+        assert!(filter_overrides_from(b"filter.\xff.clean\nevil\0").is_err());
+        assert!(filter_overrides_from(b"filter.\xff.process\nevil\0").is_err());
+        assert!(filter_overrides_from(b"filter.\xff.smudge\nevil\0").unwrap().is_empty());
     }
 }
 

@@ -29,6 +29,7 @@ import styles from "../GitLog.module.css";
 import { LogIdContext } from "../logContext";
 import { canUpdateBranch, useBranchesPane, type BranchTarget } from "../logPaneActions";
 import { reloadLog, scopedLogRepositories, setLogBranches, setLogFilters, useGitLog } from "../logStore";
+import { repoColor } from "../model";
 import { branchesByRepo } from "../multiRoot";
 import { branchRepositoryRoots, commonBranches } from "../repoBranches";
 import { currentRepo, loadBranches, repoName, useVcs, useVcsKind } from "../store";
@@ -112,14 +113,27 @@ export function BranchesPanel() {
     () => [...new Set([...availableRepositories, ...repositories])],
     [availableRepositories, repositories],
   );
+  const workspaceRoots = useVcs((s) => s.roots);
   const readOnly = useReadOnlyLog();
   const worktreeFor = useBranchWorktrees(active && !readOnly);
   const version = useVcs((s) => s.version);
   const [allBranches, setAllBranches] = useState<Record<string, Branch[]>>({});
   const [allTags, setAllTags] = useState<Record<string, string[]>>({});
   const [grouped, setGrouped] = useState(loadGrouped);
+  useEffect(() => {
+    const onGrouping = (event: Event) => setGrouped((event as CustomEvent<boolean>).detail);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === GROUP_KEY || event.key === null) setGrouped(loadGrouped());
+    };
+    window.addEventListener(GROUP_KEY, onGrouping);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(GROUP_KEY, onGrouping);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
   const toggleGrouped = () => {
-    setGrouped(!grouped);
+    window.dispatchEvent(new CustomEvent(GROUP_KEY, { detail: !grouped }));
     try {
       localStorage.setItem(GROUP_KEY, String(!grouped));
     } catch {
@@ -295,11 +309,13 @@ export function BranchesPanel() {
   );
   const filterKey = filterKeys.join("\n");
   const [shownKey, setShownKey] = useState(filterKey);
-  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(filterKeys));
+  const highlighted = useMemo(() => new Set(filterKeys), [filterKeys]);
+  const [manualSelection, setManualSelection] = useState<ReadonlySet<string> | null>(null);
+  const selected = manualSelection ?? highlighted;
   if (shownKey !== filterKey) {
     // The filter changed elsewhere (Show Log, the filter bar): highlight it.
     setShownKey(filterKey);
-    setSelected(new Set(filterKeys));
+    setManualSelection(null);
   }
   // Refs in tree order, for Copy: full refs, so the folder path comes along
   // (`feat/x`, `origin/main`).
@@ -474,8 +490,13 @@ export function BranchesPanel() {
             return branchDetail(n, availableRepositories.length, sync);
           }}
           getTooltip={(n) => mergedRefTooltip(n, (r) => repoName(branchRoots[r] ?? r))}
+          getSwatch={(n) =>
+            n.kind === "repository" && n.repo
+              ? repoColor(n.repo, workspaceRoots.includes(n.repo) ? workspaceRoots : availableRepositories)
+              : null
+          }
           selected={selected}
-          onSelectionChange={(sel) => setSelected(sel)}
+          onSelectionChange={(sel) => setManualSelection(sel)}
           onActivate={(n) => {
             if (!n.ref) return;
             const activated = selected.has(n.key) ? targets : expand(n, scopedRepo);
@@ -501,9 +522,9 @@ export function BranchesPanel() {
               showTagContextMenu(e, n.ref, repo ?? currentRepository);
               return;
             }
-            // The menu acts on the whole selection when the right-clicked branch is part of it.
+            // Only an explicit multi-selection extends a row action to other repositories.
             const picked: BranchTarget[] =
-              n && selected.has(n.key)
+              n && manualSelection?.has(n.key)
                 ? targets.map((target) => ({ ...target, repo: target.repo ?? repo }))
                 : n?.ref
                   ? expand(n, scopedRepo).map((target) => ({ ...target, repo: target.repo ?? repo }))
