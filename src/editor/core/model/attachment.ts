@@ -24,7 +24,7 @@ import {
   type DocumentAttachmentOptions,
   type TextEditorHandle,
 } from "@/editor/api";
-import { restoresVcsText, useDocMeta, type DocAttachmentTarget, type DocumentManager } from "./document";
+import { type DocAttachmentTarget, type DocumentManager, notSaved, restoresVcsText, useDocMeta } from "./document";
 import { saveOnBlur } from "../saveOnBlur";
 import { editorHistoryKeymap } from "../cm/baseKeymap";
 import { contributionExtensions, indentExtension } from "../cm/setup";
@@ -220,7 +220,10 @@ export async function attachDocument(
             model.onLocal(tr.changes, target, restoresVcsText(tr));
       }),
     ],
-    save: (options) => model.save(options?.exact ? "exact" : "explicit"),
+    save: async (options) => {
+      // Callers act on the saved file next (git add, upload): a kept external change stops them.
+      if (await model.save(options?.exact ? "exact" : "explicit")) throw notSaved(model.path);
+    },
     synced: () => model.sync.whenIdle(),
     dirty: () => model.getMeta().dirty,
     undo: () => historyCommand(undo),

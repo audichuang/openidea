@@ -58,6 +58,7 @@ import { ask, confirm } from "@/workbench/messages";
 import { t, tx } from "@/platform/i18n";
 import { call, commands, isErrorKind, isTauri } from "@/platform/ipc";
 import { openLightweightEditor } from "./openLightweightEditor";
+import { forkDetach } from "./forkDetach";
 import { windowBackgroundHex } from "@/workbench/theme";
 import { hoverActionsAt } from "@/platform/hoverActions";
 import { chooseSavePath } from "@/platform/choosePath";
@@ -137,6 +138,7 @@ import type { Scheduler } from "./sync/DocSync";
 import { selectedLineContext, selectedLines } from "./selectedLines";
 import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
 import { isMaximizedInSplit, toggleMaximizedInSplit } from "./splitSizes";
+import { forkDiskConflict } from "./forkDiskConflict";
 
 export const fileKey = (path: string) => `file:${path}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
@@ -2115,23 +2117,25 @@ export class EditorController implements SlotHost {
         : tx(
             "The file was replaced outside the IDE with content that can't be shown as text. Saving keeps the editor's version and overwrites the file.",
           ),
-      actions: [
-        {
-          label: tx("Load Changes from Disk"),
-          run: () => {
-            const doc = this.manager.get(path)?.getMeta().doc;
-            if (doc === undefined || !this.manager.backend.reloadDiscarding) return;
-            this.manager.backend.reloadDiscarding(doc).catch((e: unknown) =>
-              notifications().notify({
-                level: "error",
-                title: tx("Cannot reload from disk"),
-                body: e instanceof Error ? e.message : String(e),
-              }),
-            );
-          },
-        },
-        { label: tx("Keep Editor Changes"), run: () => {} },
-      ],
+      actions: forkDiskConflict.upstream
+        ? [
+            {
+              label: tx("Load Changes from Disk"),
+              run: () => {
+                const doc = this.manager.get(path)?.getMeta().doc;
+                if (doc === undefined || !this.manager.backend.reloadDiscarding) return;
+                this.manager.backend.reloadDiscarding(doc).catch((e: unknown) =>
+                  notifications().notify({
+                    level: "error",
+                    title: tx("Cannot reload from disk"),
+                    body: tx(e instanceof Error ? e.message : String(e)),
+                  }),
+                );
+              },
+            },
+            { label: tx("Keep Editor Changes"), run: () => {} },
+          ]
+        : undefined,
     });
   }
   async reloadFromDisk(paths: string[]) {
@@ -2154,8 +2158,8 @@ export class EditorController implements SlotHost {
       } catch (e) {
         notifications().notify({
           level: "error",
-          title: "Cannot reload from disk",
-          body: e instanceof Error ? e.message : String(e),
+          title: tx("Cannot reload from disk"),
+          body: tx(e instanceof Error ? e.message : String(e)),
         });
       }
     }
@@ -2299,7 +2303,7 @@ export class EditorController implements SlotHost {
     const project = useProject.getState().project;
     const inProject =
       !!project && (project.workspace?.projects ?? [project.root]).some((root) => isSameOrInside(path, root));
-    const light = inProject && isTextTab(tab) && isTauri();
+    const light = forkDetach.lightweight && inProject && isTextTab(tab) && isTauri();
     return this.removeGuarded((s) => (s.panes[paneId] ? closeTab(s, paneId, tabId) : s), {
       beforeRemove: async () => {
         if (!useTabs.getState().panes[paneId]?.tabs.some((t) => t.id === tabId)) return false;
@@ -2336,7 +2340,8 @@ export class EditorController implements SlotHost {
         if (isTextTab(tab)) {
           const slot = await this.ensureSlot(tabId);
           if (!slot) return false;
-          await slot.model.save("explicit");
+          // A file changed on disk keeps the tab: the new window would show the disk version.
+          if (await slot.model.save("explicit")) return false;
         }
         try {
           await call(commands.windowOpenFileInNewWindow(inProject ? project.root : null, path));
@@ -2561,9 +2566,14 @@ export class EditorController implements SlotHost {
     if (errors.length) throw combinedError(errors);
   }
 
-  async saveAll(opts?: { skipUntitled?: boolean }): Promise<void> {
+  /**
+   * Saves every dirty document. `overwriteActive` (the user's Save): the active editor's document
+   * may replace a file that changed on disk; every other document keeps such a file.
+   */
+  async saveAll(options: { overwriteActive?: boolean; skipUntitled?: boolean } = {}): Promise<void> {
+    const active = options.overwriteActive ? this.manager.get(this.activePath() ?? "") : undefined;
     const results = await Promise.allSettled([
-      this.manager.saveAll("explicit", opts?.skipUntitled),
+      this.manager.saveAll("explicit", active, options.skipUntitled),
       this.saveCustomDocuments(),
     ]);
     const errors = failures(results);
