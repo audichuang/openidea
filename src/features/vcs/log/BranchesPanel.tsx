@@ -535,7 +535,8 @@ export function BranchesPanel() {
             }
             // Only an explicit multi-selection extends a row action to other repositories.
             const picked: BranchTarget[] =
-              n && manualSelection?.has(n.key)
+              // With single-click filtering the highlighted filter is the selection the click made.
+              n && (manualSelection ?? (branchClickFilters ? highlighted : null))?.has(n.key)
                 ? targets.map((target) => ({ ...target, repo: target.repo ?? repo }))
                 : n?.ref
                   ? expand(n, scopedRepo).map((target) => ({ ...target, repo: target.repo ?? repo }))
