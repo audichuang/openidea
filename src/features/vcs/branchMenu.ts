@@ -1,6 +1,6 @@
 /** Branch context menu shared by the Branches popup and the Git Log Branches pane (IDEA's Git.Branch actions). */
 import type { Branch } from "@/bindings";
-import { executeAction } from "@/platform/actions";
+import { executeAction, getAction } from "@/platform/actions";
 import { showContextMenu, useContextMenuStore, type MenuItem } from "@/ui";
 import { isFavoriteBranch } from "./branches";
 import {
@@ -159,6 +159,14 @@ export function branchMenu(
         },
       ]
     : [];
+  // ClipCode for VS Code's Copy Branch Commits (a local branch's own commits as an mbox).
+  const clipItems: MenuItem[] = b.remote
+    ? []
+    : [
+        { kind: "separator" },
+        { kind: "action", action: "clip.copyBranchSeries", arg: { branch: b.name } },
+        { kind: "action", action: "clip.copyBranchSeriesFull", arg: { branch: b.name } },
+      ];
   if (b.current) {
     return [
       { label: tx`New Branch from '${b.name}'…`, icon: "branch", run: run(() => newBranch(b)) },
@@ -173,6 +181,7 @@ export function branchMenu(
       { label: "Rename…", run: run(() => renameBranch(b)) },
       favoriteItem,
       history,
+      ...clipItems,
     ];
   }
   const items: MenuItem[] = [
@@ -234,6 +243,7 @@ export function branchMenu(
         selected.length ? deleteBranches(selected) : b.remote ? deleteRemoteBranch(b.name) : deleteBranch(b.name),
       ),
     },
+    ...clipItems,
   );
   return items;
 }
@@ -437,7 +447,7 @@ export function inRepo(root: string, items: MenuItem[]): MenuItem[] {
     if (item.kind === "separator" || item.kind === "header") return item;
     if (item.kind === "action")
       return {
-        label: item.label ?? item.action,
+        label: item.label ?? getAction(item.action)?.title ?? item.action,
         icon: item.icon ?? undefined,
         disabled: item.disabled,
         run: runInRepo(() => executeAction(item.action, item.arg)),
