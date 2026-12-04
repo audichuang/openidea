@@ -2024,13 +2024,19 @@ pub fn plan_export_with(
     max_payload_bytes: Option<usize>,
     opts: &RunOptions,
 ) -> Result<ExportPlan, TransferError> {
-    let mut plan = plan_export_once(selection, settings, max_payload_bytes, opts)?;
-    // What the copy dialog shows is what Include would put on the clipboard: take it from the Include plan
-    // of the same selection, never from an estimate kept while Exclude runs (the two count size
-    // placeholders and unreadable items alike only because they are one code path).
-    if selection.non_text == NonTextMode::Exclude && (plan.non_text.count() > 0 || plan.non_text.over_limit_count > 0) {
+    let shadow = selection.non_text == NonTextMode::Exclude;
+    let (mut plan, include_len) = plan_export_once(selection, settings, max_payload_bytes, opts, shadow)?;
+    // What the copy dialog shows is what Include would put on the clipboard: the Include payload's length,
+    // never an estimate (the two count size placeholders and unreadable items alike only because they are
+    // one code path). The Exclude pass serializes Include's entries itself when the payload budget cannot
+    // have changed any read; otherwise the Include plan of the same selection is built.
+    if shadow && (plan.non_text.count() > 0 || plan.non_text.over_limit_count > 0) {
+        if let Some(len) = include_len {
+            plan.non_text.estimated_include_payload_bytes = len;
+            return Ok(plan);
+        }
         let include = selection.clone().with_non_text(NonTextMode::Include);
-        match plan_export_once(&include, settings, max_payload_bytes, opts) {
+        match plan_export_once(&include, settings, max_payload_bytes, opts, false).map(|(p, _)| p) {
             Ok(include) => plan.non_text = include.non_text,
             // Include cannot be built under the whole-payload limit: the dialog disables it, so only the
             // size it needs to say so is known; the rest keeps what the Exclude walk found.
@@ -2049,13 +2055,73 @@ pub fn plan_export_with(
     Ok(plan)
 }
 
+/// The length of the payload Include would build: `files` with Include's entries for the non-text files
+/// put in place (moved, not copied), serialized as the plan serializes it, then put back.
+fn include_payload_len(
+    files: &mut Vec<PayloadFile>,
+    entries: Vec<(usize, bool, PayloadFile)>,
+    settings: &Settings,
+    source_root: Option<String>,
+    fallback: bool,
+    opts: &RunOptions,
+) -> Result<usize, TransferError> {
+    enum Origin {
+        Shared,
+        Replaced(PayloadFile),
+        Added,
+    }
+    let exclude = std::mem::take(files);
+    let mut entries = entries.into_iter().peekable();
+    let mut include = Vec::with_capacity(exclude.len() + entries.len());
+    let mut origin = Vec::with_capacity(include.capacity());
+    for (i, file) in exclude.into_iter().enumerate() {
+        // Files Exclude left out before this one, then Include's entry for this one if it differs.
+        while let Some((_, _, entry)) = entries.next_if(|(at, replaces, _)| *at == i && !replaces) {
+            include.push(entry);
+            origin.push(Origin::Added);
+        }
+        match entries.next_if(|(at, replaces, _)| *at == i && *replaces) {
+            Some((_, _, entry)) => {
+                include.push(entry);
+                origin.push(Origin::Replaced(file));
+            }
+            None => {
+                include.push(file);
+                origin.push(Origin::Shared);
+            }
+        }
+    }
+    for (_, _, entry) in entries {
+        include.push(entry);
+        origin.push(Origin::Added);
+    }
+    let mut counter = format::CountingWriter::default();
+    let written = write_export_payload(
+        &mut counter,
+        &make_payload_opts(settings, source_root.as_deref(), &include, !fallback),
+        opts,
+    );
+    *files = include
+        .into_iter()
+        .zip(origin)
+        .filter_map(|(file, origin)| match origin {
+            Origin::Shared => Some(file),
+            Origin::Replaced(own) => Some(own),
+            Origin::Added => None,
+        })
+        .collect();
+    written?;
+    Ok(counter.count)
+}
+
 /// One planning pass in the selection's own non-text mode (see [`plan_export_with`]).
 fn plan_export_once(
     selection: &ExportSelection,
     settings: &Settings,
     max_payload_bytes: Option<usize>,
     opts: &RunOptions,
-) -> Result<ExportPlan, TransferError> {
+    shadow_include: bool,
+) -> Result<(ExportPlan, Option<usize>), TransferError> {
     cancelled_err(opts, "plan-export")?;
     validate_export_selection(selection)?;
 
@@ -2130,7 +2196,7 @@ fn plan_export_once(
         }
     }
     let mut blobs = BlobReader::blobs_only(opts);
-    let outcome = (|| -> Result<ExportPlan, TransferError> {
+    let outcome = (|| -> Result<(ExportPlan, Option<usize>), TransferError> {
         let mut working_files = HashMap::new();
 
         let primary = selection.primary_root.clone().or_else(|| selection.roots.first().cloned());
@@ -2178,6 +2244,7 @@ fn plan_export_once(
         .map_err(|_| TransferError::UnsafePath("formatting error".into()))?;
 
         let mut current_total_bytes = initial_counter.count;
+        let initial_wrappers = initial_counter.count;
 
         if let Some(max_bytes) = max_payload_bytes {
             if current_total_bytes > max_bytes {
@@ -2200,7 +2267,17 @@ fn plan_export_once(
             ..NonTextSummary::default()
         };
         let mut skipped_unreadable_paths: Vec<String> = Vec::new();
+        // Include's entry for each non-text file Exclude leaves out or keeps differently, by position in `files`
+        // (`true`: replaces the entry there). `None` once Include would need bytes this pass did not keep.
+        let mut include_entries: Option<Vec<(usize, bool, PayloadFile)>> = shadow_include.then(Vec::new);
+        let mut include_fallback = false;
         let non_text_max = settings.max_non_text_file_bytes();
+        // Past this many held non-text bytes Include's payload cannot pass the check after the walk (it is at
+        // least those bytes), so stop holding them and let the Include plan run as before.
+        let include_hold_limit = max_payload_bytes.map_or(usize::MAX, |max| {
+            max.saturating_sub(((settings.max_file_size_kb * 1024.0) as u64).max(non_text_max) as usize)
+        });
+        let mut include_held = 0usize;
         non_text_summary.unread_limit_bytes = non_text_max.max((settings.max_file_size_kb * 1024.0) as u64);
 
         for item in &selection.items {
@@ -2553,6 +2630,7 @@ fn plan_export_once(
             // non-text file is reported either way; Include swaps in its
             // bytes, or a size placeholder when it is over its limit.
             let mut excluded_non_text = false;
+            let mut include_alt: Option<(Option<String>, Option<Vec<u8>>)> = None;
             let (content, skipped_reason, non_text) = match fact {
                 None => (content, skipped_reason, None),
                 Some(fact) => {
@@ -2565,6 +2643,24 @@ fn plan_export_once(
                     match selection.non_text {
                         NonTextMode::Exclude => {
                             excluded_non_text = true;
+                            if include_entries.is_some() {
+                                // What the Include arms below produce for this file.
+                                include_alt = match (fact.within, fact.bytes) {
+                                    (false, _) => Some((Some(over_reason), None)),
+                                    (true, Some(bytes)) if include_held + bytes.len() <= include_hold_limit => {
+                                        include_held += bytes.len();
+                                        Some((None, Some(bytes)))
+                                    }
+                                    (true, Some(_)) => {
+                                        include_entries = None;
+                                        None
+                                    }
+                                    (true, None) => {
+                                        include_entries = None;
+                                        None
+                                    }
+                                };
+                            }
                             (content, skipped_reason, None)
                         }
                         NonTextMode::Include if !fact.within => (None, Some(over_reason), None),
@@ -2598,6 +2694,19 @@ fn plan_export_once(
                 // An excluded non-text file is counted here too, but it is not unreadable.
                 if !excluded_non_text && skipped_unreadable_paths.len() < SKIPPED_PATHS_SHOWN {
                     skipped_unreadable_paths.push(wire_path.clone());
+                }
+                if let (Some(entries), Some((reason, bytes))) = (include_entries.as_mut(), include_alt) {
+                    if item.change_type == Some(ChangeType::Deleted) || matches!(item.source, SourceKind::Staged) {
+                        include_fallback = true;
+                    }
+                    let entry = PayloadFile {
+                        path: wire_path,
+                        content: None,
+                        change_type: item.change_type,
+                        skipped_reason: reason,
+                        non_text: bytes,
+                    };
+                    entries.push((files.len(), false, entry));
                 }
                 continue;
             }
@@ -2656,9 +2765,25 @@ fn plan_export_once(
             }
             current_total_bytes += file_delta;
 
+            if let (Some(entries), Some((reason, bytes))) = (include_entries.as_mut(), include_alt) {
+                let entry = PayloadFile {
+                    path: payload_file.path.clone(),
+                    content: None,
+                    change_type: payload_file.change_type,
+                    skipped_reason: reason,
+                    non_text: bytes,
+                };
+                entries.push((files.len(), true, entry));
+            }
             files.push(payload_file);
         }
 
+        let include_source_root = if is_graph && files.is_empty() && include_entries.as_ref().is_none_or(Vec::is_empty)
+        {
+            None
+        } else {
+            default_source_root.clone()
+        };
         let final_source_root = if is_graph && files.is_empty() { None } else { default_source_root };
 
         // Revalidation runs Git: the cat-file slot must be free first.
@@ -2688,19 +2813,43 @@ fn plan_export_once(
         cancelled_err(opts, "serialize-export")?;
         non_text_summary.estimated_include_payload_bytes = payload.len();
 
-        Ok(ExportPlan {
-            files,
-            payload,
-            stats,
-            freshness,
-            copied_file_count,
-            skipped_file_size_count,
-            skipped_unreadable_count,
-            largest_file_bytes,
-            non_text_file_count,
-            non_text: non_text_summary,
-            skipped_unreadable_paths,
-        })
+        let include_len = match include_entries {
+            // No non-text file: the dialog shows no Include size, so skip serializing it.
+            Some(entries) if !entries.is_empty() => {
+                let len = include_payload_len(
+                    &mut files,
+                    entries,
+                    settings,
+                    include_source_root,
+                    fallback || include_fallback,
+                    opts,
+                )?;
+                // Include reads with what is left after its running total (at most its payload plus the
+                // wrappers counted up front): its reads equal this pass's only when that never dropped below a
+                // per-file read cap.
+                let cap = ((settings.max_file_size_kb * 1024.0) as u64).max(non_text_max) as usize;
+                let most = len.saturating_add(initial_wrappers);
+                max_payload_bytes.is_none_or(|max| max.saturating_sub(most) >= cap).then_some(len)
+            }
+            _ => None,
+        };
+
+        Ok((
+            ExportPlan {
+                files,
+                payload,
+                stats,
+                freshness,
+                copied_file_count,
+                skipped_file_size_count,
+                skipped_unreadable_count,
+                largest_file_bytes,
+                non_text_file_count,
+                non_text: non_text_summary,
+                skipped_unreadable_paths,
+            },
+            include_len,
+        ))
     })();
     finish_reader(&mut blobs, outcome)
 }
