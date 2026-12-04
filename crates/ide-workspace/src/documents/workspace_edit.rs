@@ -589,6 +589,8 @@ impl Documents {
         for id in self.open_documents() {
             self.with_doc(id, |state| {
                 if roots.iter().any(|p| text_path(&state.path).is_ok_and(|file| file.starts_with(p))) {
+                    // Restoring this state puts its `conflict` back: a stale one would be counted again.
+                    self.check_disk_conflict(id, state);
                     documents.push((id, state.clone()));
                 }
                 Ok(())
@@ -821,18 +823,36 @@ impl Documents {
                 state.encoding_chosen = before.encoding_chosen;
                 state.has_bom = before.has_bom;
                 state.doc.set_line_ending(before.doc.line_ending());
-                let (mtime, len) =
-                    fs::metadata(&state.path).map(|m| (ide_vfs::mtime_ms(&m), m.len())).unwrap_or_default();
+                let meta = fs::metadata(&state.path);
                 let disk_failed =
                     text_path(&state.path).is_ok_and(|path| failed_paths.iter().any(|failed| path.starts_with(failed)));
                 let dirty = disk_failed || (before.dirty && differs_from_disk(state)?);
-                let disk_conflict = state.disk_conflict;
-                state.synced(mtime, len);
                 if dirty {
-                    // The restored buffer differs from the file: no text of it is known to be clean,
-                    // and a warned external change must still stop autosave.
-                    state.clean_text = None;
-                    state.disk_conflict = disk_conflict;
+                    // The file holds the backup again, the disk state `before` was based on:
+                    // keep that baseline and its conflict, so autosave still refuses to write
+                    // over an external change the buffer never saw.
+                    state.disk_mtime = meta.as_ref().map(ide_vfs::mtime_ms).unwrap_or(0.0);
+                    state.disk_len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                    state.disk_hash = before.disk_hash;
+                    state.disk_lossy_utf16 = before.disk_lossy_utf16;
+                    state.properties_source_has_nul = before.properties_source_has_nul;
+                    state.conflict = before.conflict;
+                    state.clean_text = before.clean_text.clone();
+                } else {
+                    // Compared equal to the disk: those bytes. Otherwise the buffer is the clean
+                    // text it was, on the baseline it had then.
+                    let (hash, source_has_nul) = if before.dirty {
+                        (Some(blake3::hash(&saved_bytes(state)?)), state.native_to_ascii.then_some(false))
+                    } else {
+                        (before.disk_hash, before.properties_source_has_nul)
+                    };
+                    state.synced(
+                        meta.as_ref().map(ide_vfs::mtime_ms).unwrap_or(0.0),
+                        meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                        hash,
+                        source_has_nul,
+                        !before.dirty && before.disk_lossy_utf16,
+                    );
                 }
                 self.set_dirty(*id, state, dirty);
                 Ok(())
@@ -874,11 +894,17 @@ impl Documents {
                 } else {
                     Self::load_with_defaults(path, &defaults, state.editorconfig.as_ref())?.0
                 };
+                // Not text (binary): keep the buffer on its baseline rather than adopt the file.
+                if !state.binary
+                    && (loaded.binary || super::utf16_binary(state, &loaded) || super::turned_binary(state, &loaded)?)
+                {
+                    return Ok(());
+                }
                 state.native_to_ascii = native_to_ascii;
                 self.replace_locked(id, state, &loaded.text)?;
-                state.encoding = loaded.encoding;
+                state.encoding.clone_from(&loaded.encoding);
                 state.has_bom = loaded.has_bom;
-                state.synced(loaded.mtime_ms, loaded.source_bytes);
+                state.synced_from_load(&loaded);
                 Ok(())
             })?;
         }

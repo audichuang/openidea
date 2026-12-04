@@ -10,6 +10,7 @@ pub mod file_moves;
 pub mod file_ops;
 pub mod file_refs;
 pub mod history;
+pub mod history_recorder;
 pub mod memory;
 pub mod process;
 pub mod project_discovery;
