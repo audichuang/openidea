@@ -33,13 +33,20 @@ target/
 test-results/
 playwright-report/
 
-# Local AI agent files. Shared skills live in .agents/skills; .claude/skills links to them.
+# Local AI agent files (the fork keeps AGENTS.md, CLAUDE.md and its skills tracked; see FORK.md)
 CLAUDE.local.md
 .claude/*
 !.claude/skills/
 .claude/skills/*
-!.claude/skills/pr
-!.claude/skills/verify
+!.claude/skills/issue-fix
+!.claude/skills/eval
+# Fork-only skills (see FORK.md).
+!.claude/skills/fork-verify
+!.claude/skills/openidea-fork-auto-rebase
+!.claude/skills/openidea-upstream-pr
+# Fork-only hook guarding merges during an auto-rebase lock (see FORK.md).
+!.claude/settings.json
+!.claude/hooks/
 
 # Local reference screenshots
 pycharm-screenshots/
