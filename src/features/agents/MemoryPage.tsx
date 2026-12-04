@@ -18,6 +18,7 @@ import type {
 import { closeSettings, pendingChanges, useSettingsDialog } from "@/features/settings/model/staging";
 import { settingsWindowParent } from "@/features/settings/window/bridge";
 import { executeAction, getAction } from "@/platform/actions";
+import { writeClipboardText } from "@/platform/clipboard";
 import { revealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
@@ -598,7 +599,7 @@ function MemoryCard({
               size="small"
               title={tx("Copy path")}
               aria-label={formatMessage(tx("Copy the path of {name}"), { name: entry.title })}
-              onClick={() => void navigator.clipboard.writeText(entry.path)}
+              onClick={() => void writeClipboardText(entry.path)}
             />
           </div>
         </div>
