@@ -381,6 +381,8 @@ develop 一移動（含已在 HEAD 不重推的情況）就列出這次 rebase �
 
 任何結局都先把第 3d 步的候選表寫完（放棄 rebase、交人也一樣）。保留鎖給人的結局（第 1 步放棄、第 2、3 步修不過、第 4 步不移動），還沒有 PR 就照第 1 步第 6 點開（交人用的 PR 不要求快速檢查通過，PR 說明寫哪一項沒過、輸出尾段；放棄 rebase 的不要把 HEAD 推上去蓋掉鎖，PR 說明寫卡在哪個檔），再留言 `<!-- auto-rebase:needs-human -->`。沒有這個留言，precheck 六小時後會判定鎖過期，把分支刪掉重跑，使用者接手的東西就沒了。
 
+派工指示要你停在第 4 步前、由別人（主線 session）做 lease 推送或發版時，回報主線之外照樣推 Bark，標題寫「vNEW 等主線推送 PR #N」：主線 session 沒掛等待時，回報和 PR 留言都叫不醒它，Bark 至少讓使用者知道在等誰（12-04 的 #755 做完後主線閒置約 2.5 小時）。
+
 一次交人只留一則 needs-human。留完之後要補充或更正（多驗了一項、上一則寫錯），先重讀 PR 留言，用 `gh api -X PATCH repos/audichuang/openidea/issues/comments/<id> -F body=@<檔>` 改那一則，或另留一則第一行不是標記的留言。不要再留第一行是 `<!-- auto-rebase:needs-human -->` 的留言：precheck 只認排在最後一則 needs-human 之後的 approved，所以使用者在這之間留的核可會作廢（v0.1.53 的 PR #511：run 在 06:59Z 交人後 07:03Z 補了一則 needs-human 的更正，蓋掉 07:01Z 的核可，晚一小時發版）。更正改變了要使用者決定的事、而他已經核可時，在補充留言裡寫明，撤回由他自己留 needs-human。排程只有兩處會在核可之後留 needs-human：第 0 步拒絕核可（sha 的 Fork CI 不綠，或上游撤回了 vX 的 Release），以及第 6 步第 3 點推 tag 前重查 Fork CI 不綠。
 
 組內容與送出在同一個 Bash 指令裡：
