@@ -693,20 +693,20 @@ function TwoPaneDiff({
   }, []);
 
   // A HEAD ↔ working file diff of a tracked change: blocks can be left out of the commit.
+  const trackedChange = useVcs((s) => {
+    const fs = s.status.find((f) => stripSlash(f.path) === path);
+    return !!fs && groupOf(fs) === "changes" && effectiveKind(fs) === "modified";
+  });
   const includable =
-    useVcs((s) => {
-      const fs = s.status.find((f) => stripSlash(f.path) === path);
-      return !!fs && groupOf(fs) === "changes" && effectiveKind(fs) === "modified";
-    }) &&
-    left.type === "rev" &&
-    left.rev === "HEAD" &&
-    !left.path &&
-    isWorktree(right);
-  const editableA = !binary && (indexSide === "a" ? indexReady : attached?.a ? !readOnlyA : isEditableText(left));
-  const editableB = !binary && (indexSide === "b" ? indexReady : attached?.b ? !readOnlyB : isEditableText(right));
+    !data.readOnly && trackedChange && left.type === "rev" && left.rev === "HEAD" && !left.path && isWorktree(right);
+  const editableA =
+    !data.readOnly && !binary && (indexSide === "a" ? indexReady : attached?.a ? !readOnlyA : isEditableText(left));
+  const editableB =
+    !data.readOnly && !binary && (indexSide === "b" ? indexReady : attached?.b ? !readOnlyB : isEditableText(right));
   const unifiedOnLeft = viewMode === "unified" && indexSide === "a" && editableA && !editableB;
-  const canStageIndex = indexReady && !binary && indexSide === "a" && !!attached?.b;
-  const canUnstage = indexReady && !binary && indexSide === "b" && left.type === "rev" && left.rev === "HEAD";
+  const canStageIndex = !data.readOnly && indexReady && !binary && indexSide === "a" && !!attached?.b;
+  const canUnstage =
+    !data.readOnly && indexReady && !binary && indexSide === "b" && left.type === "rev" && left.rev === "HEAD";
   const canReplaceA = !indexSide && editableA;
   const canRevert = editableB && (indexSide ? canStageIndex : true);
   const ready = !!attached && !!statics && lang !== null && binary !== null;
