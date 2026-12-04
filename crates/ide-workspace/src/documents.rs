@@ -101,7 +101,6 @@ pub struct Documents {
     /// operations re-enter it while accessing the individual document locks.
     operations: ReentrantMutex<()>,
     workspace_edits: Arc<Mutex<workspace_edit::History>>,
-    project_moves: std::sync::OnceLock<workspace_edit::ProjectMoves>,
     workspace_edit_active: std::sync::atomic::AtomicBool,
     registry: Mutex<Registry>,
     observers: RwLock<Vec<Arc<dyn DocumentObserver>>>,
@@ -391,7 +390,6 @@ impl Documents {
         Self {
             operations: ReentrantMutex::new(()),
             workspace_edits: Arc::default(),
-            project_moves: Default::default(),
             workspace_edit_active: std::sync::atomic::AtomicBool::new(false),
             registry: Mutex::default(),
             observers: RwLock::default(),

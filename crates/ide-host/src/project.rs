@@ -987,17 +987,6 @@ impl Host {
             project.root.clone(),
             Some(Arc::downgrade(&project.index)),
         ));
-        let scope = Arc::downgrade(&project);
-        let mapped = scope.clone();
-        project.documents.track_workspace_renames(
-            project.history.clone(),
-            move || {
-                scope
-                    .upgrade()
-                    .map_or_else(Vec::new, |p| std::iter::once(p.root.clone()).chain(p.content_roots()).collect())
-            },
-            move || mapped.upgrade().filter(|p| p.is_trusted()).map_or_else(Vec::new, |p| p.repos().roots()),
-        );
         // Before anything starts a language server or a tool in the project; a trusted project only.
         crate::xcode_env::apply(&project);
         self.insert_project(window, project.clone());
