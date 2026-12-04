@@ -347,7 +347,9 @@ jobs:
           main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           test "$main_sha" = "$GITHUB_SHA" || { echo "::error::$TAG ($GITHUB_SHA) is no longer fork main ($main_sha)."; exit 1; }
           # Why: a stuck fork.N run released late on the same sha as a newer fork.N+1 passes the main check (#620).
-          latest=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null || true)
+          # Only a 404 (no release yet) may pass; any other API error stops the publish.
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>err.txt) ||
+            { grep -q "HTTP 404" err.txt || { cat err.txt; exit 1; }; latest=""; }
           if [ -n "$latest" ] && [ "$latest" != "$TAG" ] && [ "$(printf '%s\n%s\n' "$TAG" "$latest" | sort -V | tail -1)" = "$latest" ]; then
             echo "::error::$latest is already the latest release; $TAG would replace it with an older one."; exit 1
           fi
