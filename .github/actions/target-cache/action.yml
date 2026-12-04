@@ -39,6 +39,12 @@ runs:
         family="tgt-${{ inputs.name }}-$RUNNER_OS"
         prefix="$family-$(date -u +%G-%V)-$rustc_hash-"
         echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+        # Why: actions/cache packs with Git's GNU tar on Windows, 12.7 min for a 47 GB target against
+        # 2.4 min for the system bsdtar (#790), so Windows caches one archive packed here instead.
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          parent=$(cygpath -m "$(dirname "$PWD")")
+          echo "archive=${parent%/}/target-cache.tzst" >> "$GITHUB_OUTPUT"
+        fi
         if [[ "$RESTORE_PREVIOUS_WEEK" == true ]]; then
           previous_week=$(date -u -d '7 days ago' +%G-%V 2>/dev/null || date -u -v-7d +%G-%V)
           echo "previous=$family-$previous_week-$rustc_hash-" >> "$GITHUB_OUTPUT"
@@ -50,7 +56,7 @@ runs:
       continue-on-error: true
       uses: actions/cache/restore@v4
       with:
-        path: ${{ inputs.workdir }}/target
+        path: ${{ runner.os == 'Windows' && steps.key.outputs.archive || format('{0}/target', inputs.workdir) }}
         key: ${{ steps.key.outputs.prefix }}${{ github.sha }}
         restore-keys: |
           ${{ steps.key.outputs.prefix }}
@@ -65,16 +71,19 @@ runs:
       env:
         SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
       with:
-        path: ${{ inputs.workdir }}/target
+        path: ${{ runner.os == 'Windows' && steps.key.outputs.archive || format('{0}/target', inputs.workdir) }}
         key: ${{ steps.lookup.outputs.cache-matched-key }}
 
     - name: Discard partial target before retry
       if: inputs.mode == 'restore' && steps.lookup.outputs.cache-matched-key != '' && steps.restore.outputs.cache-matched-key == ''
       shell: bash
       working-directory: ${{ inputs.workdir }}
+      env:
+        ARCHIVE: ${{ steps.key.outputs.archive }}
       run: |
         echo '::warning::target cache download failed; retrying the matched key once'
         rm -rf target
+        if [ -n "$ARCHIVE" ]; then rm -f "$ARCHIVE"; fi
 
     - name: Retry target cache download
       if: inputs.mode == 'restore' && steps.lookup.outputs.cache-matched-key != '' && steps.restore.outputs.cache-matched-key == ''
@@ -84,7 +93,7 @@ runs:
       env:
         SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
       with:
-        path: ${{ inputs.workdir }}/target
+        path: ${{ runner.os == 'Windows' && steps.key.outputs.archive || format('{0}/target', inputs.workdir) }}
         key: ${{ steps.lookup.outputs.cache-matched-key }}
 
     - name: Target cache outcome
@@ -97,7 +106,19 @@ runs:
         MATCHED: ${{ steps.lookup.outputs.cache-matched-key }}
         RESTORED: ${{ steps.restore.outputs.cache-matched-key || steps.retry.outputs.cache-matched-key }}
         RETRIED: ${{ steps.retry.outputs.cache-matched-key }}
+        ARCHIVE: ${{ steps.key.outputs.archive }}
       run: |
+        if [ -n "$RESTORED" ] && [ -n "$ARCHIVE" ]; then
+          start=$SECONDS
+          if zstd -d -q -c "$ARCHIVE" | /c/Windows/System32/tar.exe -xf -; then
+            echo "unpacked $(du -h "$ARCHIVE" | cut -f1) in $((SECONDS - start)) s"
+            rm -f "$ARCHIVE"
+          else
+            echo "::warning::target cache: unpacking $RESTORED failed; cold build"
+            rm -rf target "$ARCHIVE"
+            exit 0
+          fi
+        fi
         if [ -n "$RESTORED" ]; then
           attempt=1
           if [ -n "$RETRIED" ]; then attempt=2; fi
@@ -147,19 +168,25 @@ runs:
       working-directory: ${{ inputs.workdir }}
       env:
         ARTIFACTS: ${{ inputs.artifacts }}
+        ARCHIVE: ${{ steps.key.outputs.archive }}
       run: |
         if [ -n "$ARTIFACTS" ]; then
           node "$GITHUB_ACTION_PATH/artifacts.mjs" prune target "$ARTIFACTS"
         fi
         echo "$GITHUB_SHA" > target/.cache-source-sha
         du -sh target
+        if [ -n "$ARCHIVE" ]; then
+          start=$SECONDS
+          /c/Windows/System32/tar.exe -cf - target | zstd -T0 -1 -q -f -o "$ARCHIVE"
+          echo "packed $(du -h "$ARCHIVE" | cut -f1) in $((SECONDS - start)) s"
+        fi
     - if: inputs.mode == 'save' && github.ref == 'refs/heads/develop'
       id: save
       uses: actions/cache/save@v4
       env:
         ZSTD_CLEVEL: "1"
       with:
-        path: ${{ inputs.workdir }}/target
+        path: ${{ runner.os == 'Windows' && steps.key.outputs.archive || format('{0}/target', inputs.workdir) }}
         key: ${{ steps.key.outputs.prefix }}${{ github.sha }}
     - if: inputs.mode == 'save' && github.ref == 'refs/heads/develop' && steps.save.outcome == 'success'
       name: Delete superseded target caches
