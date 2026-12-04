@@ -9,7 +9,7 @@ Personal fork of OpenIDEA (`audichuang/openidea`, remote `fork`; upstream `l0ng-
 - **main**: a pointer to the last released commit. It only ever moves by force-push at release time.
 - **Rebase lock**: a `rebase/vX.Y.Z` branch on the fork. While it exists an automated rebase is in flight or waits for the user.
 - **CLEAN**: a rebase with no conflict and no extra commit.
-- **MECHANICAL**: a rebase whose only conflicts are the mechanical kinds in "Rebase conflicts" (resolved by `scripts/fork/resolve-conflicts.py` or by regenerating a file), plus at most the regenerate commit, a commit that only updates the `Upstream ci.yml unchanged` pin, and a fmt-only commit (the skill's step 1 checks both).
+- **MECHANICAL**: a rebase whose only conflicts are the mechanical kinds in "Rebase conflicts" (resolved by `scripts/fork/resolve-conflicts.py` or by regenerating a file), plus at most the regenerate commit, a commit that only updates the `Upstream ci.yml unchanged` pin, a fmt-only commit, and a commit that only deletes agent files upstream added and the fork never had (the skill's step 1 checks each).
 - **MANUAL**: any other rebase: a conflict resolved by judgement, a fix commit, a dropped commit.
 
 ## Red lines
