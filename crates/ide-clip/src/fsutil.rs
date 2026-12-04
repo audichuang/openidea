@@ -205,7 +205,7 @@ fn write_bytes_file_observed(path: &Path, content: &[u8], written: &mut dyn FnMu
         Err(err) if err.kind() == io::ErrorKind::NotFound => set_fresh_file_mode(&tmp, parent)?,
         Err(err) => return Err(err),
     }
-    tmp.as_file().sync_all()?;
+    sync_written(tmp.as_file())?;
     // std's rename handles Windows long paths; tempfile's persist does not.
     // The temporary file is removed if the rename fails; after it succeeds
     // nothing at the old name is touched again.
@@ -213,6 +213,33 @@ fn write_bytes_file_observed(path: &Path, content: &[u8], written: &mut dyn FnMu
     fs::rename(&tmp, path)?;
     tmp.disable_cleanup(true);
     Ok(())
+}
+
+/// A plain `fsync` on Apple platforms, where std's `sync_all` is `F_FULLFSYNC`: that also flushes the drive's
+/// cache and costs about 3.5 ms a file (a 60,000-file paste spent minutes in it). A batch of writes ends with
+/// one [`flush_to_disk`] instead.
+#[cfg(target_vendor = "apple")]
+fn sync_written(file: &fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: `fsync` only takes the descriptor, which `file` keeps open for the call.
+    if unsafe { libc::fsync(file.as_raw_fd()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn sync_written(file: &fs::File) -> io::Result<()> {
+    file.sync_all()
+}
+
+/// Ends a batch of [`write_bytes_file`] calls: on Apple platforms one `F_FULLFSYNC` makes the drive write out
+/// what the batch's plain `fsync`s left in its cache. Elsewhere every write already synced to disk.
+pub fn flush_to_disk(written: Option<&Path>) {
+    #[cfg(target_vendor = "apple")]
+    if let Some(file) = written.and_then(|p| fs::File::open(p).ok()) {
+        // Best effort, as the plain fsyncs before it already reached the drive.
+        let _ = file.sync_all();
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = written;
 }
 
 /// Gives the temporary file of a new target the mode a new file created in `dir` gets (0666 less the umask, or

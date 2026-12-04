@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::format::{ChangeType, ParsedEntry, ascii_trim};
-use crate::fsutil::{delete_file, must_not_overwrite, write_bytes_file, write_text_file};
+use crate::fsutil::{delete_file, flush_to_disk, must_not_overwrite, write_bytes_file, write_text_file};
 use crate::nontext;
 use crate::paths::{
     RejectReason, escapes_all_roots, has_git_segment, lands_in_git_dir, resolve_delete_target, resolve_write_target,
@@ -382,6 +382,7 @@ pub fn execute_restore_plan_observed(
     let mut result =
         RestoreExecutionResult { planned_skipped_count: plan.skipped_operations.len(), ..Default::default() };
 
+    let mut last_written: Option<&Path> = None;
     for (i, op) in plan.create_operations.iter().enumerate() {
         if selection.unchecked_creates.contains(&i) {
             continue;
@@ -395,6 +396,7 @@ pub fn execute_restore_plan_observed(
                     CreateOutcome::Skipped | CreateOutcome::Unchanged => unreachable!(),
                 }
                 after_write(op, &outcome);
+                last_written = Some(op.absolute_path.as_path());
             }
             Ok(CreateOutcome::Skipped) => result.skipped_existing_count += 1,
             Ok(CreateOutcome::Unchanged) => result.unchanged_count += 1,
@@ -423,6 +425,7 @@ pub fn execute_restore_plan_observed(
         }
     }
 
+    flush_to_disk(last_written);
     result
 }
 
