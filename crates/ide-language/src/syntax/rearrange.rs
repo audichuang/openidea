@@ -409,6 +409,10 @@ fn script_class_change(body: Node, text: &str) -> Option<Change> {
     let mut blocks: Vec<(u8, bool, &str, Range<usize>)> = Vec::new();
     for (member, group, is_static, name, head, _) in &methods {
         let range = line_start(text, head.start_byte())..line_end(text, member.end_byte());
+        // Whole lines move: a class brace on a method's line would move with it.
+        if range.start <= body.start_byte() || range.end >= body.end_byte() {
+            return None;
+        }
         match blocks.last_mut() {
             Some(last) if last.1 == *is_static && last.2 == *name => last.3.end = range.end,
             _ => blocks.push((*group, *is_static, name, range)),
@@ -658,6 +662,9 @@ mod tests {
     #[test]
     fn script_classes_that_could_change_are_left_alone() {
         for text in [
+            // The class braces share a line with a method: moving whole lines would move them.
+            "class A {\n  foo() {}\n  constructor() {} }\n",
+            "class A { foo() {}\n          constructor() {}\n}\n",
             // A field among the methods: its initializer runs in order.
             "class A {\n  b() {}\n  x = 1;\n  constructor() {}\n}\n",
             // A static block among the methods.
