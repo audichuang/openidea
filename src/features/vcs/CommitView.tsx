@@ -121,6 +121,7 @@ import {
   setGroupByRepo,
   setGroupByStaging,
   setShowUnversionedSeparately,
+  setStagingRootIncluded,
   showsIgnoredFiles,
   useCommit,
   type CommitTab,
@@ -156,10 +157,12 @@ import { runOp } from "./ops";
 import { ShelfPanel, loadShelves, useShelf } from "./shelf";
 import { annotateLabel, existsOnDisk, refreshNow, useAnyGit, useVcs } from "./store";
 import { useCommitTargetsGit } from "./commitSelection";
+import { RepoSwatch } from "./RepoSwatch";
 import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
 import styles from "./CommitView.module.css";
+import { forkStagingRepos } from "./forkStagingRepos";
 
 /** MIME type of files dragged onto a change list (absolute paths, newline-separated). */
 const CHANGES_MIME = "application/x-openidea-changes";
@@ -373,9 +376,16 @@ export function listMenu(id: string, active: boolean, files: readonly FileStatus
       ? [
           { kind: "action" as const, action: "vcs.shelve", arg: paths },
           { kind: "action" as const, action: "vcs.createPatch", arg: paths },
+          { kind: "action" as const, action: "clip.copyChanges", arg: { paths, side: "working" } },
         ]
       : []),
   ];
+}
+
+/** Which side of the index a ClipCode copy of `nodes` reads: the staging area's group, else both. */
+function clipSide(nodes: readonly ChangeNode[]): "working" | "staged" | "unstaged" {
+  const group = nodes[0]?.group;
+  return group === "staged" ? "staged" : group === "unstaged" ? "unstaged" : "working";
 }
 
 /** Paths Delete… applies to: only when every selected file is unversioned (versioned ones are rolled back). */
@@ -605,12 +615,32 @@ export function nodeMenu(
     },
     { label: "Copy Path", icon: "copy", run: () => copyChangePaths(nodes, "absolute") },
     { label: "Copy File Name", icon: "copy", run: () => copyChangePaths(nodes, "name") },
+    {
+      kind: "action",
+      action: "clip.copyChanges",
+      arg: { paths, side: clipSide(nodes) },
+    },
     ...(staging ? [] : [{ kind: "separator" as const }, ...fileActions, ...stageActions]),
     { kind: "separator" },
     ...(inChangelist ? [{ kind: "action" as const, action: "vcs.changelist.new" }] : []),
-    ...(canExportPatch ? [{ kind: "action" as const, action: "vcs.createPatch", arg: patchSelection }] : []),
+    ...(canExportPatch
+      ? [
+          {
+            kind: "action" as const,
+            action: "vcs.createPatch",
+            arg: patchSelection,
+            disabled: files.length > 0 && untracked.length === files.length,
+          },
+        ]
+      : []),
     ...(canExportPatch ? [{ kind: "action" as const, action: "vcs.copyPatch", arg: patchSelection }] : []),
-    { kind: "action", action: "vcs.shelve", arg: paths },
+    // IDEA: nothing to shelve or diff while only unversioned files are selected.
+    {
+      kind: "action",
+      action: "vcs.shelve",
+      arg: paths,
+      disabled: files.length > 0 && untracked.length === files.length,
+    },
     ...(staging ? [] : [stash]),
     { kind: "separator" },
     {
@@ -700,10 +730,12 @@ function useCommitChecks() {
   const allowCommitAll = useWorkflowSettings((s) => s.vcs.commit.commitAllWhenNothingStaged);
   // Which roots have an index decides how their files are included.
   const kinds = useVcs((s) => s.kinds);
+  const roots = useVcs((s) => s.roots);
+  const excluded = useCommit((s) => s.stagingExcludedRoots);
   return useMemo(
-    () => inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll),
+    () => inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll, undefined, { roots, excluded }),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- inclusionChecks reads the kinds from the store
-    [status, root, lists, userChecks, staging, allowCommitAll, kinds],
+    [status, root, lists, userChecks, staging, allowCommitAll, kinds, roots, excluded],
   );
 }
 
@@ -843,6 +875,7 @@ export function LocalChangesView() {
 export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dialog"; amended?: ChangeNode | null }) {
   useFileIconRevision();
   const status = useVcs((s) => s.status);
+  const statusError = useVcs((s) => s.statusError);
   const root = useVcs((s) => s.root) ?? "";
   const groupByDir = useCommit((s) => s.groupByDir);
   // With the staging area the Commit tool window shows the index: Staged / Unstaged, no lists or checkboxes.
@@ -852,14 +885,28 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const showIgnored = useCommit((s) => showsIgnoredFiles(root, s.ignoredVisibility));
   const ignored = useIgnoredFiles(root, staging && showIgnored);
   const groupByStaging = useCommit((s) => s.groupByStaging) || staging;
-  const groupByRepo = useCommit((s) => s.groupByRepo);
+  // The staging area's repository rows carry the repository checkboxes, so it always groups by repository.
+  const groupByRepo = useCommit((s) => s.groupByRepo) || (staging && !forkStagingRepos.upstream);
   const groupByModule = useCommit((s) => s.groupByModule);
+  const excludedRoots = useCommit((s) => s.stagingExcludedRoots);
+  // IDEA's staging area: the repositories ticked on their rows are committed; the rows are under
+  // Staged Changes, or under Unstaged Changes when nothing is staged (Commit All).
+  const allowCommitAll = useWorkflowSettings((s) => s.vcs.commit.commitAllWhenNothingStaged);
   const showUnversionedSeparately = useCommit((s) => s.showUnversionedSeparately);
   const diffPreview = useCommit((s) => s.diffPreview);
   const commitDiffPreview = useCommit((s) => s.commitDiffPreview);
   const doubleClickOpensDiff = useWorkflowSettings((s) => s.vcs.commit.doubleClickOpensDiff);
   const changelists = useChangelists((s) => s.state);
   const lists = staging ? undefined : changelists;
+  const commitChecks = useCommit((s) => s.checks);
+  // Under Unstaged exactly when the Commit button commits all (a mixed project's chosen working-copy file is not).
+  const repoCheckGroup = useMemo(
+    () =>
+      staging && allowCommitAll && commitsAll(status, root, changelists, commitChecks, allowCommitAll)
+        ? "unstaged"
+        : "staged",
+    [staging, allowCommitAll, status, root, changelists, commitChecks],
+  );
   const checks = useCommitChecks();
   const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
   const checkboxes = mode !== "local" && !staging;
@@ -1091,8 +1138,8 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
               showContextMenu(bottomLeft(viewRef.current), [
                 { kind: "header", label: "Group By" },
                 { label: "Directory", checked: groupByDir, run: () => setGroupByDir(!groupByDir) },
-                // IDEA offers it once the project has several repositories.
-                ...(repos.length > 1
+                // IDEA offers it once the project has several repositories; the fork's staging area always groups by them.
+                ...(repos.length > 1 && !(staging && !forkStagingRepos.upstream)
                   ? [{ label: "Repository", checked: groupByRepo, run: () => setGroupByRepo(!groupByRepo) }]
                   : []),
                 ...(changeModules.length > 0
@@ -1157,6 +1204,11 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
         <span role="status" className={styles.empty}>
           <T>Could not load ignored files</T>
         </span>
+      )}
+      {statusError && (
+        <div className={styles.statusError} role="alert" title={statusError}>
+          <T>Could not read the working tree status</T>: {statusError}
+        </div>
       )}
       <div
         className={styles.treeWrap}
@@ -1341,6 +1393,14 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                 }),
             };
             const iconPath = presentationPath(n);
+            // IDEA's staging area: the repository's checkbox for the commit.
+            const repoCheck =
+              !forkStagingRepos.upstream &&
+              staging &&
+              repos.length > 1 &&
+              n.type === "dir" &&
+              !!n.repo &&
+              n.group === repoCheckGroup;
             return (
               <span
                 className={clsx(styles.nodeRow, n.type === "group" && dropTarget === n.changelist && styles.dropTarget)}
@@ -1353,6 +1413,14 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                     indeterminate={agg.indeterminate}
                     label={tx`Include ${n.type === "group" && (!n.changelist || n.label === DEFAULT_LIST_NAME) ? txPart(n.label) : n.label} in commit`}
                     onToggle={() => toggle(selected.has(n.key) && selected.size > 1 ? selectedNodes() : [n])}
+                  />
+                )}
+                {repoCheck && n.repo && (
+                  <CheckMark
+                    checked={!excludedRoots.has(n.repo)}
+                    indeterminate={false}
+                    label={tx`Include ${n.label} in commit`}
+                    onToggle={() => setStagingRootIncluded(n.repo!, excludedRoots.has(n.repo!))}
                   />
                 )}
                 {repo && (
@@ -1399,13 +1467,14 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                           : "folder"
                     }
                     size={16}
-                    className={styles.icon}
+                    className={clsx(styles.icon, repoCheck && styles.repoIcon)}
                   />
                 ) : iconPath ? (
                   <ChangeFileIcon path={iconPath} />
                 ) : (
                   <Icon name={fileIconName(n.label, n.path ?? null)} size={16} className={styles.icon} />
                 )}
+                {n.repo && <RepoSwatch root={n.repo} className={styles.treeSwatch} />}
                 {label}
                 {n.type !== "file" && (n.group !== "amend" || n.historicalFileCount !== undefined) && (
                   <span className={styles.nodeCount}>

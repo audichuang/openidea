@@ -1048,6 +1048,7 @@ mod compare;
 mod conflict_resolution;
 mod diff;
 mod external_diff;
+mod fork_file_history;
 mod history;
 mod ignore;
 mod index_writes;
@@ -1081,6 +1082,11 @@ mod submodules;
 pub use index_writes::is_own_index_write;
 pub use lfs::LfsStatus;
 pub use submodules::SubmoduleRollbackSource;
+/// Fork-owned: the Git Graph view's extra queries and operations.
+pub mod fork_graph;
+mod fork_log_users;
+#[doc(hidden)]
+pub use fork_log_users::set_after_tips_hook as set_log_users_after_tips_hook;
 mod text_encoding;
 mod write;
 
@@ -1211,6 +1217,7 @@ pub struct Repo {
     conflict_mutation: std::sync::Mutex<()>,
     amend_recovery: std::sync::Mutex<Option<commit_rewrite::PendingAmend>>,
     incoming_observations: std::sync::Mutex<incoming::IncomingObservations>,
+    blame_cache: blame::BlameCache,
 }
 
 impl Repo {
@@ -1230,6 +1237,9 @@ impl Repo {
     /// repository is in Restricted Mode until [`Repo::set_execution_allowed`] says otherwise.
     pub fn discover(path: &Path) -> IdeResult<Option<Self>> {
         repo::discover(path)
+    }
+    pub(crate) fn blame_cache(&self) -> &blame::BlameCache {
+        &self.blame_cache
     }
     /// The worktree root.
     pub fn root(&self) -> &Path {
@@ -1507,17 +1517,7 @@ impl Repo {
     }
     pub fn log_users(&self) -> IdeResult<Vec<String>> {
         let _scope = self.execution_scope();
-        // `%aN <%aE>`: the User filter lists mailmap-mapped identities, so one canonical entry
-        // covers all name variants of the same person.
-        let out = cli::run(self.root(), &["log", "--all", "--format=%aN <%aE>"], None)?;
-        Ok(out
-            .stdout_str()
-            .lines()
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect())
+        fork_log_users::log_users(self, &self.git_dir)
     }
     pub fn log_details(&self, revision: &str) -> IdeResult<LogDetails> {
         self.log_details_cancellable(revision, &CancellationToken::new())

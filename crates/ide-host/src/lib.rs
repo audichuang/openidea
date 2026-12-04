@@ -188,7 +188,10 @@ struct ShutdownWork {
     notebooks: Vec<Arc<notebook::NotebookService>>,
     bridges: Vec<Arc<kotlin_bridge::KotlinBridge>>,
     lsp: Option<Arc<ide_lsp::LspManager>>,
-    debug: Option<(Arc<ide_dap::DebugManager>, String, Option<std::path::PathBuf>)>,
+    /// The window's debug sessions and those under the project root, taken when the close
+    /// starts: by the time the background shutdown runs, the window may already debug the
+    /// next project it opened, even with a working directory under this root.
+    debug: Option<(Arc<ide_dap::DebugManager>, Vec<ide_core::DebugSessionId>)>,
     agents: Vec<Arc<ide_agent::AgentManager>>,
     agent_reason: ide_agent::AgentShutdownReason,
     terminals: Option<ide_terminal::DetachedTerminals>,
@@ -388,6 +391,11 @@ impl Host {
             .ok_or_else(|| IdeError::not_found("no project is open in this window"))
     }
 
+    /// The project opened in `window`: `None` when it holds none or a LightEdit session.
+    pub fn opened_project(&self, window: &str) -> Option<Arc<Project>> {
+        self.project(window).ok().filter(|p| !p.light)
+    }
+
     pub fn require_trust(&self, window: &str) -> IdeResult<()> {
         self.project(window)?.require_trust()
     }
@@ -538,7 +546,15 @@ impl Host {
             bridges: project.kotlin_bridge.iter().cloned().collect(),
             lsp: Some(project.lsp.clone()),
             // Debug sessions under the root belong to windows: a project served without one starts none.
-            debug: Some((self.debugger.clone(), window.to_owned(), (!background).then(|| project.root.clone()))),
+            debug: Some((self.debugger.clone(), {
+                let mut ids: Vec<_> = self.debugger.sessions(Some(window)).into_iter().map(|s| s.id).collect();
+                if !background {
+                    ids.extend(self.debugger.session_ids_under(&project.root));
+                }
+                ids.sort_unstable();
+                ids.dedup();
+                ids
+            })),
             agents: shutdown_agents,
             agent_reason,
             terminals: Some(terminals),
@@ -589,10 +605,11 @@ impl Host {
                 if let Some(lsp) = work.lsp {
                     lsp.shutdown_all().await;
                 }
-                if let Some((debug, key, root)) = work.debug {
-                    debug.stop_key(&key).await;
-                    if let Some(root) = root {
-                        debug.stop_under(&root).await;
+                if let Some((debug, sessions)) = work.debug {
+                    for id in sessions {
+                        if let Err(e) = debug.stop(id).await {
+                            tracing::debug!("debug session {id:?} did not stop: {e}");
+                        }
                     }
                 }
             });

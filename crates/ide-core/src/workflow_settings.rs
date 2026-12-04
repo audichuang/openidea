@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VcsSettings {
+    /// ClipCode clipboard copies (the ClipCode plugins' settings).
+    pub clip_code: ClipCodeSettings,
     /// Colour folders that contain changed files (project tree, tabs).
     pub show_dirty_directories: bool,
     pub create_changelists_automatically: bool,
@@ -96,6 +98,7 @@ impl VcsMappings {
 impl Default for VcsSettings {
     fn default() -> Self {
         Self {
+            clip_code: ClipCodeSettings::default(),
             // IDEA's VcsConfiguration.SHOW_DIRTY_RECURSIVELY is off by default.
             show_dirty_directories: false,
             create_changelists_automatically: false,
@@ -388,6 +391,63 @@ impl Default for ExternalDiffSettings {
     fn default() -> Self {
         Self { enabled: false, path: String::new(), parameters: "%1 %2 %3".into() }
     }
+}
+
+/// Version Control › ClipCode: what a ClipCode copy puts on the clipboard. The keys and
+/// defaults are the ClipCode plugins' (IntelliJ `CopyFileContentSettings`, VS Code
+/// `clipcode.*`), so the same payload comes out of either.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ClipCodeSettings {
+    /// `$FILE_PATH` is replaced with the file's path.
+    pub header_format: String,
+    pub pre_text: String,
+    /// Non-empty: written after a `// clipcode-end` line.
+    pub post_text: String,
+    pub add_extra_line_between_files: bool,
+    /// Larger files are copied as a "size exceeds limit" placeholder.
+    #[serde(rename = "maxFileSizeKB")]
+    pub max_file_size_kb: u32,
+    /// Non-text files (images, archives, Big5 or UTF-16 text) larger than this are not copied.
+    #[serde(rename = "maxNonTextFileSizeKB")]
+    pub max_non_text_file_size_kb: u32,
+    pub show_copy_notification: bool,
+    pub use_filters: bool,
+    pub use_include_filters: bool,
+    pub use_exclude_filters: bool,
+    pub filter_rules: Vec<ClipFilterRule>,
+}
+
+impl Default for ClipCodeSettings {
+    fn default() -> Self {
+        Self {
+            header_format: "// file: $FILE_PATH".into(),
+            pre_text: String::new(),
+            post_text: String::new(),
+            add_extra_line_between_files: true,
+            max_file_size_kb: 30_720,
+            max_non_text_file_size_kb: 30_720,
+            show_copy_notification: true,
+            use_filters: false,
+            use_include_filters: true,
+            use_exclude_filters: true,
+            filter_rules: Vec::new(),
+        }
+    }
+}
+
+/// A ClipCode filter rule: `PATH` matches the path or a parent of it, `PATTERN` the file
+/// name (`*` / `?` wildcards, else a regular expression).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default)]
+pub struct ClipFilterRule {
+    /// `PATH` | `PATTERN`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// `INCLUDE` | `EXCLUDE`.
+    pub action: String,
+    pub value: String,
+    pub enabled: bool,
 }
 
 /// Version Control › Shelf.

@@ -414,6 +414,31 @@ export const commands = {
 	 */
 	cancelTask: (id: TaskId) => __TAURI_INVOKE<boolean>("cancel_task", { id }),
 	clearCaches: () => typedError<ClearCachesResult, IdeError>(__TAURI_INVOKE("clear_caches")),
+	/**
+	 *  The clipboard text for `source` (file or commit payload); the UI writes it. `non_text`
+	 *  `Exclude` still reports the non-text files found, for the dialog that asks before `Include`.
+	 */
+	clipCopy: (source: ClipCopySource, nonText: ClipNonTextMode) => typedError<ClipCopyResult, IdeError>(__TAURI_INVOKE("clip_copy", { source, nonText })),
+	/**  ClipCode for VS Code's Copy Branch Commits: `branch` since its fork point (or `full` history) as an mbox. */
+	clipCopyBranchSeries: (repo: string, branch: string, base: string | null, full: boolean) => typedError<ClipBranchSeries, IdeError>(__TAURI_INVOKE("clip_copy_branch_series", { repo, branch, base, full })),
+	/**  The copy picker's tree for `paths` ([`copy_scan`]); cancellable through `request`. */
+	clipCopyScan: (request: RequestId, paths: string[], honorIgnore: boolean) => typedError<ClipScanNode[], IdeError>(__TAURI_INVOKE("clip_copy_scan", { request, paths, honorIgnore })),
+	/**  Writes the preview `apply.id` as confirmed. */
+	clipPasteApply: (apply: ClipPasteApply) => typedError<ClipPasteResult, IdeError>(__TAURI_INVOKE("clip_paste_apply", { apply })),
+	/**  Paste Branch Commits: restores an mbox as the new branch `name` (`git am --3way`). */
+	clipPasteBranchSeries: (repo: string, text: string, name: string, onHead: boolean) => typedError<ClipBranchRestore, IdeError>(__TAURI_INVOKE("clip_paste_branch_series", { repo, text, name, onHead })),
+	/**
+	 *  Plans pasting `text`: files restore under `dest` (default: the project root),
+	 *  commits replay into `repo` (the selected repository; default: `dest`'s). Nothing
+	 *  is written; `repos` take the `<repo>/` prefixes of a payload copied from several
+	 *  repositories.
+	 */
+	clipPastePreview: (text: string, dest: string | null, repo: string | null, adjustPaths: boolean, repos: string[], remaps: ClipPasteRemap[]) => typedError<ClipPastePreview, IdeError>(__TAURI_INVOKE("clip_paste_preview", { text, dest, repo, adjustPaths, repos, remaps })),
+	/**
+	 *  What the open preview `id`'s file `index` (of kind `action`) writes and what the
+	 *  destination holds now, for the dialog's content pane.
+	 */
+	clipPastePreviewFile: (id: number, action: string, index: number) => typedError<ClipPasteFileContent, IdeError>(__TAURI_INVOKE("clip_paste_preview_file", { id, action, index })),
 	/**  Absolute paths on the clipboard, empty when it holds no file list. */
 	clipboardFileList: () => typedError<string[], IdeError>(__TAURI_INVOKE("clipboard_file_list")),
 	/**  Whether the clipboard holds files: cheap, for the Paste item's enabled state. */
@@ -994,6 +1019,20 @@ export const commands = {
 	 */
 	gradlePublishedCatalog: (coordinates: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("gradle_published_catalog", { coordinates })),
 	gradleUnlinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("gradle_unlink_projects", { paths })),
+	graphAuthorStats: (repo: string | null) => typedError<GraphAuthorStat[], IdeError>(__TAURI_INVOKE("graph_author_stats", { repo })),
+	graphBisect: (repo: string | null, op: GraphBisectOp) => typedError<GraphBisectState, IdeError>(__TAURI_INVOKE("graph_bisect", { repo, op })),
+	graphBisectState: (repo: string | null) => typedError<GraphBisectState, IdeError>(__TAURI_INVOKE("graph_bisect_state", { repo })),
+	/**  Tag deletion and push, and a branch's upstream. */
+	graphRefOp: (repo: string | null, op: GraphRefOp) => typedError<null, IdeError>(__TAURI_INVOKE("graph_ref_op", { repo, op })),
+	graphReflog: (repo: string | null, reference: string, limit: number) => typedError<GraphReflogEntry[], IdeError>(__TAURI_INVOKE("graph_reflog", { repo, reference, limit })),
+	/**  Ahead and behind commit counts of `head` relative to `base`. */
+	graphRevCounts: (repo: string | null, base: string, head: string) => typedError<GraphRevCounts, IdeError>(__TAURI_INVOKE("graph_rev_counts", { repo, base, head })),
+	/**  Stash entries with the commit each records and the commit it was made on. */
+	graphStashes: (repo: string | null) => typedError<GraphStash[], IdeError>(__TAURI_INVOKE("graph_stashes", { repo })),
+	/**  Every file of `rev` (`git ls-tree -r`). */
+	graphTree: (repo: string | null, rev: string) => typedError<GraphTreeEntry[], IdeError>(__TAURI_INVOKE("graph_tree", { repo, rev })),
+	/**  Staged, unstaged, untracked and conflicted counts of `repo`'s working tree. */
+	graphWorkingState: (repo: string | null) => typedError<GraphWorkingState, IdeError>(__TAURI_INVOKE("graph_working_state", { repo })),
 	/**  Shows a GTK file chooser attached to `window`. `None` when the user cancels. */
 	gtkPickPaths: (options: GtkPickOptions) => typedError<IpcPath[] | null, IdeError>(__TAURI_INVOKE("gtk_pick_paths", { options })),
 	historyContent: (id: string) => typedError<string, IdeError>(__TAURI_INVOKE("history_content", { id })),
@@ -2915,6 +2954,8 @@ export const commands = {
 	windowGroupSelect: (label: string) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_select", { label })),
 	/**  Whether this window is in native full screen (on macOS, also a tab of a fullscreen group). */
 	windowIsFullscreen: () => __TAURI_INVOKE<boolean>("window_is_fullscreen"),
+	/**  This window is done with the launch it took: its project opened, failed to, or was cancelled. */
+	windowLaunchSettled: () => __TAURI_INVOKE<void>("window_launch_settled"),
 	/**  Opens an empty (welcome) window; returns its label. */
 	windowNew: () => typedError<string, IdeError>(__TAURI_INVOKE("window_new")),
 	/**
@@ -2971,6 +3012,12 @@ export const commands = {
 	 *  `files` then open in that project's editor.
 	 */
 	windowOpenProject: (path: string, newWindow: boolean, files: string[]) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_project", { path, newWindow, files })),
+	/**
+	 *  [`window_open_project`] into a new tab of this window's group ("Open project in: New tab");
+	 *  a plain new window when this window has no local project. Remote projects don't join tab
+	 *  groups: a group saves and restores local project paths only.
+	 */
+	windowOpenProjectTab: (path: string, files: string[]) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_project_tab", { path, files })),
 	/**  Projects open in project windows, in window order (title bar project widget). */
 	windowOpenProjects: () => typedError<OpenProject[], IdeError>(__TAURI_INVOKE("window_open_projects")),
 	/**
@@ -2984,6 +3031,11 @@ export const commands = {
 	 *  `background` (`#rrggbb`) paints a new window until its page has loaded.
 	 */
 	windowOpenSettings: (page: string | null, newProjects: boolean, background: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_settings", { page, newProjects, background })),
+	/**
+	 *  Whether this window records the project reopened on the next launch: `main` while it is
+	 *  open, then a window left when it closed (told by `openidea://session-owner`).
+	 */
+	windowOwnsSession: () => __TAURI_INVOKE<boolean>("window_owns_session"),
 	/**
 	 *  Signals that this window passed its close checks and waits for peers closing in the same
 	 *  batch/tab group so they hide together in one frame. Returns `false` if the batch was cancelled.
@@ -6322,10 +6374,14 @@ export type ChangelistState = {
 	files?: { [key in string]: string },
 };
 
-/**  A value for one streaming argument of a remote command (`data`: JSON text). */
+/**
+ *  A value for one streaming argument of a remote command (`data`: JSON text), or with `end`
+ *  (and no `data`) the notice that the argument gets no more values.
+ */
 export type ChannelFrame = {
 	id: number,
 	data: string,
+	end: boolean,
 };
 
 export type CheckStatus = "pending" | "success" | "failure" | "cancelled" | "skipped" | "neutral";
@@ -6432,6 +6488,334 @@ export type ClearCachesResult = {
 export type CliInstallation = {
 	path: IpcPath,
 	pathDirectory: IpcPath | null,
+};
+
+export type ClipBranchRestore = {
+	branch: string,
+	commits: number,
+};
+
+/**  A branch's commits as a `git format-patch` mbox. */
+export type ClipBranchSeries = {
+	text: string,
+	commits: number,
+	/**  The fork point the patches apply onto; `None`: the entire history (self-contained). */
+	base: string | null,
+};
+
+/**  Which uncommitted side a Commit tool window copy reads. */
+export type ClipChangeSide = 
+/**  Working tree and index together, as the change list shows them. */
+"working" | "staged" | "unstaged";
+
+/**
+ *  Version Control › ClipCode: what a ClipCode copy puts on the clipboard. The keys and
+ *  defaults are the ClipCode plugins' (IntelliJ `CopyFileContentSettings`, VS Code
+ *  `clipcode.*`), so the same payload comes out of either.
+ */
+export type ClipCodeSettings = {
+	/**  `$FILE_PATH` is replaced with the file's path. */
+	headerFormat?: string,
+	preText?: string,
+	/**  Non-empty: written after a `// clipcode-end` line. */
+	postText?: string,
+	addExtraLineBetweenFiles?: boolean,
+	/**  Larger files are copied as a "size exceeds limit" placeholder. */
+	maxFileSizeKB?: number,
+	/**  Non-text files (images, archives, Big5 or UTF-16 text) larger than this are not copied. */
+	maxNonTextFileSizeKB?: number,
+	showCopyNotification?: boolean,
+	useFilters?: boolean,
+	useIncludeFilters?: boolean,
+	useExcludeFilters?: boolean,
+	filterRules?: ClipFilterRule[],
+};
+
+export type ClipCopyResult = {
+	/**  The clipboard text. */
+	text: string,
+	/**  `files` or `commits`. */
+	mode: string,
+	files: number,
+	commits: number,
+	/**  UTF-16 code units, as ClipCode counts them. */
+	chars: number,
+	lines: number,
+	words: number,
+	tokens: number,
+	/**
+	 *  Raw size in bytes of the largest file whose content the payload carries
+	 *  (text content bytes; a non-text file carried as Base64 counts its raw bytes).
+	 */
+	largestFileBytes: number | null,
+	/**
+	 *  Files left out: unreadable, not UTF-8, over the size limit, or (commit
+	 *  mode) binary / symlink files whose change the replay cannot carry.
+	 */
+	skipped: number,
+	/**  Of `skipped`: over the size limit (copied as a placeholder). */
+	skippedSize: number,
+	/**  Of `skipped`: binary, not UTF-8 or unreadable. */
+	skippedUnreadable: number,
+	/**  Settings › ClipCode › "Show notification after copying". */
+	notify: boolean,
+	/**  Non-text files found (see [`ClipNonTextSummary`]). */
+	nonText: ClipNonTextSummary,
+	/**  Of `files`: non-text files carried as Base64 (`Include` only). */
+	nonTextCopied: number,
+	/**
+	 *  The first 10 files counted in `skippedUnreadable` that were unreadable, by payload path
+	 *  (files mode; commits mode names none).
+	 */
+	skippedUnreadablePaths: string[],
+	/**
+	 *  Of `skipped`: files whose name the payload cannot carry portably (a backslash, a double quote, a tab
+	 *  or another refused character), not unreadable ones.
+	 */
+	skippedUnportable: number,
+	/**  The first 10 of them by their real names (files mode). */
+	skippedUnportablePaths: string[],
+	/**  Of `skipped`: symlinks to a folder inside a copied folder, which are not followed. */
+	skippedSymlinkDirs: number,
+	/**  The first 10 of them (files mode). */
+	skippedSymlinkDirPaths: string[],
+};
+
+/**
+ *  What a copy takes. Paths are absolute; `paths` of a git source narrow it to
+ *  those files (empty: all of them).
+ */
+export type ClipCopySource = 
+/**  Files and folders as they are on disk (Project tool window). */
+{ kind: "files"; paths: string[] } | 
+/**  Uncommitted changes, labelled `[NEW]` / `[MODIFIED]` / `[DELETED]` / `[MOVED]`. */
+{ kind: "changes"; paths: string[]; side: ClipChangeSide } | 
+/**  The files a commit changed, at that commit. */
+{ kind: "commitFiles"; repo: string; rev: string; paths: string[] } | 
+/**  The files changed between two revisions (`base`..`tip` endpoints), at `tip`. */
+{ kind: "range"; repo: string; base: string; tip: string; paths: string[]; 
+/**  In PR views, spell files relative to a selected linked worktree. */
+repoRelative?: boolean } | 
+/**
+ *  The files changed between a root commit's empty base and `tip`, at `tip`
+ *  (a range whose oldest commit has no parent).
+ */
+{ kind: "rootRange"; repo: string; tip: string; paths: string[] } | 
+/**
+ *  The union of the files each of `revs` (newest first) changed, each read as of
+ *  the newest listed commit that touches it (`[DELETED]` when deleted there).
+ */
+{ kind: "commitList"; repo: string; revs: string[]; paths: string[] } | 
+/**  Commits for replay: `selected` must be one first-parent chain ending at `tip`. */
+{ kind: "commits"; repo: string; tip: string; selected: string[] } | 
+/**  The first-parent commits of `base`..`tip`, for replay (a pull request's commits). */
+{ kind: "commitRange"; repo: string; base: string; tip: string };
+
+/**
+ *  A ClipCode filter rule: `PATH` matches the path or a parent of it, `PATTERN` the file
+ *  name (`*` / `?` wildcards, else a regular expression).
+ */
+export type ClipFilterRule = {
+	/**  `PATH` | `PATTERN`. */
+	type?: string,
+	/**  `INCLUDE` | `EXCLUDE`. */
+	action?: string,
+	value?: string,
+	enabled?: boolean,
+};
+
+export type ClipNonTextFile = {
+	/**  The path as the payload spells it. */
+	path: string,
+	/**  Raw bytes. */
+	size: number | null,
+};
+
+/**
+ *  Whether a copy carries non-text files as Base64 (`docs/clipcode/non-text-files.md`).
+ *  A copy that finds some reports them in [`ClipCopyResult::non_text`]; the UI asks, then
+ *  copies again with `Include`. Never stored.
+ */
+export type ClipNonTextMode = 
+/**  Today's payload: non-text files are left out. */
+"exclude" | "include";
+
+/**  What the copy dialog shows. Under `Exclude` it is what `Include` would add. */
+export type ClipNonTextSummary = {
+	/**  Non-text files within the non-text limit. */
+	count: number,
+	/**  Σ raw size of those files. */
+	totalBytes: number | null,
+	/**  The payload size with them included. */
+	estimatedIncludeBytes: number | null,
+	/**  The first 10, in payload order. */
+	files: ClipNonTextFile[],
+	/**  Non-text files over the non-text limit: not copied either way. */
+	overLimitCount: number,
+	/**  Files over both per-file limits: never read, copied as size placeholders. */
+	unreadOverLimitCount: number,
+	/**  The larger per-file limit in bytes, which those files exceed. */
+	unreadLimitBytes: number | null,
+	/**  The estimate is over the whole-payload limit: `Include` would fail. */
+	exceedsPayloadCap: boolean,
+	/**  The `headerFormat` cannot be escaped: `Include` would write Base64 lines that read as file headers. */
+	headerCannotBeEscaped: boolean,
+};
+
+/**  A replayed commit that was not created because every file change of it was refused or skipped. */
+export type ClipNotCreated = {
+	/**  1-based position among the replayed commits. */
+	number: number,
+	/**  The commit message's first line. */
+	subject: string,
+	/**  A skip reason code, as in the preview rows (`NON_UTF8_TARGET`, ...). */
+	reason: string,
+};
+
+export type ClipPasteApply = {
+	id: number,
+	/**  Creates (by index) whose target exists and may be overwritten. */
+	overwrite: number[],
+	/**  Creates / deletes (by index) left out. */
+	uncheckedCreates: number[],
+	uncheckedDeletes: number[],
+	/**  Commit mode: replace files that exist in the destination. */
+	overwriteExisting: boolean,
+};
+
+/**  One file a file-mode paste would touch. */
+export type ClipPasteFile = {
+	/**  Index within its kind (creates / deletes), used to leave it out. */
+	index: number,
+	/**  Where it lands, relative to its destination root. */
+	path: string,
+	/**  The entry path as the payload spells it, which a [`ClipPasteRemap`] names (`None` for a deletion). */
+	source: string | null,
+	/**  Absolute target, when it resolves. */
+	target: string | null,
+	/**  `create`, `overwrite`, `delete` or `skip`. */
+	action: string,
+	/**  Why it is skipped (`skip` only). */
+	reason: string | null,
+	/**  A non-text file (`create` / `overwrite`): shown as "non-text file · size", never as text. */
+	nonText: ClipPasteNonText | null,
+};
+
+/**
+ *  One file of the open paste preview, for the dialog's content pane: what the
+ *  paste writes and what the destination holds now.
+ */
+export type ClipPasteFileContent = {
+	/**  The content the paste writes (`create` and `overwrite`). */
+	incoming: string | null,
+	/**  The destination's text now (`overwrite` and `delete`). */
+	current: string | null,
+	/**  Why `current` is missing although the file exists: binary, too large, unreadable. */
+	note: string | null,
+	/**
+	 *  Set for a non-text entry: the pane shows "non-text file · size" and whether the target is
+	 *  identical, with no content and no diff (`incoming` and `current` stay empty).
+	 */
+	nonText: ClipPasteNonText | null,
+};
+
+/**  A non-text entry of a paste preview. Its Base64 is never exposed. */
+export type ClipPasteNonText = {
+	/**  Raw bytes the paste writes. */
+	size: number | null,
+	/**  The target exists and already holds exactly these bytes: left unchanged, no overwrite needed. */
+	identical: boolean,
+};
+
+export type ClipPastePreview = {
+	/**  Hand back to `clip_paste_apply`. */
+	id: number,
+	/**  `files` or `commits`. */
+	mode: string,
+	/**  Where the paste lands (the repository for commits). */
+	destination: string,
+	files: ClipPasteFile[],
+	commits: ClipReplayCommit[],
+	/**  A restore base the files would better land under (`adjustPaths`). */
+	suggestion: string | null,
+	adjusted: boolean,
+};
+
+/**
+ *  A destination the user chose in the paste dialog: the payload entry `from` (its path as the payload
+ *  spells it, [`ClipPasteFile::source`]) lands at `to`, relative to the destination root, whatever
+ *  labels or the restore base say. Deletions have no source and stay where they resolve.
+ */
+export type ClipPasteRemap = {
+	from: string,
+	to: string,
+};
+
+export type ClipPasteResult = {
+	created: number,
+	overwritten: number,
+	deleted: number,
+	skipped: number,
+	/**  Commit ids the replay created, oldest first. */
+	commits: string[],
+	errors: string[],
+	/**  Commits the replay did not create, each with its reason as a code the UI words (never English text). */
+	notCreated: ClipNotCreated[],
+	/**  Non-text targets that already held the pasted bytes: not written. */
+	unchanged: number,
+	/**
+	 *  Non-text entries skipped because their Base64, size or SHA-256 did not verify (counted in
+	 *  `skipped`), by payload path.
+	 */
+	corruptNonText: string[],
+};
+
+export type ClipReplayCommit = {
+	message: string,
+	authorName: string,
+	authorEmail: string,
+	authorDate: string,
+	files: ClipReplayFile[],
+	/**  Why the replay stops at this commit, if it would. */
+	refused: string | null,
+};
+
+/**  One file of a replayed commit. */
+export type ClipReplayFile = {
+	path: string,
+	oldPath: string | null,
+	/**  `ADDED`, `MODIFIED`, `DELETED` or `RENAMED`. */
+	change: string,
+	/**  `WRITE`, `DELETE` or `SKIP`. */
+	action: string,
+	/**  The write replaces a file that exists in the destination. */
+	overwrites: boolean,
+	reason: string | null,
+	/**  Raw size of a non-text file this row writes (shown as "non-text file", never as a diff). */
+	nonTextSize: number | null,
+};
+
+/**  One row of the copy picker: a file, or a folder with what is below it. */
+export type ClipScanNode = {
+	path: string,
+	name: string,
+	dir: boolean,
+	/**  Raw bytes (a folder: every file below it). */
+	size: number | null,
+	/**  Files below a folder (1 for a file). */
+	files: number,
+	/**
+	 *  [`ide_clip::stats::estimate_tokens`] of the text content (0 for a non-text, oversized or
+	 *  collapsed entry): the copy notification's estimator without the headers.
+	 */
+	tokens: number | null,
+	/**  `cache` or `ignored`: unticked until the user ticks it. */
+	excluded: string | null,
+	/**  `overLimit` (over the text size limit: copied as a size placeholder) or `nonText`. */
+	flag: string | null,
+	/**  Listed without its children (a cache or ignored folder): scan it on its own to open it. */
+	collapsed: boolean,
+	children: ClipScanNode[],
 };
 
 /**  A window's answer to `ClipboardRequested`: its machine's clipboard. */
@@ -9374,7 +9758,9 @@ report?: PushReport | null } |
  */
 { type: "javaBuildProblems"; problems: string[] } | 
 /**  A remote backend of another OpenIDEA build still serves the project and refused to retire. */
-{ type: "remoteBackendBusy" };
+{ type: "remoteBackendBusy" } | 
+/**  A commit copy found nothing to copy: the selection changes no files. */
+{ type: "noNetChanges" };
 
 export type ErrorKind = "notFound" | "alreadyExists" | "permissionDenied" | "invalidInput" | 
 /**  The requested state is stale; the UI must use the current snapshot. */
@@ -10035,7 +10421,7 @@ export type GeneralSettings = {
 	closeWithoutWelcome?: boolean,
 	/**  When on, closing a window drops its saved editor tabs, so they are not restored next time. */
 	closeTabsWithWindow?: boolean,
-	/**  Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`. */
+	/**  Where Open… puts a project while one is open: `ask` | `new` | `tab` | `same` | `attach`. */
 	openProjectIn?: string,
 	/**  Initial folder of the Open / Clone dialogs; empty = the OS default. */
 	defaultProjectDirectory?: string,
@@ -10421,6 +10807,70 @@ export type GradleTask = {
 	/**  Lower-case group (`build`, `build setup`, `other`). */
 	group: string,
 	description: string | null,
+};
+
+export type GraphAuthorStat = {
+	name: string,
+	email: string,
+	commits: number,
+};
+
+export type GraphBisectOp = { op: "start"; bad: string; good: string } | { op: "good"; rev: string } | { op: "bad"; rev: string } | { op: "skip"; rev: string } | { op: "reset" };
+
+export type GraphBisectState = {
+	active: boolean,
+	/**  The commit git checked out for the next verdict. */
+	current: string | null,
+	/**  Set once git names the first bad commit. */
+	culprit: string | null,
+	/**  git's last message. */
+	output: string,
+};
+
+export type GraphRefOp = { op: "deleteTag"; name: string } | { op: "pushTag"; remote: string; name: string } | { op: "deleteRemoteTag"; remote: string; name: string } | { op: "setUpstream"; branch: string; upstream: string } | { op: "unsetUpstream"; branch: string };
+
+export type GraphReflogEntry = {
+	id: string,
+	/**  `HEAD@{0}`. */
+	selector: string,
+	/**  `commit: message`, `checkout: moving from a to b`… */
+	action: string,
+	timeMs: number | null,
+};
+
+/**  Ahead and behind commit counts of a head revision relative to a base revision. */
+export type GraphRevCounts = {
+	ahead: number,
+	behind: number,
+};
+
+/**  A stash entry with the commit it records and the commit it was made on. */
+export type GraphStash = {
+	index: number,
+	id: string,
+	/**  The commit HEAD pointed at when the stash was made. */
+	base: string,
+	message: string,
+	timeMs: number | null,
+};
+
+export type GraphTreeEntry = {
+	/**  Repository-relative, `/`-separated. */
+	path: string,
+	/**  `blob`, `commit` (submodule) or `tree`. */
+	kind: string,
+	/**  Bytes; null for submodules. */
+	size: number | null,
+};
+
+/**  Counts for the graph's uncommitted-changes row. */
+export type GraphWorkingState = {
+	staged: number,
+	unstaged: number,
+	untracked: number,
+	conflicted: number,
+	/**  Distinct paths, untracked ones included: a file with both staged and unstaged changes counts once. */
+	files: number,
 };
 
 export type GtkFilter = {
@@ -10944,8 +11394,8 @@ uiMode: string | null }) & { actions?: never; baseVersion?: never; body?: never;
  *  was rewritten by another program), which the editor only learns when it opens.
  */
 ({ type: "docEncoding"; doc: DocId; encoding: string; hasBom: boolean; 
-/**  A `LineEnding` in its serialized form: `lf`, `crLf` or `cr`. */
-lineEnding: string }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; done?: never; event?: never; files?: never; fraction?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  A serialized `LineEnding` (`lf`, `crLf` or `cr`); older remote servers omit it. */
+lineEnding: string | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; done?: never; event?: never; files?: never; fraction?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  Full replacement of diagnostics for one file from one producer. */
 ({ type: "diagnostics"; path: IpcPath; source: string; items: Diagnostic[] }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  Progress of a background task; `fraction` is `None` when indeterminate. */
@@ -11079,8 +11529,8 @@ uiMode: string | null }) & { actions?: never; baseVersion?: never; body?: never;
  *  was rewritten by another program), which the editor only learns when it opens.
  */
 ({ type: "docEncoding"; doc: DocId; encoding: string; hasBom: boolean; 
-/**  A `LineEnding` in its serialized form: `lf`, `crLf` or `cr`. */
-lineEnding: string }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; done?: never; event?: never; files?: never; fraction?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  A serialized `LineEnding` (`lf`, `crLf` or `cr`); older remote servers omit it. */
+lineEnding: string | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; done?: never; event?: never; files?: never; fraction?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  Full replacement of diagnostics for one file from one producer. */
 ({ type: "diagnostics"; path: IpcPath; source: string; items: Diagnostic[] }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  Progress of a background task; `fraction` is `None` when indeterminate. */
@@ -18465,6 +18915,8 @@ export type VcsRoot = {
 
 /**  Version Control (main page) and its sub-pages. */
 export type VcsSettings = {
+	/**  ClipCode clipboard copies (the ClipCode plugins' settings). */
+	clipCode?: ClipCodeSettings,
 	/**  Colour folders that contain changed files (project tree, tabs). */
 	showDirtyDirectories?: boolean,
 	createChangelistsAutomatically?: boolean,
