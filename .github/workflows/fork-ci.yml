@@ -608,7 +608,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100
         run: |
-          bad=$(gh api --paginate "$JOBS" --jq '.jobs[] | select(.name != "Fork CI passed") | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out" or .conclusion == "startup_failure") | "\(.name): \(.conclusion)"')
+          # GitHub's API can answer 5xx for minutes (HTTP 502 for ~10 min on 2026-12-04 turned a green run red).
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            bad=$(gh api --paginate "$JOBS" --jq '.jobs[] | select(.name != "Fork CI passed") | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out" or .conclusion == "startup_failure") | "\(.name): \(.conclusion)"') && break
+            [ "$i" -lt 10 ] || exit 1
+            sleep 60
+          done
           [ -z "$bad" ] || { echo "$bad"; exit 1; }
           echo "every job of attempt ${{ github.run_attempt }} succeeded or was skipped"
 
@@ -628,7 +633,12 @@ jobs:
         run: |
           set -euo pipefail
           repo="repos/$GITHUB_REPOSITORY"
-          jobs=$(gh api --paginate --slurp "$repo/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100")
+          # Same 5xx retry as the gate above.
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            jobs=$(gh api --paginate --slurp "$repo/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100") && break
+            [ "$i" -lt 10 ] || exit 1
+            sleep 60
+          done
           # The gate itself fails for a cancelled matrix leg, even when a sibling actually failed.
           results=$(jq '[.[].jobs[] | select(.name != "Fork CI passed" and .name != "Alert on red develop") | .conclusion]' <<< "$jobs")
           if jq -e 'any(.[]; . == "cancelled") and all(.[]; . == "cancelled" or . == "skipped" or . == "success")' <<< "$results" >/dev/null; then

@@ -19,14 +19,29 @@ allow_dispatch=false
 [ "${2:-}" != --allow-dispatch ] || allow_dispatch=true
 repo=${GITHUB_REPOSITORY:-audichuang/openidea}
 
-runs=$(gh api --paginate "repos/$repo/actions/workflows/fork-ci.yml/runs?head_sha=$sha&per_page=100" |
+# GitHub's API can answer 5xx for minutes (HTTP 502 for ~10 min on 2026-12-04, which failed a green
+# release check); retry those, pass every other error straight through.
+api() {
+  local err i out
+  err=$(mktemp)
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    # Buffered, so a page that failed mid --paginate is not printed twice.
+    if out=$(gh api "$@" 2>"$err"); then printf '%s\n' "$out"; rm -f "$err"; return 0; fi
+    grep -q 'HTTP 5[0-9][0-9]' "$err" && [ "$i" -lt 10 ] || break
+    echo "gh api $1: $(cat "$err"), retry $i" >&2
+    sleep "${FORK_CI_API_RETRY_SLEEP:-60}"
+  done
+  cat "$err" >&2; rm -f "$err"; return 1
+}
+
+runs=$(api --paginate "repos/$repo/actions/workflows/fork-ci.yml/runs?head_sha=$sha&per_page=100" |
   jq -r '.workflow_runs[] | [.id, .event, .head_branch, .status, (.conclusion // "-"), .run_attempt] | @tsv')
 [ -n "$runs" ] || { echo "no fork-ci.yml run for $sha"; exit 1; }
 
 # A 404 means the name is not a tag, so a branch; any other error must not pass for either answer.
 is_tag() {
   local out
-  out=$(gh api "repos/$repo/git/ref/tags/$1" 2>&1) && return 0
+  out=$(api "repos/$repo/git/ref/tags/$1" 2>&1) && return 0
   grep -q 'HTTP 404' <<< "$out" && return 1
   echo "gh api failed looking up tag $1: $out" >&2; exit 2
 }
@@ -34,7 +49,7 @@ is_tag() {
 evidence=""
 counter=0
 while IFS=$'\t' read -r id event branch status conclusion attempt; do
-  jobs=$(gh api --paginate "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100" |
+  jobs=$(api --paginate "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100" |
     jq -r '.jobs[] | [.name, (.conclusion // "-")] | @tsv')
   bad=$(awk -F'\t' '$2 == "failure" || $2 == "timed_out" { printf "%s%s: %s", sep, $1, $2; sep = ", " }' <<< "$jobs")
   note=""

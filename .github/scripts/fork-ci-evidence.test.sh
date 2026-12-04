@@ -9,6 +9,11 @@ mkdir -p "$t/bin"
 cat > "$t/bin/gh" <<'EOS'
 #!/bin/bash
 # runs.json: {"workflow_runs": [...]}; jobs-<run>-<attempt>.json: {"jobs": [...]}; tags.txt: tag names.
+# flaky: how many more calls answer HTTP 502 before the fake recovers.
+if [ -s "$FAKE/flaky" ]; then
+  n=$(cat "$FAKE/flaky")
+  if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$FAKE/flaky"; echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+fi
 case "$*" in
   *git/ref/tags/*)
     all="$*"; tag=${all##*/git/ref/tags/}
@@ -21,7 +26,7 @@ esac
 EOS
 chmod +x "$t/bin/gh"
 
-reset() { rm -f "$t"/*.json "$t/tags.txt"; touch "$t/tags.txt"; echo '{"workflow_runs":[]}' > "$t/runs.json"; }
+reset() { rm -f "$t"/*.json "$t/tags.txt" "$t/flaky"; touch "$t/tags.txt"; echo '{"workflow_runs":[]}' > "$t/runs.json"; }
 # run <id> <event> <branch> <status> <conclusion> <attempt>
 run() {
   jq --argjson i "$1" --arg e "$2" --arg b "$3" --arg s "$4" --arg c "$5" --argjson a "$6" \
@@ -42,7 +47,7 @@ green_but() { local j; GB=(); for j in "${GREEN[@]}"; do [ "${j%%=*}" = "${1%%=*
 check() {
   local label=$1 want=$2; shift 2
   local out rc=0
-  out=$(FAKE=$t PATH="$t/bin:$PATH" GITHUB_REPOSITORY=o/r bash "$script" abc "$@" 2>&1) || rc=$?
+  out=$(FAKE=$t PATH="$t/bin:$PATH" GITHUB_REPOSITORY=o/r FORK_CI_API_RETRY_SLEEP=0 bash "$script" abc "$@" 2>&1) || rc=$?
   if [ "$rc" != "$want" ]; then
     echo "FAIL $label: exit $rc (want $want)"; sed 's/^/    /' <<< "$out"; failed=1
   else
@@ -52,6 +57,9 @@ check() {
 
 reset; run 1 push rebase/v1 completed success 1; jobs 1 1 "${GREEN[@]}"
 check "full green rebase push run" 0
+
+reset; run 1 push rebase/v1 completed success 1; jobs 1 1 "${GREEN[@]}"; echo 3 > "$t/flaky"
+check "green run behind three HTTP 502 answers" 0
 
 reset; run 1 push develop completed success 1
 jobs 1 1 "Scope=success" "Clippy (ubuntu-latest)=skipped" "Rust tests (windows-latest 1/3)=skipped" "Fork CI passed=success"
