@@ -152,6 +152,7 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
      - 例外：**上游從沒跑到的新測試**。OB..NB 新增的測試，上游在 NB 那個平台的 job 停在編譯錯誤、沒跑到測試，第一次在 fork CI 跑到就紅：修正只改測試怎麼組路徑、其他平台的期望值逐位元組不變、紅的平台的期望值有程式依據時，算修測試，不算放寬斷言（v0.1.53 上游 Windows job 全停在編譯錯誤，#530）。第 3 點的獨立審查者與第 4 點的 Codex 只拿上游 run id 與修正 commit，逐條核對。
      - 例外：**照上游拿掉 fork 舊版本時一起刪的測試**。第 3b 步第 5 點「上游功能的 finding／只是做法不同」要 fork 的舊版本與它的測試一起拿掉：被刪的測試只鎖住同一個 commit 刪掉的 fork 程式（多半是上游新行為的反面），NT 上線的程式沒有失去覆蓋時，不算刪測試（12-01 拿掉 fork 8205b25b8 的迴圈與 `logOptionsTabs.test.ts`，讓上游 6931 的分頁各自選項生效，#615）。第 3 點的獨立審查者只拿那個 commit 逐項核對。
      - 例外：**和上游重複的測試**。上游在同一個檔加了和 fork 同名、內容逐位元組相同的測試（編不過）：刪掉 fork 那份不算刪測試，上游那份保留。第 3 點的獨立審查者用兩邊的原文核對逐位元組相同（11-30 先刪後為了這條改名補回，留了兩份一樣的測試）。
+     - 例外：**上游新測試斷言了 fork 早已改掉的行為**。OB..NB 新增的測試期望上游行為，而 fork 在 OT 上就是另一種行為、FORK.md 有那條 standing decision：只把被 fork 改掉的那一項換成 fork 的行為、同樣嚴格（例如 `docSave` 換成 `docAutosave` 並斷言沒有 `docSave`），不改成較寬的比較，不算放寬斷言。fork 自己的測試補上上游同一批改動新增的參數、改法和上游對自己同類測試相同的，也算這一類（v0.1.55 commitFormat 的 Ruff 測試與 `openTarget`，#559）。第 3 點的獨立審查者拿 FORK.md 那條決定、OT 上同一行為的 `檔案:行` 與修正 commit 逐條核對；FORK.md 沒記載的行為不適用，照上游。
 2. **對帳腳本**：同一個 Bash 呼叫裡取出並執行，取不到或是空檔就交人：
    ```sh
    AUDIT=$MAIN/.rebase-review/rebase-audit.py
@@ -185,7 +186,7 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
 
      動作：`gh issue create -R audichuang/openidea` 開 fork issue（現象、原因、影響、修法、來源 PR），issue 編號寫進 self-reviewed 留言、release notes 的「已知問題」和第 7 步的細節。不算剩下的 finding，不擋，也不用為它再審一輪（v0.1.48 的 #350：外掛讀剪貼簿在檔案加文字的混合格式下只拿到檔名；沒有這個出口時整輪交人）。
 
-   - **上游功能的 finding**：根源完全在新基底（OB..NB 新增或改寫的程式），fork 的程式沒參與（不是解衝突、fork 修正或 fork hunk 接錯上游造成的）。不交人、不擋、不替上游修：開 fork issue 列已知問題（現象、NB 的 `檔案:行`、上游 PR 候選），編號寫進 self-reviewed 留言、release notes 的「已知問題」與第 7 步細節，候選表標上游 PR 候選。你裝官方版也會遇到同一個 bug。
+   - **上游功能的 finding**：根源完全在新基底（OB..NB 新增或改寫的程式），fork 的程式沒參與（不是解衝突、fork 修正或 fork hunk 接錯上游造成的）。不交人、不擋、不替上游修：開 fork issue 列已知問題（現象、NB 的 `檔案:行`、上游 PR 候選），編號寫進 self-reviewed 留言、release notes 的「已知問題」與第 7 步細節，候選表標上游 PR 候選。你裝官方版也會遇到同一個 bug。審查者或 Codex 評 high、也已重現，只要不是下一點的資料遺失就照這裡列已知問題、不交人：上面「已知問題」那條「沒有評為 high」不適用於這一類（v0.1.57 One-shot 自我接續被清掉，#750、#751）。
      - 例外：資料遺失。finding 指向資料遺失時先在 NB 的程式上用測試、腳本或實機嘗試重現（#726 的 Cut 就是讀程式發現、用腳本重現），重現不出來才照上面列已知問題（審查者讀程式的推論不算，FORK.md 2026-11-29 的 standing decision，#729）。重現出來：照 v0.1.49 的 #397 加一個 fork 開關把那個入口關掉或維持 OT 行為（上游程式與測試保留，測試裡把開關打開照跑，另加一個 fork 測試斷言預設）。開關是修正 commit（回第 2、3 步再從第 1 點重審；落在保留路徑照第 1 點交人），issue 寫上游修好後怎麼打開，release notes 寫「上游 #… 的〇〇暫時關閉」。
      - 上游換掉 OT 上的行為、只是做法不同：照上游，fork 的舊版本與它的測試一起拿掉（2026-11-29 的 standing decision）。換掉的入口讓 fork 功能（ClipCode、Git Graph、視窗 Tab、更新器或 FORK.md 標為 the user's call 的客製化）消失的是回歸，照「其餘 finding」修。
      - 牽涉的程式在 OT 就有、只是新功能讓它比較容易碰到（v0.1.49 存檔途中打字被清 dirty，#398）：照「既有問題」，開 issue。

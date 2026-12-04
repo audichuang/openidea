@@ -346,6 +346,11 @@ jobs:
           bash .github/scripts/fork-ci-evidence.sh "$GITHUB_SHA"
           main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           test "$main_sha" = "$GITHUB_SHA" || { echo "::error::$TAG ($GITHUB_SHA) is no longer fork main ($main_sha)."; exit 1; }
+          # Why: a stuck fork.N run released late on the same sha as a newer fork.N+1 passes the main check (#620).
+          latest=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null || true)
+          if [ -n "$latest" ] && [ "$latest" != "$TAG" ] && [ "$(printf '%s\n%s\n' "$TAG" "$latest" | sort -V | tail -1)" = "$latest" ]; then
+            echo "::error::$latest is already the latest release; $TAG would replace it with an older one."; exit 1
+          fi
       - name: Publish the GitHub Release
         # A dry run stops after checking the assets and latest.json.
         if: needs.plan.outputs.mode == 'release'

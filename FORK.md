@@ -1,6 +1,6 @@
 # Maintaining this fork
 
-Personal fork of OpenIDEA (`audichuang/openidea`, remote `fork`; upstream `l0ng-ai/openidea`, remote `origin`). Fork-only code lives in fork-owned files where possible; upstream files carry the smallest diff that wires it in. Read this before rebasing, before merging fork work into `develop`, and before releasing. `AGENTS.md`, `CLAUDE.md`, `.agents/` and `.claude/` are fork-owned (upstream removed them in `fd959cc87`, v0.1.52, and re-added its own AGENTS.md and `pr`/`verify` skills in `9443517d1`): on a conflict keep the fork's files and do not take upstream's `pr`/`verify` skills.
+Personal fork of OpenIDEA (`audichuang/openidea`, remote `fork`; upstream `l0ng-ai/openidea`, remote `origin`). Fork-only code lives in fork-owned files where possible; upstream files carry the smallest diff that wires it in. Read this before rebasing, before merging fork work into `develop`, and before releasing. `AGENTS.md`, `CLAUDE.md`, `.agents/` and `.claude/` are fork-owned (upstream removed them in `fd959cc87`, v0.1.52, and re-added its own AGENTS.md and `pr`/`verify` skills in `9443517d1`): on a conflict keep the fork's files, and do not take upstream's skills (`pr`, `verify` or any it adds later) unless the user asks for one.
 
 ## Terms
 
