@@ -197,6 +197,27 @@ describe("validateWorkflow", () => {
     expect(validateWorkflow({ debugger: { cpp } }).debugger.cpp).toEqual(cpp);
   });
 
+  it("defaults ClipCode per-file limits to 30 MB and ignores removed file-count keys", () => {
+    expect(DEFAULT_WORKFLOW.vcs.clipCode.maxFileSizeKB).toBe(30_720);
+    expect(DEFAULT_WORKFLOW.vcs.clipCode.maxNonTextFileSizeKB).toBe(30_720);
+    expect("setMaxFileCount" in DEFAULT_WORKFLOW.vcs.clipCode).toBe(false);
+    expect("fileCountLimit" in DEFAULT_WORKFLOW.vcs.clipCode).toBe(false);
+    const loaded = validateWorkflow({
+      vcs: {
+        clipCode: {
+          setMaxFileCount: true,
+          fileCountLimit: 10,
+          maxFileSizeKB: 1024,
+          maxNonTextFileSizeKB: 4096,
+        },
+      },
+    }).vcs.clipCode;
+    expect(loaded.maxFileSizeKB).toBe(1024);
+    expect(loaded.maxNonTextFileSizeKB).toBe(4096);
+    expect("setMaxFileCount" in loaded).toBe(false);
+    expect("fileCountLimit" in loaded).toBe(false);
+  });
+
   it("falls back to defaults for missing or malformed values", () => {
     expect(validateWorkflow(undefined)).toEqual(DEFAULT_WORKFLOW);
     const v = validateWorkflow({

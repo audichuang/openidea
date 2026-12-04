@@ -107,7 +107,7 @@ pub(crate) fn log_users(r: &Repo, git_dir: &std::path::Path) -> IdeResult<Vec<St
         if lost.is_ok_and(|out| out.stdout_str().trim() == "0") {
             let added = cli::run(
                 root,
-                &["log", "--format=%an <%ae>", "--stdin"],
+                &[cli::UTF8_LOG_OUTPUT[0], cli::UTF8_LOG_OUTPUT[1], "log", "--format=%an <%ae>", "--stdin"],
                 Some(format!("{new}--not\n{old}").as_bytes()),
             )?;
             add_users(&added.stdout_str(), &mut old_users);
@@ -122,7 +122,7 @@ pub(crate) fn log_users(r: &Repo, git_dir: &std::path::Path) -> IdeResult<Vec<St
             if !tips.is_empty() {
                 let stdin: String = tips.iter().map(|tip| format!("{tip}\n")).collect();
                 add_users(
-                    &cli::run(root, &["log", "--format=%an <%ae>", "--stdin"], Some(stdin.as_bytes()))?.stdout_str(),
+                    &cli::run(root, &[cli::UTF8_LOG_OUTPUT[0], cli::UTF8_LOG_OUTPUT[1], "log", "--format=%an <%ae>", "--stdin"], Some(stdin.as_bytes()))?.stdout_str(),
                     &mut all,
                 );
             }

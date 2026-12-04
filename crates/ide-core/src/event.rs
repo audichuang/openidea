@@ -205,8 +205,8 @@ pub enum IdeEvent {
         doc: DocId,
         encoding: String,
         has_bom: bool,
-        /// A `LineEnding` in its serialized form: `lf`, `crLf` or `cr`.
-        line_ending: String,
+        /// A serialized `LineEnding` (`lf`, `crLf` or `cr`); older remote servers omit it.
+        line_ending: Option<String>,
     },
     /// An open file was made read-only or writable outside the IDE (`chmod`, a VCS sync), which
     /// the editor only reads when it opens the file.
@@ -641,6 +641,16 @@ impl EventSink for NullSink {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn legacy_doc_encoding_is_forwarded_without_a_line_ending() {
+        let legacy = json!({"type": "docEncoding", "doc": 7, "encoding": "utf-16le", "hasBom": true});
+        let event: IdeEvent = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            json!({"type": "docEncoding", "doc": 7, "encoding": "utf-16le", "hasBom": true, "lineEnding": null})
+        );
+    }
 
     #[test]
     fn jvm_backend_events_json_shape() {
