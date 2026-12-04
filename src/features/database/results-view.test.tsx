@@ -1275,6 +1275,7 @@ describe("result tab reuse (IDEA: new results replace the console's unpinned tab
               args.onChannel.onmessage({
                 id: onProgress!.$channel,
                 data: JSON.stringify({ type: "started", index: 0 }),
+                end: false,
               });
             if (stopped) await new Promise<void>((resolve) => (failStream = resolve));
             throw { kind: "protocol", message: "command db_execute_stream is not available remotely", data: null };
@@ -1289,7 +1290,8 @@ describe("result tab reuse (IDEA: new results replace the console's unpinned tab
           );
         },
       );
-      vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+      // The fork releases a remote call's channels when the session ends (unregisterCallback).
+      vi.stubGlobal("__TAURI_INTERNALS__", { invoke, unregisterCallback: vi.fn() });
       enableRemote({
         target: { kind: "wsl", distro: "Ubuntu" },
         root: "/remote",
