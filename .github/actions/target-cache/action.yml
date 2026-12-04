@@ -42,7 +42,8 @@ runs:
         # Why: actions/cache packs with Git's GNU tar on Windows, 12.7 min for a 47 GB target against
         # 2.4 min for the system bsdtar (#790), so Windows caches one archive packed here instead.
         if [[ "$RUNNER_OS" == Windows ]]; then
-          echo "archive=$(cygpath -m "$(dirname "$PWD")")/target-cache.tzst" >> "$GITHUB_OUTPUT"
+          parent=$(cygpath -m "$(dirname "$PWD")")
+          echo "archive=${parent%/}/target-cache.tzst" >> "$GITHUB_OUTPUT"
         fi
         if [[ "$RESTORE_PREVIOUS_WEEK" == true ]]; then
           previous_week=$(date -u -d '7 days ago' +%G-%V 2>/dev/null || date -u -v-7d +%G-%V)
