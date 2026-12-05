@@ -4,7 +4,12 @@
  * workbench events it subscribed to (`events.subscribe`), reported in
  * batches.
  */
-import { readClipboardPlainText, readClipboardPng, readClipboardText, writeClipboardText } from "@/platform/clipboard";
+import {
+  readClipboardPng,
+  readClipboardText,
+  readClipboardTextWithFiles,
+  writeClipboardText,
+} from "@/platform/clipboard";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
 import { providePluginTestParser, providePluginTestSelector } from "@/workbench/contributions";
 import {
@@ -643,11 +648,11 @@ async function answerCommit(requestId: string, request: CommitRequest) {
  * sent as an empty clipboard.
  */
 /**
- * The clipboard's text for a plugin. The app's native read reports copied files as no text (its paste
- * callers read the file list then); the system's text for files is their names, so give those.
+ * The clipboard's text for a plugin, including text an app wrote beside file URLs, which the paste
+ * read hides on macOS. Copied files give their names, as the system's text does.
  */
 async function pluginClipboardText(): Promise<string> {
-  const text = await readClipboardPlainText();
+  const text = await readClipboardTextWithFiles();
   if (text || !isTauri()) return text;
   return readClipboardText(undefined, (paths) => paths.map(basename).join("\n"));
 }

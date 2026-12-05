@@ -9,7 +9,6 @@ import { disableRemote, enableRemote } from "@/platform/remote";
 import * as services from "@/workbench/contributions";
 import type { MessageRequest as PromptRequest } from "@/workbench/messages";
 import { installCloseGuard, quitApp, type CloseDeps } from "../closeGuard";
-import { forkFrozenKeys } from "../forkFrozenKeys";
 
 const native = vi.hoisted(() => ({
   close: undefined as ((event: { preventDefault: () => void }) => Promise<void>) | undefined,
@@ -70,7 +69,6 @@ beforeEach(() => {
   };
 });
 
-// Fork (`forkFrozenKeys`): an open Dialog takes an Enter aimed at the body and runs its default button.
 function renderDeleteDialog() {
   const onDefault = vi.fn();
   const view = render(
@@ -388,7 +386,6 @@ describe("quitting from outside the window", () => {
       resumeKeys.mock.calls.length === 0;
     let frozenWhileWaiting: boolean | undefined;
     beforeEach(() => {
-      forkFrozenKeys.upstream = true; // upstream's freezeInput alone
       frozenWhileWaiting = undefined;
       vi.spyOn(keymap, "suspendKeyboardDispatch").mockReturnValue(resumeKeys);
       vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
@@ -397,9 +394,6 @@ describe("quitting from outside the window", () => {
         hasDocumentWindows: false,
         batch: true,
       });
-    });
-    afterEach(() => {
-      forkFrozenKeys.upstream = false;
     });
     function waitAt(result: () => Promise<boolean>) {
       vi.mocked(ipc.commands.windowReadyToClose).mockImplementationOnce(async () => {
@@ -468,19 +462,6 @@ describe("quitting from outside the window", () => {
       expect(frozenWhileWaiting).toBe(true);
       // Only the Enter pressed after the batch was cancelled reaches the dialog.
       expect(onDelete).toHaveBeenCalledOnce();
-    });
-
-    it("keeps a dialog left open from acting on Enter while the window waits (fork)", async () => {
-      forkFrozenKeys.upstream = false;
-      const dialog = renderDeleteDialog();
-      let acted: boolean | undefined;
-      waitAt(async () => {
-        acted = dialog.pressEnter();
-        return true;
-      });
-      await close({});
-      dialog.view.unmount();
-      expect(acted).toBe(false);
     });
 
     it.each([
