@@ -146,7 +146,7 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
        - fork 的 job 重跑一次（第 3 步）後仍紅。
        - fork 失敗的測試全都在上游那個 job 的失敗清單裡，而且失敗位置或訊息主體相同，只有名字相同不算。fork 多紅一個，就照「其餘 finding」修或交人：fork 自己弄壞的不能躲在上游的紅後面。
        - 是測試失敗。編不過、job 沒跑起來、逾時被取消都不算。
-       - filter 只寫完整測試名（nextest `test(=…)`、Playwright 的 spec 與標題），只套在紅的那個平台的 job。註解寫上游（或對照分支）run 的連結與拿掉條件（上游修好後），並開 issue 或在 #252 留言（測試名、兩邊 run、失敗訊息）。
+       - filter 只寫完整測試名（nextest `test(=…)`、Playwright 的 spec 與標題），只套在紅的那個平台的 job。註解寫上游（或對照分支）run 的連結與拿掉條件（上游修好後），並開 issue 或在當時追蹤 CI 排除的 issue 留言（12-05 是 #813；測試名、兩邊 run、失敗訊息）。
 
        第 3 點的獨立審查者另外核對這項：只給它 fork 與上游（或對照分支）的兩個 run id，以及 filter 的 diff，不給你整理的清單；請它確認上面每一條。不成立就交人。PR 留言、release notes 與 Bark 寫「N 個上游也紅的測試已加 filter（#…）」。
 
@@ -186,12 +186,12 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
 
      證據要是觀察得到的：測試或實測輸出、量測數字、OT 與 NT 上同一個操作的對照，或讀到的程式路徑（`檔案:行`）。「使用者不用這個功能」不能當任何一條的證據；唯一的具名情況是只在遠端開發（`openidea-server`）才會走到的路徑：使用者沒有在用遠端開發，這只能說明「不擋使用」，「不是回歸」等其他各條仍要各自的證據（11-30 的 #594 只寫了使用者不用遠端）。說「不卡住 UI」而 finding 牽涉大量資料（上萬個 commit、大檔）時，要附量測或有上限的程式依據（#593 沒量測）。缺證據就去量、去讀，量不到才照其餘 finding 處理，不是直接交人。
 
-     動作：`gh issue create -R audichuang/openidea` 開 fork issue（現象、原因、影響、修法、來源 PR），issue 編號寫進 self-reviewed 留言、release notes 的「已知問題」和第 7 步的細節。不算剩下的 finding，不擋，也不用為它再審一輪（v0.1.48 的 #350：外掛讀剪貼簿在檔案加文字的混合格式下只拿到檔名；沒有這個出口時整輪交人）。
+     動作：在已知問題總表 #823 的表格加一列（現象、`檔案:行`、影響、修法、來源 PR），不另開 issue：`gh issue view 823 -R audichuang/openidea --json body --jq .body` 存檔、加列，再 `gh issue edit 823 -R audichuang/openidea --body-file <檔>`；`#823` 寫進 self-reviewed 留言、release notes 的「已知問題」和第 7 步的細節。不算剩下的 finding，不擋，也不用為它再審一輪（v0.1.48 的 #350：外掛讀剪貼簿在檔案加文字的混合格式下只拿到檔名；沒有這個出口時整輪交人）。
 
-   - **上游功能的 finding**：根源完全在新基底（OB..NB 新增或改寫的程式），fork 的程式沒參與（不是解衝突、fork 修正或 fork hunk 接錯上游造成的）。不交人、不擋、不替上游修：開 fork issue 列已知問題（現象、NB 的 `檔案:行`、上游 PR 候選），編號寫進 self-reviewed 留言、release notes 的「已知問題」與第 7 步細節，候選表標上游 PR 候選。你裝官方版也會遇到同一個 bug。審查者或 Codex 評 high 時，只要在 NB（不含 fork commit）上重現、不是下一點的資料遺失，而且上面「已知問題」的其他各條（不是回歸、不當機、不卡 UI、不放寬安全、不在保留路徑）都成立，也照這裡列已知問題、不交人：只豁免「沒有評為 high」那一條（v0.1.57 純新增的 One-shot 自我接續被清掉，#750、#751）。安全問題不開公開 issue，照 FORK.md 走上游 private advisory。
+   - **上游功能的 finding**：根源完全在新基底（OB..NB 新增或改寫的程式），fork 的程式沒參與（不是解衝突、fork 修正或 fork hunk 接錯上游造成的）。不交人、不擋、不替上游修：照上一條在 #823 加一列（現象、NB 的 `檔案:行`、上游 PR 候選），`#823` 寫進 self-reviewed 留言、release notes 的「已知問題」與第 7 步細節，候選表標上游 PR 候選。你裝官方版也會遇到同一個 bug。審查者或 Codex 評 high 時，只要在 NB（不含 fork commit）上重現、不是下一點的資料遺失，而且上面「已知問題」的其他各條（不是回歸、不當機、不卡 UI、不放寬安全、不在保留路徑）都成立，也照這裡列已知問題、不交人：只豁免「沒有評為 high」那一條（v0.1.57 純新增的 One-shot 自我接續被清掉，#750、#751）。安全問題不開公開 issue，照 FORK.md 走上游 private advisory。
      - 例外：資料遺失。finding 指向資料遺失時先在 NB 的程式上用測試、腳本或實機嘗試重現（#726 的 Cut 就是讀程式發現、用腳本重現），重現不出來才照上面列已知問題（審查者讀程式的推論不算，FORK.md 2026-11-29 的 standing decision，#729）。重現出來：照 v0.1.49 的 #397 加一個 fork 開關把那個入口關掉或維持 OT 行為（上游程式與測試保留，測試裡把開關打開照跑，另加一個 fork 測試斷言預設）。開關是修正 commit（回第 2、3 步再從第 1 點重審；落在保留路徑照第 1 點交人），issue 寫上游修好後怎麼打開，release notes 寫「上游 #… 的〇〇暫時關閉」。
      - 上游換掉 OT 上的行為、只是做法不同：照上游，fork 的舊版本與它的測試一起拿掉（2026-11-29 的 standing decision）。換掉的入口讓 fork 功能（ClipCode、Git Graph、視窗 Tab、更新器或 FORK.md 標為 the user's call 的客製化）消失的是回歸，照「其餘 finding」修。
-     - 牽涉的程式在 OT 就有、只是新功能讓它比較容易碰到（v0.1.49 存檔途中打字被清 dirty，#398）：照「既有問題」，開 issue。
+     - 牽涉的程式在 OT 就有、只是新功能讓它比較容易碰到（v0.1.49 存檔途中打字被清 dirty，#398）：照「既有問題」，在 #823 加一列。
 
    - **其餘 finding**：能用證據證明不成立的，寫進留言駁回；成立的就修（修正 commit），照第 3 步「推送節奏」推上去；這一輪三者都裁定完後，對最新 NT 從本步**第 1 點**開下一輪（上面「一輪的單位」）。修正 commit 也可能碰到保留路徑，所以要從第 1 點開始。
    - **輪數上限**：為審查 finding 修正後開的下一輪算新的一輪（只為第 2、3 步的紅而重審的不算，見「一輪的單位」）。第二輪是最後一輪；第二輪的修正含上游功能的開關時，可再開第三輪，第三輪是上限，不開第四輪（v0.1.50 的 #440）。最後一輪的 finding 不再修（例外見「輪中的修正」），照上面的分類出口處理：符合已知問題其餘各條、只差「根治要動結構」（幾行修得掉）的，也照已知問題開 issue，不為它交人（v0.1.53、v0.1.54 的 #530：同一機制每輪找到新路徑，不擋使用的 finding 讓整輪交人）。
@@ -270,7 +270,7 @@ osascript -e "tell application \"System Events\" to tell (first process whose un
      - 選單列在全螢幕顯示（要改全域 `defaults`，排程不改）
      - 瀏海螢幕
      - 寬視窗存檔加入全螢幕群組（#71）
-     - tab 拖曳排序、Move Tab to New Window（全螢幕群組裡移出的視窗退不出全螢幕是既有問題 #352；要加測就放在 f 之後，不然 f 的狀態會亂掉）
+     - tab 拖曳排序、Move Tab to New Window（全螢幕群組裡移出的視窗退不出全螢幕的 #352 在 v0.1.57-fork.4 已不重現；要加測就放在 f 之後，不然 f 的狀態會亂掉）
      - 關 tab、關整組與未存檔提示（#194、#207、#209）
      - 重啟後還原群組
 
