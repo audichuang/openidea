@@ -708,6 +708,40 @@ describe("Git Log branches pane with several repositories", () => {
     ]);
   });
 
+  it.each([
+    ["Update Selected", "vcs.log.branches.update"],
+    ["Delete Branch", "vcs.log.branches.delete"],
+  ])(
+    "%s on the toolbar acts in the current repository when only a branch filter highlights two rows",
+    async (button, action) => {
+      repoData.branches = {
+        "/p/a": [b("main", { current: true }), b("dev", { upstream: "origin/dev" })],
+        "/p/b": [b("main", { current: true }), b("dev", { upstream: "origin/dev" })],
+      };
+      render(<BranchesPanel />);
+      fireEvent.click(screen.getByRole("button", { name: "Group by Repository" }));
+      act(() => useGitLog.setState({ filters: { ...emptyFilters(), branches: ["dev"] } }));
+      const rows = await screen.findAllByText("dev");
+      for (const row of rows) expect(row.closest("[data-row]")).toHaveAttribute("aria-selected", "true");
+      const toolbar = () => screen.getByRole("button", { name: button });
+      const repos = () => (execute.mock.lastCall![1] as { repo?: string }[]).map((t) => t.repo);
+
+      execute.mockClear();
+      fireEvent.click(toolbar());
+      expect(execute).toHaveBeenLastCalledWith(action, expect.anything());
+      expect(repos()).toEqual(["/p/a"]);
+
+      fireEvent.mouseDown(rows[1]!);
+      fireEvent.mouseUp(rows[1]!);
+      fireEvent.click(toolbar());
+      expect(repos()).toEqual(["/p/b"]);
+
+      fireEvent.mouseDown(rows[0]!, cmd());
+      fireEvent.click(toolbar());
+      expect(repos()).toEqual(["/p/a", "/p/b"]);
+    },
+  );
+
   it("shares repository grouping between open branch panels", async () => {
     render(
       <>

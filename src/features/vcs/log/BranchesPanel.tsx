@@ -332,11 +332,13 @@ export function BranchesPanel() {
     walk(allRoots);
     return out;
   }, [allRoots, scopedRepo]);
-  const targets = useMemo(
-    (): BranchTarget[] =>
-      refs.filter((r) => selected.has(r.key)).map(({ ref, branch, repo }) => ({ ref, branch, repo })),
-    [refs, selected],
-  );
+  const targets = useMemo((): BranchTarget[] => {
+    const picked = refs.filter((r) => selected.has(r.key)).map(({ ref, branch, repo }) => ({ ref, branch, repo }));
+    // A filter highlights its branch in each repository's group; without an explicit selection the
+    // toolbar acts only in the current repository, never in all of them (a merged row stays whole).
+    if (manualSelection || merged || new Set(picked.map((t) => t.repo)).size < 2) return picked;
+    return picked.filter((t) => t.repo === currentRepository);
+  }, [refs, selected, manualSelection, merged, currentRepository]);
   useEffect(() => {
     if (!active) return;
     useBranchesPane.setState({ selected: targets });
@@ -510,7 +512,7 @@ export function BranchesPanel() {
           }}
           onActivate={(n) => {
             if (!n.ref) return;
-            const activated = selected.has(n.key) ? targets : expand(n, scopedRepo);
+            const activated = manualSelection?.has(n.key) ? targets : expand(n, scopedRepo);
             const branchTargets = activated.map(({ ref, repo }) => ({ ref, repo }));
             setLogFilters({
               branches: [...new Set(branchTargets.map(({ ref }) => ref))],
