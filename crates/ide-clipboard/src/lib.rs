@@ -70,6 +70,13 @@ pub fn text() -> Option<String> {
     imp::text()
 }
 
+/// The clipboard's plain text also while it holds a file list, which [`text`] hides: Finder's file
+/// names, or the text an app wrote beside its file URLs. For plugins asking for text. Main thread.
+#[cfg(target_os = "macos")]
+pub fn text_with_files() -> Option<String> {
+    imp::text_with_files()
+}
+
 /// The clipboard's image as PNG bytes, None when it holds none. Call on the main
 /// thread on macOS.
 #[cfg(any(windows, target_os = "macos"))]
@@ -716,6 +723,10 @@ mod imp {
         if has_files() {
             return Some(String::new());
         }
+        text_with_files()
+    }
+
+    pub fn text_with_files() -> Option<String> {
         debug_assert!(MainThreadMarker::new().is_some(), "NSPasteboard access requires the main thread");
         autoreleasepool(|_| {
             let board = NSPasteboard::generalPasteboard();

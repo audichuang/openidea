@@ -142,12 +142,33 @@ describe("clipboard reads for a plugin command", () => {
 
   it("gives the names of copied files as the text, as the system's text holds them", async () => {
     vi.stubGlobal("__TAURI_INTERNALS__", {});
-    vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: "" });
-    vi.spyOn(commands, "clipboardFileList").mockResolvedValue({ status: "ok", data: ["/p/a b.txt", "/p/src"] });
+    // Finder's text: display names (a hidden extension dropped), `\r`-separated.
+    vi.spyOn(commands, "clipboardTextWithFiles").mockResolvedValue({ status: "ok", data: "a b.txt\rnotes\rsrc" });
+    vi.spyOn(commands, "clipboardFileList").mockResolvedValue({
+      status: "ok",
+      data: ["/p/a b.txt", "/p/notes.md", "/p/src"],
+    });
     vi.spyOn(commands, "clipboardImage").mockResolvedValue({ status: "ok", data: null });
     request("6");
     await vi.waitFor(() =>
-      expect(answerClipboard).toHaveBeenCalledWith("6", { kind: "content", text: "a b.txt\nsrc", png: null }),
+      expect(answerClipboard).toHaveBeenCalledWith("6", {
+        kind: "content",
+        text: "a b.txt\nnotes.md\nsrc",
+        png: null,
+      }),
+    );
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("gives the text an app wrote beside file URLs, which a paste skips for the files", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    vi.spyOn(commands, "clipboardTextWithFiles").mockResolvedValue({ status: "ok", data: "fixture note" });
+    vi.spyOn(commands, "clipboardFileList").mockResolvedValue({ status: "ok", data: ["/p/file.txt"] });
+    vi.spyOn(commands, "clipboardImage").mockResolvedValue({ status: "ok", data: null });
+    request("7");
+    await vi.waitFor(() =>
+      expect(answerClipboard).toHaveBeenCalledWith("7", { kind: "content", text: "fixture note", png: null }),
     );
     vi.unstubAllGlobals();
     vi.restoreAllMocks();

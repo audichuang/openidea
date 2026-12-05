@@ -451,6 +451,11 @@ export const commands = {
 	 *  text there (#3041); WebView2 asks the user before letting the page read it.
 	 */
 	clipboardText: () => typedError<string | null, IdeError>(__TAURI_INVOKE("clipboard_text")),
+	/**
+	 *  [`clipboard_text`] for a plugin: on macOS also the text beside a file list, which a paste skips
+	 *  for the files.
+	 */
+	clipboardTextWithFiles: () => typedError<string | null, IdeError>(__TAURI_INVOKE("clipboard_text_with_files")),
 	/**  Copies image pixels to this computer's clipboard, including from remote project windows. */
 	clipboardWriteImage: (png: string) => typedError<null, IdeError>(__TAURI_INVOKE("clipboard_write_image", { png })),
 	/**  Writes text locally, without WebView user-activation requirements. */
