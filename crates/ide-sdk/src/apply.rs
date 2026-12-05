@@ -249,11 +249,12 @@ fn jdk_setting(root: &Path, value: &str) -> Option<Result<crate::java::Jdk, Path
     Some(p.ancestors().take(3).find_map(crate::java::jdk_at).ok_or(p))
 }
 
-/// The project JDK (`languages.java.jdk`), else the JDK the project pins for mise / asdf.
+/// The project JDK (`languages.java.jdk`), else the JDK the project itself pins for mise / asdf
+/// (excluding global and home-directory configuration).
 pub fn project_jdk(root: &Path, s: &Settings) -> Option<crate::java::Jdk> {
     match jdk_setting(root, &s.languages.java.jdk) {
         Some(jdk) => jdk.inspect_err(|p| tracing::warn!("project JDK {}", not_a_jdk(p))).ok(),
-        None => pinned::pinned_install(root, Tool::Java).and_then(|(dir, _)| pinned::jdk_in_install(&dir)),
+        None => pinned::project_pinned_install(root, Tool::Java).and_then(|(dir, _)| pinned::jdk_in_install(&dir)),
     }
 }
 
@@ -303,13 +304,17 @@ fn not_a_jdk(p: &Path) -> String {
     }
 }
 
-/// Maven runner JRE, falling back to the project JDK and then the POM's Java version.
+/// Maven runner JRE, falling back to the project JDK, then the POM's Java version (or the
+/// global mise / asdf Java pin when no release is given).
 pub fn maven_jdk(root: &Path, s: &Settings, release: Option<u32>) -> Option<crate::java::Jdk> {
     match jdk_setting(root, &s.languages.java.maven.runner_jre) {
         Some(jdk) => jdk.inspect_err(|p| tracing::warn!("Maven runner JRE {}", not_a_jdk(p))).ok(),
-        None => project_jdk(root, s).or_else(|| {
-            let installed = crate::java::installed_jdks();
-            release.and_then(|r| crate::java::pick_jdk(&installed, Some(r))).cloned()
+        None => project_jdk(root, s).or_else(|| match release {
+            Some(r) => {
+                let installed = crate::java::installed_jdks();
+                crate::java::pick_jdk(&installed, Some(r)).cloned()
+            }
+            None => pinned::pinned_install(root, Tool::Java).and_then(|(dir, _)| pinned::jdk_in_install(&dir)),
         }),
     }
 }
