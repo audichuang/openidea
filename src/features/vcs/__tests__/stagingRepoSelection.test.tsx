@@ -188,6 +188,37 @@ describe("the repository checkboxes of the staging area", () => {
     expect((screen.getByRole("button", { name: "Commit" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("does not conclude the merge of a repository unticked on its Commit All row (#759)", () => {
+    // The merge's conflicts were resolved back to HEAD: nothing is staged, so the rows are under Unstaged.
+    const status = [file(A, "a.ts", null, "modified"), file(B, "b.ts", null, "modified")];
+    expect(isCommitAll(status)).toBe(true);
+    useVcs.setState({
+      operations: { [A]: "merge" },
+      branch: { operation: "merge" } as never,
+      status,
+    });
+    act(() => useCommit.setState({ stagingExcludedRoots: new Set(roots) }));
+    expect(currentPlan().concludesMerge).toBe(false);
+    render(<CommitToolWindow />);
+    expect((screen.getByRole("button", { name: "Commit All" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("disables Commit when the merge in progress is in an unticked repository with staged files (#759)", () => {
+    useVcs.setState({
+      operations: { [A]: "merge" },
+      branch: { operation: "merge" } as never,
+      status: [file(A, "a.ts", "modified", null), file(B, "b.ts", "modified", null)],
+    });
+    render(<CommitToolWindow />);
+    const commit = () => screen.getByRole("button", { name: "Commit" }) as HTMLButtonElement;
+    expect(commit().disabled).toBe(false);
+    act(() => useCommit.setState({ stagingExcludedRoots: new Set(roots) }));
+    expect(currentPlan().concludesMerge).toBe(false);
+    expect(commit().disabled).toBe(true);
+    act(() => useCommit.setState({ stagingExcludedRoots: new Set([B]) }));
+    expect(commit().disabled).toBe(false);
+  });
+
   it("disables Commit once every repository is unticked", () => {
     render(<CommitToolWindow />);
     const commit = () => screen.getByRole("button", { name: "Commit" }) as HTMLButtonElement;
