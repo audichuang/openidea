@@ -988,12 +988,24 @@ async fn restore_group(
     // macOS refuses to tab windows mid fullscreen transition. `main` can still be entering the
     // fullscreen it reopened in (slower than usual at a busy launch, #212), or start only now.
     wait_transitions(app, &labels).await;
-    if let Err(e) = group_windows(app, labels.clone(), &anchor, &selected) {
+    // A member shown straight from the desktop into the anchor's fullscreen Space keeps its windowed
+    // frame there (#821); a tab switched to inside the group fills the Space. So show the anchor first.
+    let shown = if app.get_webview_window(&anchor).is_some_and(|w| in_fullscreen(app, &w)) {
+        anchor.clone()
+    } else {
+        selected.clone()
+    };
+    if let Err(e) = group_windows(app, labels.clone(), &anchor, &shown) {
         if !any_in_transition(app, &labels) {
             return Err(e);
         }
         wait_transitions(app, &labels).await;
-        group_windows(app, labels, &anchor, &selected)?;
+        group_windows(app, labels, &anchor, &shown)?;
+    }
+    if shown != selected
+        && let Err(e) = select(app, &anchor, &selected)
+    {
+        tracing::warn!("cannot show the saved tab of a reopened window group: {}", e.message);
     }
     Ok(Some(selected))
 }
