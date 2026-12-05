@@ -4,7 +4,12 @@
  * workbench events it subscribed to (`events.subscribe`), reported in
  * batches.
  */
-import { readClipboardPng, readClipboardTextWithFiles, writeClipboardText } from "@/platform/clipboard";
+import {
+  readClipboardPng,
+  readClipboardText,
+  readClipboardTextWithFiles,
+  writeClipboardText,
+} from "@/platform/clipboard";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
 import {
   onProjectViewExpanded,
@@ -44,7 +49,7 @@ import { setPluginConsoleLinks, setPluginConsoleRules } from "./consoleRules";
 import { editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
 import { clearContext, setContext, type ContextValue } from "@/platform/context";
-import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
+import { isTauri, onIdeEvent } from "@/platform/ipc";
 import { onLocalDiagnostics } from "@/platform/localDiagnostics";
 import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
@@ -689,19 +694,12 @@ async function answerCommit(requestId: string, request: CommitRequest) {
  */
 /**
  * The clipboard's text for a plugin, including text an app wrote beside file URLs, which the paste
- * read hides on macOS. For copied files the text is their names, one per line.
+ * read hides on macOS. Copied files give their names, as the system's text does.
  */
 async function pluginClipboardText(): Promise<string> {
   const text = await readClipboardTextWithFiles();
-  if (!isTauri()) return text;
-  const names = (await call(commands.clipboardFileList()).catch(() => [])).map(basename);
-  if (!names.length) return text;
-  // Finder writes its display names `\r`-separated, so a hidden extension is missing there.
-  const lines = text.split(/\r\n|\r|\n/);
-  const listsNames =
-    !text ||
-    (lines.length === names.length && lines.every((line, i) => line === names[i] || names[i]?.startsWith(`${line}.`)));
-  return listsNames ? names.join("\n") : text;
+  if (text || !isTauri()) return text;
+  return readClipboardText(undefined, (paths) => paths.map(basename).join("\n"));
 }
 
 async function answerClipboard(requestId: string, pluginId: string) {
