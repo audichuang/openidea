@@ -4,9 +4,10 @@
   border-radius: 6px;
 }
 
-/* Upstream's smallest toolbar spacing (TitleBar.module.css) leaves no room for this extra button at 30px. */
+/* Upstream's toolbar gaps (l0ng-ai/openidea#7829) leave no room for this extra button this narrow;
+   Git Graph stays reachable from Search Everywhere. */
 @media (max-width: 480px) {
   .titleButton {
-    width: var(--h-control-small);
+    display: none;
   }
 }
