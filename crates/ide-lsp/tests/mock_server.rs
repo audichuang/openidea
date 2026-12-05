@@ -10291,9 +10291,11 @@ async fn workspace_symbols_enrich_external_java_analyzer_files_with_origin() {
     h.wait_status("java-analyzer", ServerStatus::Ready).await;
 
     let cache = tempfile::tempdir().unwrap();
-    let stub = cache.path().join("sources/stubs/0123456789abcdef/org/apache/commons/lang3/StringUtils.java");
-    let jar = cache.path().join("m2/commons-lang3-3.20.0.jar");
-    let project_file = h.root.join("src/AppStringUtils.java");
+    let stub = ["sources", "stubs", "0123456789abcdef", "org", "apache", "commons", "lang3", "StringUtils.java"]
+        .iter()
+        .fold(cache.path().to_path_buf(), |p, s| p.join(s));
+    let jar = cache.path().join("m2").join("commons-lang3-3.20.0.jar");
+    let project_file = h.root.join("src").join("AppStringUtils.java");
 
     let server = h.launcher.state("java-analyzer");
     server.respond(
