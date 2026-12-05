@@ -2120,6 +2120,7 @@
   "Catch class filter patterns": "捕获类过滤模式",
   "Condition expression": "条件表达式",
   "Not available with java-debug: it suspends at every exception it reports, so a condition or a catch location cannot let one pass.": "java-debug 不支持：它会在报告的每个异常处挂起，条件或捕获位置都无法让异常跳过。",
+  "Not supported by {adapters}: this breakpoint will not stop the current session. Use that debugger's Caught / Uncaught Exceptions filters, or debug with jdtls (java-debug).": "{adapters} 不支持按类设置异常断点：此断点不会在当前会话中停止。请使用该调试器的“捕获/未捕获异常”过滤器，或改用 jdtls (java-debug) 调试。",
   "Exclude": "排除",
   "Exclude / include (⌫)": "排除/包括 (⌫)",
   "Exclude patterns": "排除模式",
