@@ -17,11 +17,18 @@ import {
   useCommitCheckProviders,
   type CommitChanges,
 } from "@/workbench/contributions";
-import { commitRepos, planCommit, type CommitPlan } from "./changes";
+import { commitRepos, groupOf, planCommit, type CommitPlan } from "./changes";
 import type { CommitProblem } from "./commitChecks";
 import { dialogListChecks, useChangelists } from "./changelists";
 import { protectedAmendBranches } from "./amendTargets";
-import { inclusionChecks, stagedRepositories, stagedRepositoryScope, stagingAreaOn, statusForCommit } from "./staging";
+import {
+  commitsAll,
+  inclusionChecks,
+  stagedRepositories,
+  stagedRepositoryScope,
+  stagingAreaOn,
+  statusForCommit,
+} from "./staging";
 import { sameCommitDraft, setAmend, useCommit } from "./commitStore";
 import { currentHunkText, hunkKeys, lineStarts } from "./hunks";
 import { baseName, rootOf, stripSlash } from "./model";
@@ -180,6 +187,25 @@ export function commitTargetsGit(): boolean {
   return repositories.length ? repositories.some((r) => vcsKindOf(r) === "git") : vcsKindOf() === "git";
 }
 
+/**
+ * Whether a merge in progress lets Commit run with nothing included. Only an unticked repository
+ * (staging area) changes it: its merge is not concluded (`currentPlan().concludesMerge`).
+ */
+export function useMergeCommittable(): boolean {
+  const excluded = useCommit((s) => s.stagingExcludedRoots);
+  const checks = useCommit((s) => s.checks);
+  const amend = useCommit((s) => s.amend);
+  const status = useVcs((s) => s.status);
+  const roots = useVcs((s) => s.roots);
+  const repo = useVcs((s) => s.repo);
+  const operations = useVcs((s) => s.operations);
+  return useMemo(
+    () => !excluded.size || currentPlan().concludesMerge,
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- currentPlan reads these from the stores
+    [excluded, checks, amend, status, roots, repo, operations],
+  );
+}
+
 /** The included changes and their target repositories from a single status snapshot. */
 export function currentPlan(): PlannedCommit {
   const { status, root, roots, unavailableRoots } = useVcs.getState();
@@ -206,11 +232,18 @@ export function currentPlan(): PlannedCommit {
     (scope && !plan.included.length) || (roots.length === 0 && unavailableRoots.length > 0)
       ? []
       : commitRepos(plan.included, roots, currentRepo());
-  // A repository unticked in the staging area stays out while it has staged files: concluding its
-  // merge would commit them. Without any, its merge can still be concluded (it has no row to tick).
+  // A repository unticked in the staging area stays out while its row is shown: with staged files
+  // (concluding its merge would commit them), or with changes under Unstaged for Commit All. Without
+  // either, its merge can still be concluded (it has no row to tick).
   const leftOut = staging && roots.length > 1 ? stagingExcludedRoots : null;
+  const commitAll =
+    !!leftOut?.size &&
+    commitsAll(files, root ?? "", lists, overrides, workflowSettings().vcs.commit.commitAllWhenNothingStaged);
   const hidesStaged = (r: string | null) =>
-    !!r && !!leftOut?.has(r) && plan.exclude.some((p) => rootOf(p, roots) === r);
+    !!r &&
+    !!leftOut?.has(r) &&
+    (plan.exclude.some((p) => rootOf(p, roots) === r) ||
+      (commitAll && files.some((f) => groupOf(f) === "changes" && rootOf(f.path, roots) === r)));
   const concludesMerge =
     !plan.included.length && !amend && repositories.some((r) => mergeInProgress(r) && !hidesStaged(r));
   return {

@@ -157,7 +157,7 @@ import { runOp } from "./ops";
 import { ShelfPanel, loadShelves, useShelf } from "./shelf";
 import { annotateLabel, existsOnDisk, refreshNow, repoOf, useAnyGit, useVcs, vcsKindOf } from "./store";
 import { svnIgnoreSubmenuItems } from "./svnWcOps";
-import { useCommitTargetsGit } from "./commitSelection";
+import { useCommitTargetsGit, useMergeCommittable } from "./commitSelection";
 import { RepoSwatch } from "./RepoSwatch";
 import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
@@ -1589,7 +1589,8 @@ export interface CommitRunner {
  */
 export function useCommitRunner(included: number, onCommitted?: () => void): CommitRunner {
   const amend = useCommit((s) => s.amend);
-  const merging = useVcs((s) => s.branch?.operation === "merge");
+  const mergeCommittable = useMergeCommittable();
+  const merging = useVcs((s) => s.branch?.operation === "merge") && mergeCommittable;
   const [emptyError, setEmptyError] = useState(false);
   const busy = useCommit((s) => !!s.operation);
   const loadingAmend = useCommit((s) => s.amend && s.amendPreview?.status === "loading");
