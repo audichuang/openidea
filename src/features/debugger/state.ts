@@ -39,7 +39,7 @@ import { startedServer, type StartedServer } from "@/platform/serverPort";
 import { breakpointsOf, consumeTemporary, flushBreakpoints, refreshStates, resetStatuses } from "./breakpoints/store";
 import { interpolateLog, logParts, suspends } from "./breakpoints/model";
 import { syncSpecial, useSpecialBreakpoints } from "./breakpoints/special";
-import { refreshExceptionFilters } from "./breakpoints/exceptions";
+import { clearUnsupportedExceptionClassAdapters, refreshExceptionFilters } from "./breakpoints/exceptions";
 import { flashTaskbarForBreakpoint, stopTaskbarFlash } from "./taskbarFlash";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
@@ -1077,7 +1077,7 @@ export async function startSession(
     if (options.process != null) followProcessOutput(id, options.process);
     selectBrowserPage(id);
     publishContext();
-    void refreshExceptionFilters();
+    void refreshExceptionFilters(isLiveSession);
     void loadCapabilities(id);
     // Method breakpoints / watchpoints went out during configuration: pull their states.
     void syncSpecial();
@@ -1334,6 +1334,7 @@ function markTerminated(id: DebugSessionId) {
   if (!Object.values(useDebug.getState().sessions).some(isLive)) {
     resetStatuses();
     useSpecialBreakpoints.setState({ status: {} });
+    clearUnsupportedExceptionClassAdapters();
     if (workflowSettings().debugger.hideOnTermination) {
       try {
         toolWindowService().hide("debug");
@@ -1341,6 +1342,8 @@ function markTerminated(id: DebugSessionId) {
         // Workbench not ready (tests).
       }
     }
+  } else {
+    void refreshExceptionFilters(isLiveSession);
   }
   updateExecutionPoint();
   publishContext();
@@ -1826,6 +1829,7 @@ export function resetSessions() {
   pendingDropped.clear();
   useDebug.setState({ sessions: {}, active: null, console: {}, consoleDropped: {}, stopSeq: 0, variablesEpoch: 0 });
   useExecutionPoint.setState({ path: null, line: 0, top: true, values: {}, variables: {} });
+  clearUnsupportedExceptionClassAdapters();
   publishContext();
 }
 

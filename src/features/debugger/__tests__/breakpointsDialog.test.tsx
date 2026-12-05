@@ -129,7 +129,7 @@ describe("the Breakpoints dialog", () => {
     beforeEach(() => {
       loadExceptionClasses("/p");
       removeAllExceptionClasses();
-      useExceptionBreakpoints.setState({ root: "/p", choices: {} });
+      useExceptionBreakpoints.setState({ root: "/p", choices: {}, unsupportedClassAdapters: [] });
     });
 
     const list = () => within(dialog()).getByRole("listbox", { name: "All breakpoints" });
@@ -175,6 +175,20 @@ describe("the Breakpoints dialog", () => {
           classFiltersEnabled: true,
         }),
       ]);
+    });
+
+    it("warns in ExceptionClassDetail only while an unsupported Java session is live", () => {
+      render(<DebuggerOverlays />);
+      fireEvent.click(within(dialog()).getByRole("button", { name: "Add Java Exception Breakpoint" }));
+      expect(within(dialog()).queryByRole("status")).toBeNull();
+
+      act(() => useExceptionBreakpoints.setState({ unsupportedClassAdapters: ["java-analyzer"] }));
+      const notice = within(dialog()).getByRole("status");
+      expect(notice.textContent).toContain("java-analyzer");
+      expect(notice.textContent).toContain("will not stop");
+
+      act(() => useExceptionBreakpoints.setState({ unsupportedClassAdapters: [] }));
+      expect(within(dialog()).queryByRole("status")).toBeNull();
     });
   });
 });
