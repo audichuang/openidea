@@ -571,11 +571,9 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      # Why grep-invert: upstream's own projectTreeLabels test fails in its CI since upstream 7806 (#758):
-      # https://github.com/l0ng-ai/openidea/actions/runs/47123106493 (E2E 3/4, merged into 343dd51082).
-      # On every shard because Playwright filters before sharding. Remove once a rebase brings the fix.
-      # #813: two more upstream-red tests (l0ng-ai/openidea#8106 run 47395598397) and two fork-environment ones.
-      - run: pnpm e2e --shard=${{ matrix.shard }}/5 --grep-invert "projectTreeLabels\.spec\.ts gives the project name room before its path in a narrow tree|commit\.spec\.ts the Commit window gives its message preferred focus|interactiveRebaseLayout\.spec\.ts .*Cannot edit commit message when the oldest affected commit is on a protected remote without an upstream|keymapLayout\.spec\.ts Keymap fits a narrow Settings pane and keeps shortcut editing reachable|mainToolbarLayout\.spec\.ts the main toolbar compresses long labels before a short branch name"
+      # Why grep-invert (#813): two upstream-red tests (l0ng-ai/openidea#8106 run 47395598397) and two
+      # fork-environment ones. On every shard because Playwright filters before sharding.
+      - run: pnpm e2e --shard=${{ matrix.shard }}/5 --grep-invert "commit\.spec\.ts the Commit window gives its message preferred focus|interactiveRebaseLayout\.spec\.ts .*Cannot edit commit message when the oldest affected commit is on a protected remote without an upstream|keymapLayout\.spec\.ts Keymap fits a narrow Settings pane and keeps shortcut editing reachable|mainToolbarLayout\.spec\.ts the main toolbar compresses long labels before a short branch name"
         env:
           HOME: /root
       - uses: actions/upload-artifact@v6
