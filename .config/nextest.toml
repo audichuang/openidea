@@ -31,6 +31,9 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 # v0.1.47 tag there too (#330).
 # java_analyzer_gets_the_project_jdk_and_maven_local_repository finds the java pin in
 # the host's global mise config (fails on upstream's v0.1.54 tag there too, #534).
+# Two upstream test bugs fail there too (v0.1.54, #534): commit_message's linked-git-dir test reads
+# git's localized output (the host has LANG=zh_TW.UTF-8), and bounded_memory measures a process-wide
+# allocation peak that 12 parallel searcher threads on the 20-core host push just past 1 MiB.
 # CI uses the default profile and runs everything.
 [profile.ubuntu-remote]
 default-filter = """
@@ -43,6 +46,8 @@ not (
   | (package(ide-sdk) & test(=tests::jar_application_runs_on_the_project_jdk_unless_a_jre_is_chosen))
   | (package(ide-sdk) & test(=tests::java_analyzer_gets_the_project_jdk_and_maven_local_repository))
   | (package(ide-jvm-attach) & test(=socket::tests::connect_before_gives_up_on_a_full_backlog))
+  | (package(ide-vcs) & test(=commit_message::tests::follows_prepared_messages_in_the_linked_git_directory))
+  | (package(ide-search) & binary(bounded_memory) & test(=searching_a_big_file_holds_a_bounded_part_of_it))
 )
 """
 
