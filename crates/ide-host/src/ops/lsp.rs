@@ -986,7 +986,20 @@ pub async fn lsp_can_download_sources(host: &Host, window: &str, uri: String) ->
     if !project.is_trusted() {
         return Ok(false);
     }
-    let Some(jar) = ide_lsp::LspManager::library_archive(&uri) else { return Ok(false) };
+    let jar = match ide_lsp::LspManager::library_archive(&uri) {
+        Some(jar) => jar,
+        None => {
+            if !project.lsp.java_can_attach_sources() {
+                return Ok(false);
+            }
+            match project.lsp.java_source_origin(Path::new(&uri)).await? {
+                Some(origin) if ide_lsp::LspManager::can_attach_java_origin(&origin) => {
+                    std::path::PathBuf::from(origin.archive)
+                }
+                _ => return Ok(false),
+            }
+        }
+    };
     host.blocking(move || {
         let settings = project.settings.effective();
         let repository = ide_sdk::apply::maven_local_repository(&project.root, &settings)
@@ -995,6 +1008,59 @@ pub async fn lsp_can_download_sources(host: &Host, window: &str, uri: String) ->
             && ide_build::maven::has_projects(&project.root, &settings.languages.java.maven))
     })
     .await
+}
+
+async fn download_maven_sources(
+    host: &Host,
+    project: std::sync::Arc<crate::Project>,
+    jar: std::path::PathBuf,
+    cancel: CancellationToken,
+) -> IdeResult<Option<std::path::PathBuf>> {
+    host.blocking(move || {
+        let settings = project.settings.effective();
+        let repository = ide_sdk::apply::maven_local_repository(&project.root, &settings)
+            .or_else(ide_build::maven::default_local_repo)
+            .ok_or_else(|| IdeError::unavailable("Maven local repository is unavailable"))?;
+        let artifact = ide_build::maven::sources::artifact(&jar, &repository)
+            .ok_or_else(|| IdeError::invalid("not an artifact in the Maven local repository"))?;
+        let model = super::build::load(&project.root, &project.build_cache_dir(), &settings);
+        let maven = model.maven.ok_or_else(|| IdeError::unavailable("no Maven project"))?;
+        let owns = |p: &&ide_build::maven::MavenProject| {
+            p.dependencies.iter().any(|d| d.group_id == artifact.group && d.artifact_id == artifact.name)
+        };
+        let mut owner = maven
+            .projects
+            .iter()
+            .find(owns)
+            .or_else(|| maven.projects.first())
+            .cloned()
+            .ok_or_else(|| IdeError::unavailable("no Maven project"))?;
+        let profiles = settings.languages.java.maven.profiles(&ide_build::maven_profiles(&project.build_cache_dir()));
+        if !profiles.is_empty() {
+            owner.options.push(format!("-P{}", profiles.join(",")));
+        }
+        ide_build::maven::sources::download(&project.root, &owner, &artifact, &repository, &cancel)
+    })
+    .await
+}
+
+async fn finish_java_attach(
+    host: &Host,
+    docs: std::sync::Arc<ide_workspace::Documents>,
+    outcome: ide_lsp::java_project::JavaAttachOutcome,
+) -> IdeResult<Option<Location>> {
+    // Once `attachSources` has been dispatched, java-analyzer may have rewritten materialized
+    // stubs on disk even if the client cancelled, a later check failed, or a secondary server
+    // errored; always resync open documents from disk before returning.
+    if outcome.attach_sent {
+        let _ = host
+            .blocking(move || {
+                docs.sync_after_disk_change();
+                Ok(())
+            })
+            .await;
+    }
+    outcome.location
 }
 
 #[command(trust = trusted)]
@@ -1011,46 +1077,34 @@ pub async fn lsp_library_sources(
     let project = host.project(window)?;
     let cancel = host.begin_project_request(window, request);
     let result = async {
+        if let Some(jar) = ide_lsp::LspManager::library_archive(&uri) {
+            let sources = match sources {
+                Some(sources) => Some(sources),
+                None => download_maven_sources(host, project.clone(), jar, cancel.clone()).await?,
+            };
+            return match sources {
+                Some(sources) => project.lsp.library_source_location(&uri, sources, pos, &cancel).await,
+                None => Ok(None),
+            };
+        }
+        // Materialized library stub in java-analyzer's cache: download if requested, then attach via
+        // `java-analyzer/attachSources` (which replaces stubs on disk in place) and reload open docs.
+        let path = std::path::PathBuf::from(&uri);
+        let origin =
+            project.lsp.java_source_origin(&path).await?.ok_or_else(|| IdeError::invalid("not a library class"))?;
+        if !ide_lsp::LspManager::can_attach_java_origin(&origin) {
+            return Ok(None);
+        }
+        let jar = std::path::PathBuf::from(origin.binary_archive.unwrap_or(origin.archive));
         let sources = match sources {
             Some(sources) => Some(sources),
-            None => {
-                let jar = ide_lsp::LspManager::library_archive(&uri)
-                    .ok_or_else(|| IdeError::invalid("not a library class"))?;
-                let project = project.clone();
-                let cancel = cancel.clone();
-                host.blocking(move || {
-                    let settings = project.settings.effective();
-                    let repository = ide_sdk::apply::maven_local_repository(&project.root, &settings)
-                        .or_else(ide_build::maven::default_local_repo)
-                        .ok_or_else(|| IdeError::unavailable("Maven local repository is unavailable"))?;
-                    let artifact = ide_build::maven::sources::artifact(&jar, &repository)
-                        .ok_or_else(|| IdeError::invalid("not an artifact in the Maven local repository"))?;
-                    let model = super::build::load(&project.root, &project.build_cache_dir(), &settings);
-                    let maven = model.maven.ok_or_else(|| IdeError::unavailable("no Maven project"))?;
-                    let owns = |p: &&ide_build::maven::MavenProject| {
-                        p.dependencies.iter().any(|d| d.group_id == artifact.group && d.artifact_id == artifact.name)
-                    };
-                    let mut owner = maven
-                        .projects
-                        .iter()
-                        .find(owns)
-                        .or_else(|| maven.projects.first())
-                        .cloned()
-                        .ok_or_else(|| IdeError::unavailable("no Maven project"))?;
-                    let profiles =
-                        settings.languages.java.maven.profiles(&ide_build::maven_profiles(&project.build_cache_dir()));
-                    if !profiles.is_empty() {
-                        owner.options.push(format!("-P{}", profiles.join(",")));
-                    }
-                    ide_build::maven::sources::download(&project.root, &owner, &artifact, &repository, &cancel)
-                })
-                .await?
-            }
+            None => download_maven_sources(host, project.clone(), jar.clone(), cancel.clone()).await?,
         };
-        match sources {
-            Some(sources) => project.lsp.library_source_location(&uri, sources, pos, &cancel).await,
-            None => Ok(None),
-        }
+        let Some(sources) = sources else {
+            return Ok(None);
+        };
+        let outcome = project.lsp.java_attach_sources_location(&path, &jar, &origin.entry, sources, pos, &cancel).await;
+        finish_java_attach(host, project.documents.clone(), outcome).await
     }
     .await;
     host.end_request(request);
@@ -1061,6 +1115,17 @@ pub async fn lsp_library_sources(
 pub async fn lsp_resolve_class_file(host: &Host, window: &str, path: std::path::PathBuf) -> IdeResult<String> {
     let archive = ide_vfs::split_archive_path(&path);
     host.project(window)?.lsp.java_class_file(&path, archive, read_internal_class_name(&path)).await
+}
+
+/// The archive entry behind a library file in java-analyzer's cache. `None` for other files and
+/// servers without the request.
+#[command(trust = trusted)]
+pub async fn lsp_library_source_origin(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+) -> IdeResult<Option<LibrarySourceOrigin>> {
+    host.project(window)?.lsp.java_source_origin(&path).await
 }
 
 async fn read_internal_class_name(path: &Path) -> IdeResult<String> {
@@ -3634,6 +3699,73 @@ mod tests {
         }
         assert_eq!(plugin_completion_kind("nonsense"), None);
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn finish_java_attach_syncs_open_documents_whenever_attach_was_sent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let root = base.join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        let stub = base.join("cache/org/demo/Util.java");
+        std::fs::create_dir_all(stub.parent().unwrap()).unwrap();
+        std::fs::write(&stub, "// stub v1\n").unwrap();
+
+        let host = crate::Host::new(crate::HostConfig {
+            local_data_dir: base.join("local"),
+            ..crate::HostConfig::for_test(base)
+        });
+        host.trust.decide(&root, true, false).unwrap();
+        let project = host.open_project("main", &root).unwrap();
+        let _ = project.documents.open(&stub).unwrap();
+        assert_eq!(project.documents.text_of(&stub).unwrap(), "// stub v1\n");
+
+        // When attach_sent is false (e.g. rejected before attachSources), do not resync.
+        std::fs::write(&stub, "// untouched on cancel before attach\n").unwrap();
+        let not_sent = finish_java_attach(
+            &host,
+            project.documents.clone(),
+            ide_lsp::java_project::JavaAttachOutcome { location: Ok(None), attach_sent: false },
+        )
+        .await;
+        assert!(not_sent.unwrap().is_none());
+        assert_eq!(project.documents.text_of(&stub).unwrap(), "// stub v1\n");
+
+        // Cancelled after attachSources was dispatched: still resyncs open documents from disk.
+        std::fs::write(&stub, "// real source after cancel\n").unwrap();
+        let cancelled = finish_java_attach(
+            &host,
+            project.documents.clone(),
+            ide_lsp::java_project::JavaAttachOutcome { location: Err(IdeError::cancelled()), attach_sent: true },
+        )
+        .await;
+        assert_eq!(cancelled.unwrap_err().kind, ide_core::error::ErrorKind::Cancelled);
+        assert_eq!(project.documents.text_of(&stub).unwrap(), "// real source after cancel\n");
+
+        // Partial/unverified (Ok(None)) after attachSources was dispatched: still resyncs.
+        std::fs::write(&stub, "// real source after partial\n").unwrap();
+        let unverified = finish_java_attach(
+            &host,
+            project.documents.clone(),
+            ide_lsp::java_project::JavaAttachOutcome { location: Ok(None), attach_sent: true },
+        )
+        .await;
+        assert!(unverified.unwrap().is_none());
+        assert_eq!(project.documents.text_of(&stub).unwrap(), "// real source after partial\n");
+
+        // RPC error after attachSources was dispatched: still resyncs and preserves the error.
+        std::fs::write(&stub, "// real source after error\n").unwrap();
+        let failed = finish_java_attach(
+            &host,
+            project.documents.clone(),
+            ide_lsp::java_project::JavaAttachOutcome {
+                location: Err(IdeError::unavailable("server error")),
+                attach_sent: true,
+            },
+        )
+        .await;
+        assert_eq!(failed.unwrap_err().kind, ide_core::error::ErrorKind::Unavailable);
+        assert_eq!(project.documents.text_of(&stub).unwrap(), "// real source after error\n");
+    }
 }
 
 ide_command::domain!(
@@ -3684,6 +3816,7 @@ ide_command::domain!(
     lsp_java_move,
     lsp_java_move_destinations,
     lsp_java_source_types,
+    lsp_library_source_origin,
     lsp_library_sources,
     lsp_message_request_answer,
     lsp_prepare_rename,

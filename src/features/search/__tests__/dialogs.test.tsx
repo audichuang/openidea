@@ -10,11 +10,13 @@ const defaultFindFiles: SeDeps["findFiles"] = async (q) =>
   q ? [{ path: "/p/src/OrderController.kt", relPath: "src/OrderController.kt", score: 1, indices: [4, 5, 6] }] : [];
 let findFiles = defaultFindFiles;
 let findSymbols: SeDeps["findSymbols"] = async () => [];
+let workspaceSymbols: NonNullable<SeDeps["workspaceSymbols"]> = async () => [];
 let settings: NonNullable<SeDeps["settings"]> = async () => [];
 const textSearch = vi.fn<SeDeps["searchText"]>(async () => {});
 const fakeDeps = (): SeDeps => ({
   findFiles: (...args) => findFiles(...args),
   findSymbols: (...args) => findSymbols(...args),
+  workspaceSymbols: (...args) => workspaceSymbols(...args),
   settings: () => settings(),
   categories: () => contributions.searchCategories(),
   searchText: (...args) => textSearch(...args),
@@ -83,6 +85,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   findFiles = defaultFindFiles;
   findSymbols = async () => [];
+  workspaceSymbols = async () => [];
   settings = async () => [];
   textSearch.mockClear();
   useFindPopup.setState({ caseSensitive: false, wholeWord: false, isRegex: false });
@@ -644,6 +647,33 @@ describe("Search Everywhere multi-selection", () => {
       { line: 1, col: 2 },
       expect.objectContaining({ preview: false }),
     );
+  });
+
+  it("shows JAR labels instead of java-analyzer cache paths in Go to Class results", async () => {
+    const stub = "/cache/java-analyzer/sources/stubs/0123456789abcdef/org/apache/commons/lang3/StringUtils.java";
+    workspaceSymbols = async () => [
+      {
+        name: "StringUtils",
+        kind: "class",
+        container: "org.apache.commons.lang3",
+        location: { path: stub, range: { start: { line: 0, col: 0 }, end: { line: 0, col: 11 } }, uri: null },
+        origin: {
+          archive: "/m2/org/apache/commons/commons-lang3/3.20.0/commons-lang3-3.20.0.jar",
+          entry: "org/apache/commons/lang3/StringUtils.class",
+          binaryArchive: null,
+          decompiled: true,
+        },
+      },
+    ];
+    render(<SearchEverywhereOverlay />);
+    act(() => {
+      showSearchEverywhere("classes", { query: "StringUtils" });
+      useSearchEverywhere.setState({ includeNonProject: true });
+    });
+    await tick();
+    const row = screen.getByRole("option");
+    expect(within(row).getByText("commons-lang3-3.20.0.jar")).toBeTruthy();
+    expect(row.textContent).not.toContain("/cache/java-analyzer");
   });
 
   it("ignores actions and settings in a mixed selection even when the lead is an action", async () => {

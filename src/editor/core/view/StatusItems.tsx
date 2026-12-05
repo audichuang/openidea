@@ -5,7 +5,14 @@ import { useShallow } from "zustand/react/shallow";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import { basename, dirname, projectFolder, relativePath, useProject } from "@/platform/project";
-import type { LineEnding, OutlineItem } from "@/platform/ipc";
+import type { LibrarySourceOrigin, LineEnding, OutlineItem } from "@/platform/ipc";
+import {
+  libraryArchiveLabel,
+  libraryOriginContainer,
+  libraryOriginTooltip,
+  libraryPackageName,
+  useLibraryOrigin,
+} from "@/platform/libraryOrigin";
 import {
   BarButton,
   Button,
@@ -98,7 +105,12 @@ function projectCrumb(project: { root: string; name: string }): Crumb {
 }
 
 /** The project › dirs › file part of the navigation path (IDEA navigation bar). */
-function pathCrumbs(project: { root: string; name: string } | null, path: string, dir = false): Crumb[] {
+function pathCrumbs(
+  project: { root: string; name: string } | null,
+  path: string,
+  dir = false,
+  origin: LibrarySourceOrigin | null = null,
+): Crumb[] {
   // A new-file buffer has no folder yet: only its name.
   if (isUntitledUri(path)) {
     const label = untitledTitle(path);
@@ -117,6 +129,21 @@ function pathCrumbs(project: { root: string; name: string } | null, path: string
       }),
       { label: file, icon: fileIconName(file), title: revision.path },
     ];
+  }
+  // A materialized java-analyzer library file: JAR / JDK module › package › file.
+  if (!dir && origin) {
+    const archive = libraryArchiveLabel(origin);
+    const pkg = libraryPackageName(origin);
+    const file = basename(path);
+    const crumbs: Crumb[] = [{ label: archive, icon: "library", title: origin.binaryArchive ?? origin.archive }];
+    if (pkg) crumbs.push({ label: pkg, icon: "folder", title: libraryOriginContainer(origin) });
+    crumbs.push({
+      label: file,
+      icon: fileIconName(file),
+      title: libraryOriginTooltip(origin),
+      nav: { kind: "file", path, label: file },
+    });
+    return crumbs;
   }
   const target = dir ? path : dirname(path);
   const segments: Crumb[] = [];
@@ -320,6 +347,7 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   const project = projectFolder(currentProject, path ?? "");
   const outline = useOutline((s) => (path ? s[path] : undefined));
   const chain = useCaretSymbols(path, outline) ?? NO_SYMBOLS;
+  const origin = useLibraryOrigin(path);
   const position = useProject((s) => s.settings?.appearance?.navigationBar);
   // The status bar is the default (where the bar lived before the three-state
   // choice), so the footer instance shows unless the user moved the bar to the
@@ -331,7 +359,7 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   const segments: Crumb[] = [];
   const isDir = !!lead && lead.path === path && lead.dir;
   if (path) {
-    segments.push(...pathCrumbs(project, path, isDir));
+    segments.push(...pathCrumbs(project, path, isDir, origin));
     const file = basename(path);
     const stem = file.includes(".") ? file.slice(0, file.lastIndexOf(".")) || file : file;
     if (!isDir)

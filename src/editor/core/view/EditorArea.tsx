@@ -24,6 +24,8 @@ import { setContext } from "@/platform/context";
 import { useEditorPrefs } from "@/platform/editorSettings";
 import { basename, dirname } from "@/platform/project";
 import { gitRevisionOf } from "@/platform/virtualDocs";
+import { libraryOriginTooltip, useLibraryOrigins } from "@/platform/libraryOrigin";
+import { useProject } from "@/platform/project";
 import {
   EDITOR_TAB_MIME,
   acceptsEditorDrop,
@@ -231,6 +233,10 @@ function PaneView({ paneId }: { paneId: string }) {
   const tabLabels = useFileDecorations(useShallow(() => paths.map((p) => getFileDecoration(p)?.tabTitle)));
   const tabIcons = useFileDecorations(useShallow(() => paths.map((p) => getFileDecoration(p)?.tabIcon)));
   const errors = useFileDecorations(useShallow(() => paths.map((p) => !!p && !!getFileDecoration(p)?.error)));
+  const projectRoot = useProject((s) => s.project?.root ?? null);
+  const libraryOrigins = useLibraryOrigins(
+    useShallow((s) => paths.map((p) => (s.projectRoot === projectRoot && p ? (s.entries[p] ?? null) : null))),
+  );
   const fileColors = useFileColors("editorTabs");
 
   const hints = useTitleHints();
@@ -304,7 +310,10 @@ function PaneView({ paneId }: { paneId: string }) {
         // A decoration-tinted tab keeps the full `--tint-strength`; only the softer file
         // colour drops to `--file-tint-strength`, so a table matches its console.
         tintStrength: tints[i] || kindTint ? undefined : "var(--file-tint-strength)",
-        tooltip: virtualTooltip(t.input) ?? (showFullPathOnHover ? (t.input.path ?? name) : undefined),
+        tooltip:
+          virtualTooltip(t.input) ??
+          (libraryOrigins[i] ? libraryOriginTooltip(libraryOrigins[i]!) : undefined) ??
+          (showFullPathOnHover ? (t.input.path ?? name) : undefined),
         trailing: kindMark,
       };
     });
@@ -321,6 +330,7 @@ function PaneView({ paneId }: { paneId: string }) {
     tabLabels,
     tabIcons,
     fileColors,
+    libraryOrigins,
     hints,
     showExtension,
     markModified,

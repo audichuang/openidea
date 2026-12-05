@@ -136,6 +136,60 @@ describe("mergeSymbols", () => {
   it("decorates callables with ()", () => {
     expect(mergeSymbols([sym("run", "function", "/p/A.kt", 0)], [], "run", opts).items[0]!.display).toBe("run()");
   });
+
+  it("formats JAR and JDK module labels from java-analyzer sourceOrigin without affecting project or jdtls symbols", () => {
+    const stub = {
+      ...ws(
+        "StringUtils",
+        "class",
+        "/cache/java-analyzer/sources/stubs/0123456789abcdef/org/apache/commons/lang3/StringUtils.java",
+        0,
+        "org.apache.commons.lang3",
+      ),
+      origin: {
+        archive: "/m2/org/apache/commons/commons-lang3/3.20.0/commons-lang3-3.20.0.jar",
+        entry: "org/apache/commons/lang3/StringUtils.class",
+        binaryArchive: null,
+        decompiled: true,
+      },
+    };
+    const jdk = {
+      ...ws(
+        "String",
+        "class",
+        "/cache/java-analyzer/sources/src/fedcba9876543210/java/lang/String.java",
+        0,
+        "java.lang",
+      ),
+      origin: {
+        archive: "/jdk21/lib/src.zip",
+        entry: "java.base/java/lang/String.java",
+        binaryArchive: "/jdk21/lib/modules",
+        decompiled: false,
+      },
+    };
+    const jdtls = ws(
+      "StringUtils",
+      "class",
+      "jdt://contents/commons-lang3-3.20.0.jar/org.apache.commons.lang3/StringUtils.class",
+      0,
+      "org.apache.commons.lang3",
+    );
+    const local = ws("StringUtils", "class", "/p/src/StringUtils.java", 0, "com.example");
+
+    const merged = mergeSymbols([], [stub, jdk, jdtls, local], "String", { ...opts, includeNonProject: true });
+    const byPath = new Map(merged.items.map((item) => [item.path, item]));
+    expect(byPath.get(stub.location.path)).toMatchObject({
+      library: "commons-lang3-3.20.0.jar",
+      libraryTitle: "commons-lang3-3.20.0.jar › org.apache.commons.lang3",
+    });
+    expect(byPath.get(jdk.location.path)).toMatchObject({
+      library: "java.base",
+      libraryTitle: "java.base › java.lang",
+    });
+    expect(byPath.get(jdtls.location.path)?.library).toBeUndefined();
+    expect(byPath.get(local.location.path)?.library).toBeUndefined();
+  });
 });
 
 describe("matchActions", () => {
