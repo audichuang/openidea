@@ -879,6 +879,7 @@ pub fn workspace_symbols(conv: &Conv, r: lsp::WorkspaceSymbolResponse) -> Vec<Wo
                     name: s.name,
                     kind: symbol_kind(s.kind),
                     container: s.container_name,
+                    origin: None,
                 })
             })
             .collect(),
@@ -898,7 +899,13 @@ pub fn workspace_symbols(conv: &Conv, r: lsp::WorkspaceSymbolResponse) -> Vec<Wo
                         }
                     }
                 };
-                Some(WorkspaceSymbol { name: s.name, kind: symbol_kind(s.kind), container: s.container_name, location })
+                Some(WorkspaceSymbol {
+                    name: s.name,
+                    kind: symbol_kind(s.kind),
+                    container: s.container_name,
+                    location,
+                    origin: None,
+                })
             })
             .collect(),
     }

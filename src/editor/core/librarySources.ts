@@ -2,10 +2,23 @@ import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { registerActions } from "@/platform/actions";
 import { choosePath } from "@/platform/choosePath";
-import { call, commands, isCancelled, nextRequestId, onIdeEvent, type RequestId } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  isCancelled,
+  nextRequestId,
+  onIdeEvent,
+  type LibrarySourceOrigin,
+  type RequestId,
+} from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import {
+  canAttachLibrarySources,
+  invalidateLibraryOrigins,
+  subscribeLibraryOriginEvents,
+} from "@/platform/libraryOrigin";
 import { useProject } from "@/platform/project";
-import { invalidateVirtualDocument, invalidateVirtualDocuments } from "@/platform/virtualDocs";
+import { invalidateVirtualDocument, invalidateVirtualDocuments, isVirtualUri } from "@/platform/virtualDocs";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 
 interface SourceState {
@@ -46,14 +59,16 @@ async function retrieve(path: string, choose: boolean) {
         useSourceState.setState({ [path]: { message: "Sources not found" } });
         return;
       }
-      invalidateVirtualDocument(path);
+      if (isVirtualUri(path)) invalidateVirtualDocument(path);
+      else invalidateLibraryOrigins();
       if (!editor.openPaths?.().includes(path)) return;
       // Do not take focus back if the user navigated elsewhere during the download.
       if (editor.activePath() !== path) return;
       await editor.openFile(location.path, {
         selection: { line: location.range.start.line, col: location.range.start.col },
       });
-      if (editor.activePath() === location.path) await editor.closePath?.(path);
+      // Virtual tabs (jdt://) switch to a separate jar: URI; java-analyzer stubs are replaced in place.
+      if (location.path !== path && editor.activePath() === location.path) await editor.closePath?.(path);
     } finally {
       off();
     }
@@ -85,7 +100,14 @@ export function registerLibrarySourcesActions(): () => void {
   });
   // A reload may have replaced a library jar in place (a SNAPSHOT installed again): reopened
   // classes fetch their contents again (the backend refreshes the open ones).
-  const offRoots = onIdeEvent("projectRootsChanged", () => invalidateVirtualDocuments());
+  const offRoots = onIdeEvent("projectRootsChanged", () => {
+    invalidateVirtualDocuments();
+    invalidateLibraryOrigins();
+  });
+  // If java-analyzer replaced a stub file in the background and the buffer reloaded from disk,
+  // re-query decompiled origins so the banner clears without a manual reload.
+  const offPatched = onIdeEvent("docPatched", () => invalidateLibraryOrigins("decompiled"));
+  const offOriginEvents = subscribeLibraryOriginEvents();
   const offActions = registerActions([
     {
       id: "editor.downloadSources",
@@ -123,15 +145,18 @@ export function registerLibrarySourcesActions(): () => void {
     offActions();
     offProject();
     offRoots();
+    offPatched();
+    offOriginEvents();
     clear();
   };
 }
 
-export function useLibrarySources(path: string, decompiled: boolean) {
+export function useLibrarySources(path: string, decompiled: boolean, origin?: LibrarySourceOrigin | null) {
   const state = useSourceState((s) => s[path]);
   const project = useProject((s) => s.project);
   const [support, setSupport] = useState<{ path: string; project: typeof project; download: boolean } | null>(null);
-  const choose = decompiled && !!project?.trusted && (path.startsWith("jdt:") || path.startsWith("jar:"));
+  const isVirtualJvm = path.startsWith("jdt:") || path.startsWith("jar:");
+  const choose = decompiled && !!project?.trusted && (isVirtualJvm || (!!origin && canAttachLibrarySources(origin)));
   useEffect(() => {
     let current = true;
     if (choose)

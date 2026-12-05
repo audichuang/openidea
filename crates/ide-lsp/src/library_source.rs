@@ -103,6 +103,49 @@ pub(crate) fn source_in_archive(uri: &str, sources: &Path, encoding: Option<&str
     Some((jar.uri_of(sources, &entry), text))
 }
 
+/// Finds the archive entry matching `entry` using the same rule as `java-analyzer`'s
+/// `find_source_entry`: exact match or a path ending with `/{entry}` (e.g. `src/main/java/…`
+/// or a JDK module root like `java.base/…`).
+fn find_java_source_entry<R: std::io::Read + std::io::Seek>(
+    archive: &zip::ZipArchive<R>,
+    entry: &str,
+) -> Option<String> {
+    let suffix = format!("/{entry}");
+    archive
+        .file_names()
+        .filter_map(Result::ok)
+        .find(|name| name.as_ref() == entry || name.ends_with(&suffix))
+        .map(std::borrow::Cow::into_owned)
+}
+
+/// Whether `sources` contains a readable `.java` source file for `entry`
+/// (e.g. `org/demo/Foo.class` or `org/demo/Foo$Inner.class` → `org/demo/Foo.java`).
+pub(crate) fn has_java_source_in_archive(sources: &Path, entry: &str) -> bool {
+    let normalized = entry.replace('\\', "/");
+    let trimmed = normalized.trim_start_matches('/');
+    let Some(class) = trimmed.strip_suffix(".class").or_else(|| trimmed.strip_suffix(".java")) else {
+        return false;
+    };
+    let (package, name) = class.rsplit_once('/').unwrap_or(("", class));
+    let outer = name.split('$').next().unwrap_or(name);
+    if outer.is_empty() {
+        return false;
+    }
+    let java_entry = if package.is_empty() { format!("{outer}.java") } else { format!("{package}/{outer}.java") };
+    let Ok(file) = std::fs::File::open(sources) else {
+        return false;
+    };
+    let Ok(archive) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    let Some(matched) = find_java_source_entry(&archive, &java_entry) else {
+        return false;
+    };
+    let vfs_entry: String =
+        matched.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect::<Vec<_>>().join("/");
+    read_entry(sources, &vfs_entry, None).is_some()
+}
+
 /// Sources jars of the artifact `jar`: `<name>-sources.jar` next to it (Maven
 /// repository), or in a sibling hash folder (Gradle `files-2.1/<g>/<a>/<v>/<hash>/`).
 fn sources_jars(jar: &Path) -> Vec<PathBuf> {
@@ -673,5 +716,65 @@ mod tests {
         assert_eq!(identifier_at(line, 18), Some("runApplication"), "right after it");
         assert_eq!(identifier_at(line, 20), Some("Application"));
         assert_eq!(identifier_at("a + b", 2), None);
+    }
+
+    #[test]
+    fn checks_whether_java_source_exists_in_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sources = tmp.path().join("demo-sources.jar");
+        jar_bytes(
+            &sources,
+            &[
+                ("org/demo/Util.java", b"package org.demo; public class Util {}"),
+                ("Root.java", b"public class Root {}"),
+                ("org/demo/Binary.java", &[0x89, b'P', b'N', b'G', 0, 0, 0, 0]),
+            ],
+        );
+        assert!(has_java_source_in_archive(&sources, "org/demo/Util.class"));
+        assert!(has_java_source_in_archive(&sources, "org/demo/Util$Inner.class"));
+        assert!(has_java_source_in_archive(&sources, "org/demo/Util.java"));
+        assert!(has_java_source_in_archive(&sources, "/org\\demo\\Util.class"));
+        assert!(has_java_source_in_archive(&sources, "Root.class"));
+        assert!(!has_java_source_in_archive(&sources, "org/demo/Missing.class"));
+        assert!(!has_java_source_in_archive(&sources, "org/demo/Binary.class"));
+        assert!(!has_java_source_in_archive(&sources, "org/demo/Util.txt"));
+        assert!(!has_java_source_in_archive(&tmp.path().join("missing.jar"), "org/demo/Util.class"));
+    }
+
+    #[test]
+    fn matches_prefixed_java_source_entries_like_java_analyzer() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let prefixed = tmp.path().join("prefixed-sources.zip");
+        jar(
+            &prefixed,
+            &[
+                ("src/main/java/org/demo/Util.java", "package org.demo; public class Util {}"),
+                ("java.base/java/util/List.java", "package java.util; public interface List {}"),
+                ("src/Root.java", "public class Root {}"),
+            ],
+        );
+        assert!(has_java_source_in_archive(&prefixed, "org/demo/Util.class"));
+        assert!(has_java_source_in_archive(&prefixed, "org/demo/Util$Inner.class"));
+        assert!(has_java_source_in_archive(&prefixed, "org/demo/Util.java"));
+        assert!(has_java_source_in_archive(&prefixed, "java/util/List.class"));
+        assert!(has_java_source_in_archive(&prefixed, "Root.class"));
+
+        let other_only = tmp.path().join("other-sources.zip");
+        jar(&other_only, &[("org/demo/Other.java", "package org.demo; public class Other {}")]);
+        assert!(!has_java_source_in_archive(&other_only, "org/demo/Util.class"));
+
+        let no_boundary = tmp.path().join("no-boundary-sources.zip");
+        jar(
+            &no_boundary,
+            &[
+                ("xorg/demo/Util.java", "package xorg.demo; public class Util {}"),
+                ("src/xorg/demo/Util.java", "package xorg.demo; public class Util {}"),
+                ("MyRoot.java", "public class MyRoot {}"),
+                ("src/MyRoot.java", "public class MyRoot {}"),
+            ],
+        );
+        assert!(!has_java_source_in_archive(&no_boundary, "org/demo/Util.class"));
+        assert!(!has_java_source_in_archive(&no_boundary, "Root.class"));
     }
 }

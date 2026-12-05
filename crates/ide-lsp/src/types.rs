@@ -147,6 +147,10 @@ pub struct WorkspaceSymbol {
     pub kind: SymbolKind,
     pub container: Option<String>,
     pub location: Location,
+    /// Archive origin of a materialized library file (java-analyzer `sourceOrigin`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub origin: Option<LibrarySourceOrigin>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -608,6 +612,21 @@ pub struct ExtractInterfaceInfo {
     pub class_name: String,
     pub members: Vec<InterfaceMember>,
     pub packages: Vec<String>,
+}
+
+/// The archive entry a library file in java-analyzer's cache was extracted or generated from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySourceOrigin {
+    /// The sources jar or `src.zip` of extracted sources; the class jar or directory of a generated stub.
+    pub archive: String,
+    /// The path inside `archive`, with the module directory in a JDK 9+ `src.zip`.
+    pub entry: String,
+    /// The class jar when `archive` is a sources jar.
+    pub binary_archive: Option<String>,
+    /// Whether the file is a generated stub without real sources.
+    #[serde(default)]
+    pub decompiled: bool,
 }
 
 /// A refactoring checked by the server (Change Signature, Move, Extract Interface): problems to show, the edit when

@@ -101,6 +101,10 @@ const LONG_TIMEOUT: Duration = Duration::from_secs(30);
 /// An explicit Find Usages in Java (#7376): searching a large workspace's sources takes jdtls
 /// longer than other requests, and the user cancels it from the Find tool window instead.
 const USAGES_TIMEOUT: Duration = Duration::from_secs(300);
+/// Max concurrent `java-analyzer/sourceOrigin` lookups per `workspace_symbols` call.
+const WORKSPACE_SYMBOL_ORIGIN_CONCURRENCY: usize = 8;
+/// Total time budget across all servers for enriching `workspace_symbols` with library origins.
+const WORKSPACE_SYMBOL_ORIGIN_BUDGET: Duration = Duration::from_millis(300);
 
 fn did_change_content(
     sync: SyncKind,
@@ -2837,14 +2841,15 @@ impl LspManager {
             }
         });
         let mut out = Outcome::new();
+        let mut groups: Vec<(&Target, Vec<WorkspaceSymbol>)> = Vec::new();
         for (t, r) in join_all(requests).await {
             match r {
                 Ok(r) => {
-                    let acc = out.value.get_or_insert_with(Vec::new);
+                    out.value.get_or_insert_with(Vec::new);
                     if let Some(r) = r {
                         let syms = convert::workspace_symbols(&self.conv(t.enc()), r);
                         self.note_virtual(&t.server, syms.iter().map(|s| s.location.uri.as_deref()));
-                        acc.extend(syms);
+                        groups.push((t, syms));
                     }
                 }
                 Err(e) => out.fail(e),
@@ -2853,7 +2858,85 @@ impl LspManager {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
+        self.attach_library_origins(&mut groups, &cancel).await;
+        if let Some(acc) = out.value.as_mut() {
+            for (_, syms) in groups {
+                acc.extend(syms);
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         out.finish(Vec::new())
+    }
+
+    /// Resolves `java-analyzer/sourceOrigin` for external `.java` files returned by `workspace/symbol`
+    /// so navigation UI can show JAR / JDK module labels instead of cache paths. Bounded in
+    /// concurrency and total elapsed time so slow servers never block the whole search batch.
+    async fn attach_library_origins(&self, groups: &mut [(&Target, Vec<WorkspaceSymbol>)], cancel: &CancellationToken) {
+        let targets: Vec<&Target> = groups.iter().map(|(t, _)| *t).collect();
+        let mut seen: HashSet<(usize, PathBuf)> = HashSet::new();
+        let mut queries: Vec<(usize, PathBuf)> = Vec::new();
+        for (idx, (target, syms)) in groups.iter().enumerate() {
+            if target.run.caps.read().raw["experimental"][java_project::SOURCE_ORIGIN] != true {
+                continue;
+            }
+            for sym in syms {
+                if sym.location.uri.is_none()
+                    && !sym.location.path.starts_with(&self.project_root)
+                    && sym.location.path.extension().and_then(|e| e.to_str()) == Some("java")
+                {
+                    let path = sym.location.path.clone().into_path_buf();
+                    if seen.insert((idx, path.clone())) {
+                        queries.push((idx, path));
+                    }
+                }
+            }
+        }
+        if queries.is_empty() {
+            return;
+        }
+        let lookup_cancel = cancel.child_token();
+        let deadline = tokio::time::Instant::now() + WORKSPACE_SYMBOL_ORIGIN_BUDGET;
+        let mut by_key: HashMap<(usize, PathBuf), LibrarySourceOrigin> = HashMap::new();
+        let targets = &targets;
+        {
+            let mut stream = futures::stream::iter(queries)
+                .map(|(idx, path)| {
+                    let target = targets[idx];
+                    let lookup_cancel = &lookup_cancel;
+                    async move {
+                        let origin =
+                            self.java_source_origin_on(target, &path, Some(lookup_cancel)).await.ok().flatten();
+                        (idx, path, origin)
+                    }
+                })
+                .buffer_unordered(WORKSPACE_SYMBOL_ORIGIN_CONCURRENCY);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    item = tokio::time::timeout_at(deadline, stream.next()) => match item {
+                        Ok(Some((idx, path, Some(origin)))) => {
+                            by_key.insert((idx, path), origin);
+                        }
+                        Ok(Some((_, _, None))) => {}
+                        Ok(None) | Err(_) => break,
+                    },
+                }
+            }
+        }
+        lookup_cancel.cancel();
+        if by_key.is_empty() {
+            return;
+        }
+        for (idx, (_, syms)) in groups.iter_mut().enumerate() {
+            for sym in syms {
+                if let Some(origin) = by_key.get(&(idx, sym.location.path.clone().into_path_buf())) {
+                    sym.origin = Some(origin.clone());
+                }
+            }
+        }
     }
 
     pub async fn code_actions(&self, doc: DocId, range: Range, only: Vec<String>) -> IdeResult<Vec<CodeAction>> {

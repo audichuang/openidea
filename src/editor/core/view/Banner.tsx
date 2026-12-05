@@ -6,6 +6,8 @@ import styles from "./EditorArea.module.css";
 import { classFileBreakpointReason } from "@/platform/classFiles";
 import { gitRevisionOf } from "@/platform/virtualDocs";
 import { tx } from "@/platform/i18n";
+import type { LibrarySourceOrigin } from "@/platform/ipc";
+import { libraryArchiveLabel, useLibraryOrigin } from "@/platform/libraryOrigin";
 import { executeAction } from "@/platform/actions";
 import { useLibrarySources } from "../librarySources";
 
@@ -35,13 +37,15 @@ export function VirtualBanner({
   decompiled,
   description,
   path,
+  origin,
 }: {
   decompiled: boolean;
   description: string | null;
   path: string;
+  origin?: LibrarySourceOrigin | null;
 }) {
   const reason = classFileBreakpointReason(path);
-  const sources = useLibrarySources(path, decompiled);
+  const sources = useLibrarySources(path, decompiled, origin);
   const message = decompiled
     ? path.startsWith("csharp:")
       ? "Decompiled assembly (read-only)."
@@ -122,6 +126,13 @@ function ContributedBanner({ banner, path }: { banner: EditorBannerContribution;
   ) : null;
 }
 
+/** Notice above a decompiled stub materialized on disk by java-analyzer (`sourceOrigin.decompiled`). */
+export function JavaLibraryBanner({ path }: { path: string }) {
+  const origin = useLibraryOrigin(path);
+  if (!origin?.decompiled) return null;
+  return <VirtualBanner path={path} decompiled description={libraryArchiveLabel(origin)} origin={origin} />;
+}
+
 /** Banners features contribute for `path` (`registerEditorBanner`), in order. */
 export function EditorBanners({ path }: { path: string }) {
   const map = useEditorBanners((s) => s.banners);
@@ -131,6 +142,7 @@ export function EditorBanners({ path }: { path: string }) {
   );
   return (
     <>
+      <JavaLibraryBanner path={path} />
       {banners.map((b) => (
         <ContributedBanner key={b.id} banner={b} path={path} />
       ))}

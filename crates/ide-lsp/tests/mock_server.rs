@@ -10232,3 +10232,463 @@ async fn extract_interface_falls_back_to_jdtls_without_capability() {
     assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
     h.mgr.shutdown_all().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn library_source_origin_asks_running_java_analyzer_only() {
+    const METHOD: &str = "java-analyzer/sourceOrigin";
+    let h = harness_configured(
+        "java",
+        "java",
+        &[("jdtls", incremental_caps()), ("java-analyzer", json!({"experimental": {METHOD: true}}))],
+        |_| {},
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let cached = cache.path().join("sources/src/0123456789abcdef/org/demo/Foo.java");
+    // Querying before any server runs neither starts a server nor adds a route.
+    assert_eq!(h.mgr.java_source_origin(&cached).await.unwrap(), None);
+    assert!(h.mgr.servers().is_empty());
+
+    h.open("Main.java", "class Main {}\n");
+    for name in ["jdtls", "java-analyzer"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let server = h.launcher.state("java-analyzer");
+    let m2 = cache.path().join("m2");
+    let (sources, jar) = (m2.join("foo-1.0-sources.jar"), m2.join("foo-1.0.jar"));
+    server.respond(
+        METHOD,
+        json!({"archive": uri_of(&sources), "entry": "org/demo/Foo.java", "binaryArchive": uri_of(&jar), "decompiled": false}),
+    );
+    assert_eq!(
+        h.mgr.java_source_origin(&cached).await.unwrap(),
+        Some(LibrarySourceOrigin {
+            archive: sources.to_string_lossy().into_owned(),
+            entry: "org/demo/Foo.java".into(),
+            binary_archive: Some(jar.to_string_lossy().into_owned()),
+            decompiled: false,
+        })
+    );
+    assert_eq!(server.requested(METHOD), [json!({"uri": uri_of(&cached)})]);
+    assert!(h.launcher.state("jdtls").requested(METHOD).is_empty());
+
+    // A generated stub has decompiled == true and no binaryArchive; project files return None.
+    server.respond(METHOD, json!({"archive": uri_of(&jar), "entry": "org/demo/Foo.class", "decompiled": true}));
+    let stub = h.mgr.java_source_origin(&cached).await.unwrap().unwrap();
+    assert_eq!((stub.entry.as_str(), stub.binary_archive, stub.decompiled), ("org/demo/Foo.class", None, true));
+    server.respond(METHOD, Value::Null);
+    assert_eq!(h.mgr.java_source_origin(&h.root.join("Main.java")).await.unwrap(), None);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_symbols_enrich_external_java_analyzer_files_with_origin() {
+    const ORIGIN: &str = "java-analyzer/sourceOrigin";
+    let mut caps = incremental_caps();
+    caps["workspaceSymbolProvider"] = json!(true);
+    caps["experimental"] = json!({ ORIGIN: true });
+    let h = harness_configured("java", "java", &[("java-analyzer", caps)], |_| {});
+    h.open("Main.java", "class Main {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+
+    let cache = tempfile::tempdir().unwrap();
+    let stub = cache.path().join("sources/stubs/0123456789abcdef/org/apache/commons/lang3/StringUtils.java");
+    let jar = cache.path().join("m2/commons-lang3-3.20.0.jar");
+    let project_file = h.root.join("src/AppStringUtils.java");
+
+    let server = h.launcher.state("java-analyzer");
+    server.respond(
+        "workspace/symbol",
+        json!([
+            {
+                "name": "StringUtils",
+                "kind": 5,
+                "containerName": "org.apache.commons.lang3",
+                "location": { "uri": uri_of(&stub), "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 11 } } }
+            },
+            {
+                "name": "AppStringUtils",
+                "kind": 5,
+                "containerName": "com.example",
+                "location": { "uri": uri_of(&project_file), "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 14 } } }
+            }
+        ]),
+    );
+    server.respond(
+        ORIGIN,
+        json!({ "archive": uri_of(&jar), "entry": "org/apache/commons/lang3/StringUtils.class", "decompiled": true }),
+    );
+
+    let syms = h.mgr.workspace_symbols("StringUtils", CancellationToken::new()).await.unwrap();
+    assert_eq!(syms.len(), 2);
+    assert_eq!(
+        syms[0].origin,
+        Some(LibrarySourceOrigin {
+            archive: jar.to_string_lossy().into_owned(),
+            entry: "org/apache/commons/lang3/StringUtils.class".into(),
+            binary_archive: None,
+            decompiled: true,
+        })
+    );
+    assert_eq!(syms[1].origin, None);
+    // Only the external cache file was queried for sourceOrigin, not the project file.
+    assert_eq!(server.requested(ORIGIN), [json!({"uri": uri_of(&stub)})]);
+    h.mgr.shutdown_all().await;
+}
+
+fn write_test_zip(path: &Path, entries: &[(&str, &str)]) {
+    use std::io::Write;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, text) in entries {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn java_attach_sources_replaces_stub_and_locates_declaration() {
+    const ORIGIN: &str = "java-analyzer/sourceOrigin";
+    const ATTACH: &str = "java-analyzer/attachSources";
+    let h = harness_configured(
+        "java",
+        "java",
+        &[("java-analyzer", json!({"experimental": {ORIGIN: true, ATTACH: true}}))],
+        |_| {},
+    );
+    h.open("Main.java", "class Main {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    assert!(h.mgr.java_can_attach_sources());
+
+    let cache = tempfile::tempdir().unwrap();
+    let stub = cache.path().join("sources/stubs/abcdef0123456789/org/demo/Util.java");
+    std::fs::create_dir_all(stub.parent().unwrap()).unwrap();
+    std::fs::write(&stub, "// decompiled stub\npublic class Util {\n    public static void helper() {}\n}\n").unwrap();
+    let jar = cache.path().join("m2/demo-1.0.jar");
+    let valid_sources = cache.path().join("m2/demo-1.0-sources.jar");
+    let wrong_sources = cache.path().join("m2/other-1.0-sources.jar");
+    let real_source = "package org.demo;\n\n/** Real source */\npublic class Util {\n    public static void helper() {\n        System.out.println();\n    }\n}\n";
+    write_test_zip(&valid_sources, &[("org/demo/Util.java", real_source)]);
+    write_test_zip(&wrong_sources, &[("org/demo/Other.java", "package org.demo; public class Other {}")]);
+
+    let server = h.launcher.state("java-analyzer");
+
+    // H2: an archive that does not contain the target class's .java entry is rejected BEFORE
+    // sending `java-analyzer/attachSources`, so the JAR's attachment mapping is never mutated.
+    let wrong_outcome = h
+        .mgr
+        .java_attach_sources_location(
+            &stub,
+            &jar,
+            "org/demo/Util.class",
+            wrong_sources,
+            Pos::new(2, 25),
+            &CancellationToken::new(),
+        )
+        .await;
+    assert!(!wrong_outcome.attach_sent);
+    assert!(wrong_outcome.location.unwrap().is_none());
+    assert!(server.requested(ATTACH).is_empty(), "must not call attachSources for an archive missing the class");
+
+    let stub_for_cb = stub.clone();
+    let jar_uri = uri_of(&jar);
+    let sources_uri = uri_of(&valid_sources);
+    let replaced = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let replaced_cb = replaced.clone();
+    let real_source_cb = real_source.to_owned();
+    *server.responder.lock() = Some(Arc::new(move |_s, method, _params| match method {
+        ATTACH => {
+            std::fs::write(&stub_for_cb, &real_source_cb).unwrap();
+            replaced_cb.store(true, Ordering::SeqCst);
+            Some(json!({ "attached": true, "sources": sources_uri }))
+        }
+        ORIGIN => {
+            if replaced_cb.load(Ordering::SeqCst) {
+                Some(json!({
+                    "archive": sources_uri,
+                    "entry": "org/demo/Util.java",
+                    "binaryArchive": jar_uri,
+                    "decompiled": false
+                }))
+            } else {
+                Some(json!({ "archive": jar_uri, "entry": "org/demo/Util.class", "decompiled": true }))
+            }
+        }
+        _ => None,
+    }));
+
+    // Caret on `helper` at line 2, col 25 of the stub.
+    let outcome = h
+        .mgr
+        .java_attach_sources_location(
+            &stub,
+            &jar,
+            "org/demo/Util.class",
+            valid_sources.clone(),
+            Pos::new(2, 25),
+            &CancellationToken::new(),
+        )
+        .await;
+    assert!(outcome.attach_sent);
+    let loc = outcome.location.unwrap().expect("stub replaced with source");
+    assert_eq!(loc.path.as_ref() as &Path, stub.as_path());
+    assert_eq!(loc.range.start.line, 4);
+    assert_eq!(server.requested(ATTACH), [json!({"archive": uri_of(&jar), "sources": uri_of(&valid_sources)})]);
+
+    // H3: if post-attach sourceOrigin still reports decompiled == true -> None, with attach_sent == true.
+    let jar_uri_missing = uri_of(&jar);
+    *server.responder.lock() = Some(Arc::new(move |_s, method, _params| match method {
+        ATTACH => Some(json!({ "attached": true })),
+        ORIGIN => Some(json!({ "archive": jar_uri_missing, "entry": "org/demo/Util.class", "decompiled": true })),
+        _ => None,
+    }));
+    let still_decompiled = h
+        .mgr
+        .java_attach_sources_location(
+            &stub,
+            &jar,
+            "org/demo/Util.class",
+            valid_sources.clone(),
+            Pos::new(0, 0),
+            &CancellationToken::new(),
+        )
+        .await;
+    assert!(still_decompiled.attach_sent);
+    assert!(still_decompiled.location.unwrap().is_none());
+
+    // H3: if post-attach sourceOrigin returns null (or fails/times out), it MUST NOT report success.
+    *server.responder.lock() = Some(Arc::new(move |_s, method, _params| match method {
+        ATTACH => Some(json!({ "attached": true })),
+        ORIGIN => Some(Value::Null),
+        _ => None,
+    }));
+    let null_origin = h
+        .mgr
+        .java_attach_sources_location(
+            &stub,
+            &jar,
+            "org/demo/Util.class",
+            valid_sources.clone(),
+            Pos::new(0, 0),
+            &CancellationToken::new(),
+        )
+        .await;
+    assert!(null_origin.attach_sent);
+    assert!(null_origin.location.unwrap().is_none(), "null sourceOrigin must not be treated as success");
+
+    // H3: if post-attach sourceOrigin fails with an RPC error (same None path as a timeout), still not success.
+    server.errors.lock().insert(ORIGIN.into(), (-32603, "origin unavailable".into()));
+    let errored_origin = h
+        .mgr
+        .java_attach_sources_location(
+            &stub,
+            &jar,
+            "org/demo/Util.class",
+            valid_sources.clone(),
+            Pos::new(0, 0),
+            &CancellationToken::new(),
+        )
+        .await;
+    server.errors.lock().remove(ORIGIN);
+    assert!(errored_origin.attach_sent);
+    assert!(
+        errored_origin.location.unwrap().is_none(),
+        "errored/timed-out sourceOrigin must not be treated as success"
+    );
+
+    // H3: if cancelled while attachSources is in flight, attach_sent is still true so callers sync open docs.
+    let cancel = CancellationToken::new();
+    let cancel_trigger = cancel.clone();
+    let gate = Arc::new(Gate::default());
+    let gate_cb = gate.clone();
+    *server.responder.lock() = Some(Arc::new(move |_s, method, _params| match method {
+        ATTACH => {
+            cancel_trigger.cancel();
+            gate_cb.hold();
+            Some(json!({ "attached": true }))
+        }
+        _ => None,
+    }));
+    let cancelled = h
+        .mgr
+        .java_attach_sources_location(&stub, &jar, "org/demo/Util.class", valid_sources, Pos::new(0, 0), &cancel)
+        .await;
+    gate.open();
+    assert!(cancelled.attach_sent, "attach_sent must be true once attachSources was dispatched");
+    assert_eq!(cancelled.location.unwrap_err().kind, ide_core::error::ErrorKind::Cancelled);
+
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn java_attach_sources_accepts_prefixed_zip_and_rejects_unbounded_suffix() {
+    const ORIGIN: &str = "java-analyzer/sourceOrigin";
+    const ATTACH: &str = "java-analyzer/attachSources";
+    let h = harness_configured(
+        "java",
+        "java",
+        &[("java-analyzer", json!({"experimental": {ORIGIN: true, ATTACH: true}}))],
+        |_| {},
+    );
+    h.open("Main.java", "class Main {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+
+    let cache = tempfile::tempdir().unwrap();
+    let stub = cache.path().join("sources/stubs/abcdef0123456789/org/demo/Util.java");
+    std::fs::create_dir_all(stub.parent().unwrap()).unwrap();
+    std::fs::write(&stub, "// decompiled stub\npublic class Util {\n    public static void helper() {}\n}\n").unwrap();
+    let jar = cache.path().join("m2/demo-1.0.jar");
+    let real_source =
+        "package org.demo;\n\n/** Prefixed source */\npublic class Util {\n    public static void helper() {}\n}\n";
+
+    let other_sources = cache.path().join("m2/other-1.0-sources.zip");
+    write_test_zip(&other_sources, &[("org/demo/Other.java", "package org.demo; public class Other {}")]);
+    let no_boundary_sources = cache.path().join("m2/xorg-1.0-sources.zip");
+    write_test_zip(&no_boundary_sources, &[("xorg/demo/Util.java", "package xorg.demo; public class Util {}")]);
+    let prefixed_sources = cache.path().join("m2/prefixed-1.0-sources.zip");
+    write_test_zip(&prefixed_sources, &[("src/main/java/org/demo/Util.java", real_source)]);
+
+    let server = h.launcher.state("java-analyzer");
+
+    for rejected in [other_sources, no_boundary_sources] {
+        let outcome = h
+            .mgr
+            .java_attach_sources_location(
+                &stub,
+                &jar,
+                "org/demo/Util.class",
+                rejected,
+                Pos::new(2, 25),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(!outcome.attach_sent);
+        assert!(outcome.location.unwrap().is_none());
+    }
+    assert!(server.requested(ATTACH).is_empty(), "rejected archives must not trigger attachSources");
+
+    let stub_for_cb = stub.clone();
+    let jar_uri = uri_of(&jar);
+    let sources_uri = uri_of(&prefixed_sources);
+    let real_source_cb = real_source.to_owned();
+    *server.responder.lock() = Some(Arc::new(move |_s, method, _params| match method {
+        ATTACH => {
+            std::fs::write(&stub_for_cb, &real_source_cb).unwrap();
+            Some(json!({ "attached": true, "sources": sources_uri }))
+        }
+        ORIGIN => Some(json!({
+            "archive": sources_uri,
+            "entry": "src/main/java/org/demo/Util.java",
+            "binaryArchive": jar_uri,
+            "decompiled": false
+        })),
+        _ => None,
+    }));
+
+    let outcome = h
+        .mgr
+        .java_attach_sources_location(
+            &stub,
+            &jar,
+            "org/demo/Util.class",
+            prefixed_sources.clone(),
+            Pos::new(2, 25),
+            &CancellationToken::new(),
+        )
+        .await;
+    assert!(outcome.attach_sent);
+    let loc = outcome.location.unwrap().expect("prefixed zip should attach and locate declaration");
+    assert_eq!(loc.range.start.line, 4);
+    assert_eq!(server.requested(ATTACH), [json!({"archive": uri_of(&jar), "sources": uri_of(&prefixed_sources)})]);
+
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_symbols_caps_origin_enrichment_concurrency_and_time_budget() {
+    const ORIGIN: &str = "java-analyzer/sourceOrigin";
+    let mut caps = incremental_caps();
+    caps["workspaceSymbolProvider"] = json!(true);
+    caps["experimental"] = json!({ ORIGIN: true });
+    let h = harness_configured("java", "java", &[("java-analyzer", caps)], |_| {});
+    h.open("Main.java", "class Main {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+
+    let cache = tempfile::tempdir().unwrap();
+    let jar = cache.path().join("m2/commons-lang3-3.20.0.jar");
+    let project_file = h.root.join("src/ProjectType.java");
+    let slow_file = cache.path().join("sources/stubs/slow/org/demo/SlowType.java");
+    let fast_files: Vec<PathBuf> =
+        (0..10).map(|i| cache.path().join(format!("sources/stubs/fast/org/demo/Fast{i}.java"))).collect();
+
+    let mut symbol_items = vec![
+        json!({
+            "name": "ProjectType",
+            "kind": 5,
+            "containerName": "com.example",
+            "location": { "uri": uri_of(&project_file), "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 11 } } }
+        }),
+        json!({
+            "name": "SlowType",
+            "kind": 5,
+            "containerName": "org.demo",
+            "location": { "uri": uri_of(&slow_file), "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 8 } } }
+        }),
+    ];
+    for (i, path) in fast_files.iter().enumerate() {
+        symbol_items.push(json!({
+            "name": format!("Fast{i}"),
+            "kind": 5,
+            "containerName": "org.demo",
+            "location": { "uri": uri_of(path), "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 5 } } }
+        }));
+    }
+
+    let server = h.launcher.state("java-analyzer");
+    server.respond("workspace/symbol", Value::Array(symbol_items));
+
+    let slow_uri = uri_of(&slow_file);
+    let jar_uri = uri_of(&jar);
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    let in_flight_cb = in_flight.clone();
+    let max_in_flight_cb = max_in_flight.clone();
+    *server.responder.lock() = Some(Arc::new(move |_s, method, params| {
+        if method != ORIGIN {
+            return None;
+        }
+        let active = in_flight_cb.fetch_add(1, Ordering::SeqCst) + 1;
+        max_in_flight_cb.fetch_max(active, Ordering::SeqCst);
+        let uri = params["uri"].as_str().unwrap_or_default();
+        let response = if uri == slow_uri {
+            std::thread::sleep(Duration::from_secs(2));
+            json!({ "archive": jar_uri, "entry": "org/demo/SlowType.class", "decompiled": true })
+        } else {
+            std::thread::sleep(Duration::from_millis(20));
+            json!({ "archive": jar_uri, "entry": "org/demo/Fast.class", "decompiled": true })
+        };
+        in_flight_cb.fetch_sub(1, Ordering::SeqCst);
+        Some(response)
+    }));
+
+    let started = std::time::Instant::now();
+    let syms = h.mgr.workspace_symbols("Type", CancellationToken::new()).await.unwrap();
+    let elapsed = started.elapsed();
+
+    assert!(elapsed < Duration::from_millis(1200), "slow sourceOrigin stalled workspace_symbols for {elapsed:?}");
+    assert_eq!(syms.len(), 12);
+    assert_eq!(syms[0].name, "ProjectType");
+    assert_eq!(syms[0].origin, None);
+    assert_eq!(syms[1].name, "SlowType");
+    assert_eq!(syms[1].origin, None, "timed-out symbol falls back to no origin");
+    assert!(
+        syms[2..].iter().any(|s| s.origin.is_some()),
+        "fast external symbols must still receive origins even when another symbol times out"
+    );
+    assert!(
+        max_in_flight.load(Ordering::SeqCst) <= 8,
+        "origin enrichment concurrency exceeded cap: {}",
+        max_in_flight.load(Ordering::SeqCst)
+    );
+    h.mgr.shutdown_all().await;
+}

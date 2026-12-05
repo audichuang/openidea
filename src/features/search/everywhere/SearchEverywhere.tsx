@@ -890,8 +890,12 @@ function describe(row: SeRow | undefined): string {
     case "file":
       return row.rel;
     case "symbol":
-      // A library class: its archive and package, not the server's document URI.
-      return isVirtualUri(row.path) ? virtualContainer(row.path) : `${row.rel}:${row.line + 1}`;
+      // A library class: its archive and package, not the server's document URI or cache path.
+      return (
+        row.libraryTitle ??
+        row.library ??
+        (isVirtualUri(row.path) ? virtualContainer(row.path) : `${row.rel}:${row.line + 1}`)
+      );
     case "text":
       return `${row.rel}:${row.line + 1}`;
   }
@@ -991,7 +995,11 @@ function ResultRow({
             <HighlightedText className={styles.name} text={row.display} indices={row.indices} tone={tone} />
             {row.container && <span className={styles.location}>{row.container}</span>}
           </span>
-          {row.section === "classes" ? (
+          {row.library ? (
+            <span className={styles.right} title={row.libraryTitle ?? row.library}>
+              {row.library}
+            </span>
+          ) : row.section === "classes" ? (
             <ResultPath path={relDir(row.rel) || basename(row.rel)} className={styles.right} />
           ) : (
             <span className={styles.right}>{basename(row.rel)}</span>

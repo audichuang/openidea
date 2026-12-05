@@ -25,8 +25,12 @@ const { Breadcrumbs, CodeBreadcrumbs } = await import("./StatusItems");
 const { NavBarPopup, openNavBarPopup, useNavBarPopup } = await import("./NavBarPopup");
 const { useContextMenuStore } = await import("@/ui");
 const { clearBreadcrumbOverrides, useBreadcrumbOverrides } = await import("../breadcrumbs");
+const { resetLibraryOriginsForTests, useLibraryOrigins } = await import("@/platform/libraryOrigin");
 
-afterEach(() => clearBreadcrumbOverrides());
+afterEach(() => {
+  clearBreadcrumbOverrides();
+  resetLibraryOriginsForTests();
+});
 
 const PATH = "/p/Orders.ts";
 const span = (from: number, to: number) => ({ start: { line: from, col: 0 }, end: { line: to, col: 0 } });
@@ -410,6 +414,37 @@ describe("code breadcrumb symbol chooser", () => {
     useOutline.setState({ [PATH]: [] });
     const view = render(<CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />);
     expect(screen.queryByRole("navigation", { name: "Code breadcrumbs" })).toBeNull();
+    view.unmount();
+  });
+
+  it("shows JAR and package crumbs for a materialized java-analyzer library file", () => {
+    const stub = "/cache/java-analyzer/sources/stubs/0123456789abcdef/org/apache/commons/lang3/StringUtils.java";
+    useProject.setState({
+      project: {
+        root: "/p",
+        name: "App",
+        settings: { appearance: { navigationBar: "top" } },
+        trusted: true,
+        isGit: false,
+      } as never,
+      settings: { appearance: { navigationBar: "top" } } as unknown as Settings,
+    });
+    useLibraryOrigins.setState({
+      projectRoot: "/p",
+      version: 0,
+      entries: {
+        [stub]: {
+          archive: "/m2/org/apache/commons/commons-lang3/3.20.0/commons-lang3-3.20.0.jar",
+          entry: "org/apache/commons/lang3/StringUtils.class",
+          binaryArchive: null,
+          decompiled: true,
+        },
+      },
+    });
+    act(() => useEditorStatus.setState({ status: { ...caret(0, 0), path: stub } }));
+    const view = render(<Breadcrumbs />);
+    const labels = screen.getAllByRole("button").map((b) => b.textContent);
+    expect(labels).toEqual(["commons-lang3-3.20.0.jar", "org.apache.commons.lang3", "StringUtils.java"]);
     view.unmount();
   });
 });

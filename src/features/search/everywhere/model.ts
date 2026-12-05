@@ -4,6 +4,7 @@
  */
 import type { Action } from "@/platform/actions";
 import type { FileMatch, LineMatch, SymbolMatch, WorkspaceSymbol } from "@/platform/ipc";
+import { libraryArchiveLabel, libraryOriginContainer } from "@/platform/libraryOrigin";
 import { searchCategories, type SearchCategoryId, type SettingsSearchEntry } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import { basename, isTypeKind, relDir, symbolDisplayName } from "../common/open";
@@ -109,6 +110,9 @@ export interface SymbolItem {
   container: string | null;
   path: string;
   rel: string;
+  /** Archive / JDK module label for a materialized library symbol (java-analyzer `sourceOrigin`). */
+  library?: string;
+  libraryTitle?: string;
   line: number;
   col: number;
   indices: number[];
@@ -332,6 +336,8 @@ export function mergeSymbols(
     if (qualified.container && !(s.container && matchText(containerTail(s.container), qualified.container))) continue;
     seen.add(k);
     const rel = opts.root && inProject ? path.slice(opts.root.length + 1) : libraryLocation(path);
+    const library = s.origin ? libraryArchiveLabel(s.origin) : undefined;
+    const libraryTitle = s.origin ? libraryOriginContainer(s.origin) : undefined;
     scored.push({
       item: {
         kind: "symbol",
@@ -342,6 +348,7 @@ export function mergeSymbols(
         container: s.container,
         path,
         rel,
+        ...(library ? { library, libraryTitle } : {}),
         line,
         col: s.location.range.start.col,
         indices: hit.indices,
