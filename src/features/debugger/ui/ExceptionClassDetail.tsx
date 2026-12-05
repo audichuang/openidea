@@ -68,6 +68,7 @@ export function ExceptionClassDetail({
   bp: ExceptionClassEntry;
   commitRef: MutableRefObject<(() => void) | null>;
 }) {
+  const unsupportedAdapters = useExceptionBreakpoints((s) => s.unsupportedClassAdapters);
   const [className, setClassName] = useState(bp.className);
   const [filters, setFilters] = useState(bp.classFilters);
   const draft = useRef({ className, filters });
@@ -80,6 +81,7 @@ export function ExceptionClassDetail({
     };
   });
   const title = bp.className || tx("No class chosen");
+  const adapters = unsupportedAdapters.join(", ");
   return (
     <div className={styles.detail}>
       <div className={styles.bpTitle}>
@@ -91,6 +93,11 @@ export function ExceptionClassDetail({
           <T>Remove</T>
         </Button>
       </div>
+      {adapters && (
+        <div className={styles.statusLine} role="status">
+          {tx`Not supported by ${adapters}: this breakpoint will not stop the current session. Use that debugger's Caught / Uncaught Exceptions filters, or debug with jdtls (java-debug).`}
+        </div>
+      )}
       <Checkbox checked={bp.enabled} onChange={(enabled) => updateExceptionClass(bp.id, { enabled })} label="Enabled" />
       <label className={styles.field}>
         <span className={styles.label}>

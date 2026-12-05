@@ -2961,6 +2961,7 @@
   "Catch class filter patterns": "Catch class filter patterns",
   "Condition expression": "Condition expression",
   "Not available with java-debug: it suspends at every exception it reports, so a condition or a catch location cannot let one pass.": "Not available with java-debug: it suspends at every exception it reports, so a condition or a catch location cannot let one pass.",
+  "Not supported by {adapters}: this breakpoint will not stop the current session. Use that debugger's Caught / Uncaught Exceptions filters, or debug with jdtls (java-debug).": "Not supported by {adapters}: this breakpoint will not stop the current session. Use that debugger's Caught / Uncaught Exceptions filters, or debug with jdtls (java-debug).",
   "e.g. /api/": "e.g. /api/",
   "Part of a request URL": "Part of a request URL",
   "Mouse": "Mouse",
