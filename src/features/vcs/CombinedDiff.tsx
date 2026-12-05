@@ -15,7 +15,14 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { defaultRangeExtractor, elementScroll, useVirtualizer, type Range } from "@tanstack/react-virtual";
+import {
+  defaultRangeExtractor,
+  elementScroll,
+  measureElement,
+  observeElementRect,
+  useVirtualizer,
+  type Range,
+} from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
 import { tx } from "@/platform/i18n";
@@ -283,6 +290,16 @@ export function CombinedDiffView({
     estimateSize: () => ESTIMATE,
     overscan: 4,
     rangeExtractor,
+    // A view with no height (hidden behind a maximized tool window) makes the library render nothing,
+    // skipping `rangeExtractor`: report at least 1 px so the focused and unsaved blocks stay mounted.
+    observeElementRect: (instance, cb) =>
+      observeElementRect(instance, (rect) => cb({ ...rect, height: Math.max(rect.height, 1) })),
+    // While the view is hidden its blocks are 0 px tall: recording that would collapse every block onto
+    // one offset and mount them all. Keep the last known size (or the estimate) instead.
+    measureElement: (node, entry, instance) =>
+      measureElement(node, entry, instance) ||
+      instance.itemSizeCache.get(keys[instance.indexFromElement(node)]!) ||
+      ESTIMATE,
     // A correction for a block above moves the view by its delta from wherever it is now: a `scrollTo`
     // (the library's offset plus the delta) can drop wheel scrolling still in flight in WebKit.
     scrollToFn: (offset, options, instance) => {
@@ -335,9 +352,8 @@ export function CombinedDiffView({
   const allCollapsed = items.length > 0 && keys.every((key) => collapsed.has(key));
 
   // fork: a block this view has mounted stays mounted while it holds unsaved working-tree edits (its
-  // editor carries their undo history) or what `rangeExtractor` keeps. A hidden scroller (a maximized
-  // tool window) measures 0 high, and virtual-core then mounts nothing without asking
-  // `rangeExtractor`: unmounting would save staged edits to the index.
+  // editor carries their undo history) or what `rangeExtractor` keeps: unmounting would save staged
+  // edits to the index.
   const virtualItems = virtualizer.getVirtualItems();
   const inView = new Set(virtualItems.map((row) => row.index));
   const dirtyDocs = new Set(maybeEditorService()?.dirtyDocumentIds?.() ?? []);

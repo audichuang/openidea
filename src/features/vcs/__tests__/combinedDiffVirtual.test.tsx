@@ -529,15 +529,21 @@ describe("the all-in-one diff with many files", () => {
 
       scroll(scroller(), 60 * 200);
       const mid = items[60]!.path;
+      // Inside the 600 px view, past the overscan of a collapsed one.
+      const below = items[66]!.path;
       expect(mounted()).toContain(edited);
       expect(mounted()).toContain(focusedPath);
       expect(mounted()).toContain(mid);
+      expect(mounted()).toContain(below);
+      const shownBefore = mounted().length;
 
       // Collapse viewport height to 0 (as when maximizing a tool window hides the editor area).
       viewHeight = 0;
       fireResize(scroller());
-      // Non-pinned viewport blocks unmount at height 0, confirming virtual-core saw outerSize === 0.
-      expect(mounted()).not.toContain(mid);
+      // Blocks only the full view reached unmount, confirming virtual-core saw the collapsed height,
+      // and the hidden blocks do not all mount at one offset.
+      expect(mounted()).not.toContain(below);
+      expect(mounted().length).toBeLessThan(shownBefore);
       // Both the dirty block and the focused block stay mounted in place.
       expect(mounted()).toContain(edited);
       expect(mounted()).toContain(focusedPath);
@@ -551,6 +557,7 @@ describe("the all-in-one diff with many files", () => {
       viewHeight = VIEW;
       fireResize(scroller());
       expect(mounted()).toContain(mid);
+      expect(mounted()).toContain(below);
       expect(screen.getByLabelText(`Edit ${edited}`)).toBe(editedField);
       expect(editedField.value).toBe("unsaved across zero height");
       expect(dirtyDocs.has(editedDocId)).toBe(true);
