@@ -9,7 +9,7 @@ description: Unattended pipeline that rebases the OpenIDEA fork's develop onto t
 
 ## 範圍
 
-只做一件事：把 develop 搬到上游最新 release，閘門全過而且是 CLEAN 或 MECHANICAL 就移動 develop 並發版。MANUAL 的照樣盡力解完、跑完閘門，再做第 3b 步的自審：通過就同樣移動 develop 並發版，沒通過才留 PR 給使用者。使用者要的是「不是有衝突就問我」：判斷得了的自己判斷、自己找人審；不擋使用的 finding 開 issue 列為已知問題（第 3b 步第 5 點）；視窗 chrome 由第 3c 步在本機實機檢查，只把 FORK.md 保留給使用者的其他東西和檢查沒過的交回。交回時只留使用者才能決定或才做得到的事。交人分兩級：技術判斷（解法對不對、finding 成不成立、該歸哪一類、advisor 也判斷不了的）由你和 Fable 裁定：用 Agent 工具派 `model: "fable"` 的審查者，給它 finding、證據與你的看法，照它的裁定做，Fable 也判斷不了才交人。Fable 只依證據判定 finding 成不成立、符不符合第 3b 步第 5 點各類的條件，不能豁免那些條件，也不能放行 fork 造成的紅、重現出的資料遺失或保留路徑；只有 FORK.md「Reserved for the user」的保留路徑（ClipCode 格式、更新鏈、削弱閘門的修正；視窗 chrome 只在第 3c 步沒過或做不了時）、FORK.md 標為 the user's call 的客製取捨，以及修不掉的紅才找使用者。慢沒關係；做不下去就停下來交人，不要為了發版硬修。
+只做一件事：把 develop 搬到上游最新 release，閘門全過而且是 CLEAN 或 MECHANICAL 就移動 develop 並發版。MANUAL 的照樣盡力解完、跑完閘門，再做第 3b 步的自審：通過就同樣移動 develop 並發版，沒通過才留 PR 給使用者。使用者要的是「不是有衝突就問我」：判斷得了的自己判斷、自己找人審；不擋使用的 finding 列進已知問題總表 #823（第 3b 步第 5 點）；視窗 chrome 由第 3c 步在本機實機檢查，只把 FORK.md 保留給使用者的其他東西和檢查沒過的交回。交回時只留使用者才能決定或才做得到的事。交人分兩級：技術判斷（解法對不對、finding 成不成立、該歸哪一類、advisor 也判斷不了的）由你和 Fable 裁定：用 Agent 工具派 `model: "fable"` 的審查者，給它 finding、證據與你的看法，照它的裁定做，Fable 也判斷不了才交人。Fable 只依證據判定 finding 成不成立、符不符合第 3b 步第 5 點各類的條件，不能豁免那些條件，也不能放行 fork 造成的紅、重現出的資料遺失或保留路徑；只有 FORK.md「Reserved for the user」的保留路徑（ClipCode 格式、更新鏈、削弱閘門的修正；視窗 chrome 只在第 3c 步沒過或做不了時）、FORK.md 標為 the user's call 的客製取捨，以及修不掉的紅才找使用者。慢沒關係；做不下去就停下來交人，不要為了發版硬修。
 
 不處理，只列進第 7 步通知：這次沒碰到的既有問題、功能改進與重構、第 3c 步以外的實機 UI 測試。
 
@@ -113,7 +113,7 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
 3. 舊 SHA 已跑出的結果（紅的 job、失敗的測試）照樣讀，寫進候選表；綠的結果不算最新 SHA 的證據。
 4. 完整閘門與 CI 最後都要在同一個最終 SHA 上綠，見第 4 步的「同一個 SHA」。
 
-`fork-ci.yml` 裡註解標 #252 的 filter（上游也紅而加的），對照上游 NB 的同一個 job：上游已經綠的，在 #252 留言列出可以拿掉的條目和上游 run，寫進第 7 步細節。這一輪不拿掉：拿掉後 fork 紅了，要放回去又是削弱閘門。之後由一般 PR 拿掉。
+`fork-ci.yml` 裡上游也紅而加的 filter（註解標的追蹤 issue，12-05 是 #813），對照上游 NB 的同一個 job：上游已經綠的，在那張 issue 留言列出可以拿掉的條目和上游 run，寫進第 7 步細節。這一輪不拿掉：拿掉後 fork 紅了，要放回去又是削弱閘門。之後由一般 PR 拿掉。
 
 結果看 `Fork CI passed` 這個 job。Linux Rust job 停在 `Bindings are up to date`，代表第 1 步第 4 點產生的 bindings 和 CI 不一致：重新產生、推上 `rebase/vNEW`（修正 commit，模式變 MANUAL）。`Upstream ci.yml unchanged` 紅了代表上游改了 `ci.yml`：照 FORK.md 把改動移植進 `fork-ci.yml` 並更新 pin（只更新 pin 的仍是 MECHANICAL，見第 1 步第 5 點；有移植的是修正 commit，模式變 MANUAL）。其他紅的 job 先 `gh run rerun <id> --failed` 一次（只重跑 `rebase/vNEW` 目前 tip 的 run：重跑被取代的舊 run 會進同一個 concurrency group，把最新 SHA 的 run 取消；舊 run 只收集它已有的失敗，候選表記 run id 與 attempt）；再紅就看上游同一個 job 在 vNEW 是否也紅：`gh run list -R l0ng-ai/openidea --workflow ci.yml --commit $(git rev-parse 'vNEW^{commit}') --json databaseId,headSha,conclusion`，只認 `headSha` 等於 vNEW 而且沒被取消的 run：vNEW 自己的 run 被取消時，之後 commit 的 run（只改無關檔案也一樣）不算（v0.1.53 引用了下一個 commit 的 run，#530）。上游也紅 → 不擋（PR 說明附兩邊的 run 連結）；上游綠或沒有可比的 run → 先照第 3b 步第 1 點用對照分支在純上游的程式上跑同一個 job；對照分支也綠 → fork 造成的，照第 2 步的規則修，修完回到第 3 步。
 
@@ -186,15 +186,15 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
 
      證據要是觀察得到的：測試或實測輸出、量測數字、OT 與 NT 上同一個操作的對照，或讀到的程式路徑（`檔案:行`）。「使用者不用這個功能」不能當任何一條的證據；唯一的具名情況是只在遠端開發（`openidea-server`）才會走到的路徑：使用者沒有在用遠端開發，這只能說明「不擋使用」，「不是回歸」等其他各條仍要各自的證據（11-30 的 #594 只寫了使用者不用遠端）。說「不卡住 UI」而 finding 牽涉大量資料（上萬個 commit、大檔）時，要附量測或有上限的程式依據（#593 沒量測）。缺證據就去量、去讀，量不到才照其餘 finding 處理，不是直接交人。
 
-     動作：在已知問題總表 #823 的表格加一列（現象、`檔案:行`、影響、修法、來源 PR），不另開 issue：`gh issue view 823 -R audichuang/openidea --json body --jq .body` 存檔、加列，再 `gh issue edit 823 -R audichuang/openidea --body-file <檔>`；`#823` 寫進 self-reviewed 留言、release notes 的「已知問題」和第 7 步的細節。不算剩下的 finding，不擋，也不用為它再審一輪（v0.1.48 的 #350：外掛讀剪貼簿在檔案加文字的混合格式下只拿到檔名；沒有這個出口時整輪交人）。
+     動作：在已知問題總表 #823 的表格加一列，不另開 issue。列照表頭 `| 原 issue | 問題 | 程式位置 | 狀態 | 來源 |` 寫：原 issue 填 `—`，問題寫現象與影響，程式位置寫 `檔案:行`（上游功能的 finding 寫 NB 的），狀態寫修法或「上游 PR 候選」，來源寫這次的 PR。寫法：`gh issue view 823 -R audichuang/openidea --json body --jq .body > <檔>`；檔案沒有那行表頭就停（讀取失敗，不寫）；同一 `檔案:行` 或同一現象已在表內（重跑的上一次加過）就不再加；加列後 `gh issue edit 823 -R audichuang/openidea --body-file <檔>`，再讀一次確認新列在、其他列數沒少，少了或讀回的與寫入前重讀的不同（別人同時在改）就從頭再做一次。確認後 `#823` 寫進 self-reviewed 留言、release notes 的「已知問題」和第 7 步的細節。不算剩下的 finding，不擋，也不用為它再審一輪（v0.1.48 的 #350：外掛讀剪貼簿在檔案加文字的混合格式下只拿到檔名；沒有這個出口時整輪交人）。
 
    - **上游功能的 finding**：根源完全在新基底（OB..NB 新增或改寫的程式），fork 的程式沒參與（不是解衝突、fork 修正或 fork hunk 接錯上游造成的）。不交人、不擋、不替上游修：照上一條在 #823 加一列（現象、NB 的 `檔案:行`、上游 PR 候選），`#823` 寫進 self-reviewed 留言、release notes 的「已知問題」與第 7 步細節，候選表標上游 PR 候選。你裝官方版也會遇到同一個 bug。審查者或 Codex 評 high 時，只要在 NB（不含 fork commit）上重現、不是下一點的資料遺失，而且上面「已知問題」的其他各條（不是回歸、不當機、不卡 UI、不放寬安全、不在保留路徑）都成立，也照這裡列已知問題、不交人：只豁免「沒有評為 high」那一條（v0.1.57 純新增的 One-shot 自我接續被清掉，#750、#751）。安全問題不開公開 issue，照 FORK.md 走上游 private advisory。
-     - 例外：資料遺失。finding 指向資料遺失時先在 NB 的程式上用測試、腳本或實機嘗試重現（#726 的 Cut 就是讀程式發現、用腳本重現），重現不出來才照上面列已知問題（審查者讀程式的推論不算，FORK.md 2026-11-29 的 standing decision，#729）。重現出來：照 v0.1.49 的 #397 加一個 fork 開關把那個入口關掉或維持 OT 行為（上游程式與測試保留，測試裡把開關打開照跑，另加一個 fork 測試斷言預設）。開關是修正 commit（回第 2、3 步再從第 1 點重審；落在保留路徑照第 1 點交人），issue 寫上游修好後怎麼打開，release notes 寫「上游 #… 的〇〇暫時關閉」。
+     - 例外：資料遺失。finding 指向資料遺失時先在 NB 的程式上用測試、腳本或實機嘗試重現（#726 的 Cut 就是讀程式發現、用腳本重現），重現不出來才照上面列已知問題（審查者讀程式的推論不算，FORK.md 2026-11-29 的 standing decision，#729）。重現出來：照 v0.1.49 的 #397 加一個 fork 開關把那個入口關掉或維持 OT 行為（上游程式與測試保留，測試裡把開關打開照跑，另加一個 fork 測試斷言預設）。開關是修正 commit（回第 2、3 步再從第 1 點重審；落在保留路徑照第 1 點交人），而且要 `gh issue create -R audichuang/openidea` 另開一張 fork issue（開關不進 #823：之後要回頭拿掉），issue 寫上游修好後怎麼打開，release notes 寫「上游 #… 的〇〇暫時關閉」。
      - 上游換掉 OT 上的行為、只是做法不同：照上游，fork 的舊版本與它的測試一起拿掉（2026-11-29 的 standing decision）。換掉的入口讓 fork 功能（ClipCode、Git Graph、視窗 Tab、更新器或 FORK.md 標為 the user's call 的客製化）消失的是回歸，照「其餘 finding」修。
-     - 牽涉的程式在 OT 就有、只是新功能讓它比較容易碰到（v0.1.49 存檔途中打字被清 dirty，#398）：照「既有問題」，在 #823 加一列。
+     - 牽涉的程式在 OT 就有、只是新功能讓它比較容易碰到（v0.1.49 存檔途中打字被清 dirty，#398）：照「既有問題」不擋，另照「已知問題」的動作在 #823 加一列（一般的既有問題只列第 7 步細節，不進總表）。
 
    - **其餘 finding**：能用證據證明不成立的，寫進留言駁回；成立的就修（修正 commit），照第 3 步「推送節奏」推上去；這一輪三者都裁定完後，對最新 NT 從本步**第 1 點**開下一輪（上面「一輪的單位」）。修正 commit 也可能碰到保留路徑，所以要從第 1 點開始。
-   - **輪數上限**：為審查 finding 修正後開的下一輪算新的一輪（只為第 2、3 步的紅而重審的不算，見「一輪的單位」）。第二輪是最後一輪；第二輪的修正含上游功能的開關時，可再開第三輪，第三輪是上限，不開第四輪（v0.1.50 的 #440）。最後一輪的 finding 不再修（例外見「輪中的修正」），照上面的分類出口處理：符合已知問題其餘各條、只差「根治要動結構」（幾行修得掉）的，也照已知問題開 issue，不為它交人（v0.1.53、v0.1.54 的 #530：同一機制每輪找到新路徑，不擋使用的 finding 讓整輪交人）。
+   - **輪數上限**：為審查 finding 修正後開的下一輪算新的一輪（只為第 2、3 步的紅而重審的不算，見「一輪的單位」）。第二輪是最後一輪；第二輪的修正含上游功能的開關時，可再開第三輪，第三輪是上限，不開第四輪（v0.1.50 的 #440）。最後一輪的 finding 不再修（例外見「輪中的修正」），照上面的分類出口處理：符合已知問題其餘各條、只差「根治要動結構」（幾行修得掉）的，也照已知問題在 #823 加一列，不為它交人（v0.1.53、v0.1.54 的 #530：同一機制每輪找到新路徑，不擋使用的 finding 讓整輪交人）。
    - **通過**：三者都沒有剩下的 finding（列為已知問題、或以 fork 開關處理的上游功能 finding 不算），對帳項目也都解釋了。
    - **交人**：最後一輪還有成立、又不符合既有問題、已知問題或上游功能條件的 finding，或你判斷不了、問過 advisor 也判斷不了：先照「範圍」交 Fable 裁定，它依證據判定不成立（駁回）或符合已知問題各條就照做，其餘交人；Fable 也判斷不了，或剩下的是 ClipCode 格式、更新鏈、使用者客製的取捨，才交人。needs-human 留言列出 finding 與你的看法。交人前，最後一輪審查之後才加的修正 commit 也要審完：第 3 點的獨立審查者與第 4 點的 Codex 各看那幾個 commit 一次（不另算一輪，也不因此再修：審出的新問題連同證據列進 needs-human 的細節，跟剩下的 finding 一起交人）。使用者核可的是整個 NT，不該由他當最後一個審查者（v0.1.49 的 needs-human 要使用者「看 4 個修正 commit」，其中「Replace in Files 不覆寫已開分頁在磁碟上的外部修改」那個沒經過任何審查）。第 1 點有視窗 chrome 命中時，交人前的第 3c 步照第 4 步「不符合條件」那段。
 6. 通過 → 確認 `git rev-parse HEAD` 等於這一輪審過的 NT（不等就回第 1 點），而且第 2 步的完整閘門在這個 NT 上沒有 fork 造成的紅、第 3 步的 `Fork CI passed` 在這個 NT 上綠（還在跑就等完再留；紅了就照第 2、3 步修，照「輪中的修正」重審），PR 留言第一行 `<!-- auto-rebase:self-reviewed <NT> -->`，下面寫三者的結果摘要，接第 3c 步（第 1 點有視窗 chrome 命中時）或第 4 步。這個標記只是稽核紀錄，precheck 不讀。run 在這之後、推 develop 之前死掉的話，鎖過期後會從頭重來。
@@ -329,7 +329,7 @@ gh run list -R audichuang/openidea --workflow fork-release.yml --branch rebase/v
 
 CLEAN、MECHANICAL 先做第 3b 步第 1 點的保留路徑檢查：命中的全是視窗 chrome，就先做第 3c 步再回來；命中其他保留項（不論有沒有 chrome）就交人（下面「不符合條件」那段；有 chrome 命中時它會先做第 3c 步）。
 
-條件全部成立才移動：模式是 CLEAN 或 MECHANICAL（或 MANUAL 而第 3b 步通過）、第 3b 步第 1 點的保留路徑檢查沒有命中，或命中的全是視窗 chrome 而第 3c 步留了這一輪 NT（＝HEAD）的 chrome-verified（CLEAN、MECHANICAL 也要做這一點：上游改了視窗 chrome，沒衝突也要實機看；從第 0 步 approved 進來的不用）、第 2 步沒有 fork 造成的紅、第 3 步 `Fork CI passed` 綠。上游也紅的 job 不算綠：上游已修就搬它的修正，否則修測試或照 #252 加 filter 並開 issue，都是修正 commit（模式變 MANUAL）。推上去後回第 2、3 步，再進第 3b 步（加 filter 屬於削弱閘門，只有符合第 3b 步第 1 點「上游也紅的測試」例外時不交人）。從第 0 步 approved 進來的不做這段修正：第 0 步已確認這個 sha 的 `Fork CI passed` 成功，推修正 commit 會讓核可作廢。從第 0 步 approved 進來的，使用者的核可取代模式與自審條件，不取代 CI 條件。
+條件全部成立才移動：模式是 CLEAN 或 MECHANICAL（或 MANUAL 而第 3b 步通過）、第 3b 步第 1 點的保留路徑檢查沒有命中，或命中的全是視窗 chrome 而第 3c 步留了這一輪 NT（＝HEAD）的 chrome-verified（CLEAN、MECHANICAL 也要做這一點：上游改了視窗 chrome，沒衝突也要實機看；從第 0 步 approved 進來的不用）、第 2 步沒有 fork 造成的紅、第 3 步 `Fork CI passed` 綠。上游也紅的 job 不算綠：上游已修就搬它的修正，否則修測試或照上面 CI 排除的做法加 filter 並開 issue，都是修正 commit（模式變 MANUAL）。推上去後回第 2、3 步，再進第 3b 步（加 filter 屬於削弱閘門，只有符合第 3b 步第 1 點「上游也紅的測試」例外時不交人）。從第 0 步 approved 進來的不做這段修正：第 0 步已確認這個 sha 的 `Fork CI passed` 成功，推修正 commit 會讓核可作廢。從第 0 步 approved 進來的，使用者的核可取代模式與自審條件，不取代 CI 條件。
 
 **同一個 SHA**：移動前在 PR 留一則「閘門對照」，每個閘門一行寫它是在哪個 SHA 上過的，全部都要等於 `git rev-parse HEAD`，結果寫 PASS：快速檢查、第 2 步完整閘門（`pnpm knip`、`pnpm test`、clippy）、第 3 步 `Fork CI passed` 的 run、MANUAL 的 self-reviewed、有 chrome 命中時的 chrome-verified、第 3e 步的候選（run id、`headSha`、版本、兩個平台的 artifact 名；這一行沒有或失敗不擋移動，寫明即可）。任何一行是舊 SHA 就回那一步在 HEAD 上重跑，不拿舊 SHA 的綠代替。記錄前 `git status --porcelain` 要是空的（`rust-remote` 會把 `Cargo.lock` 拉回本機，舊 SHA 的指令可能改了工作樹）。從第 0 步 approved 進來的只對 Fork CI 這一行（其餘由核可涵蓋）。保留路徑、安全規則、第 6 步推 tag 前的重查與發版授權都不因並行而放寬。
 
@@ -358,7 +358,7 @@ develop 一移動（含已在 HEAD 不重推的情況）就列出這次 rebase �
    - 第一行：`基於上游 vNEW（上一版基於 vOLD）`
    - 上游這次的重點：讀 `gh release view <tag> -R l0ng-ai/openidea --json body` 裡 vOLD 之後到 vNEW 的每一版，挑使用者看得到的改動，每項一行
    - fork 這次的改動：上一個已發布的 fork release（只有 tag、沒有 Release 的不算）的 tag 建立之後合併進 develop 的 PR（`gh pr list -R audichuang/openidea --base develop --state merged --search "merged:>=$(git for-each-ref --format='%(creatordate:iso-strict)' refs/tags/<它的 tag>)" --json number,title`；用 tag 時間不用發布時間：推 tag 到發布之間合併的 PR 會被漏掉），挑使用者看得到的，每項一行附 PR 編號；都沒有就寫「fork 功能無變更，只跟上上游」。重組後的 commit 標題是主題名，不代表這次改了什麼。
-   - 第 3b 步列為已知問題的，每個一行，附 issue 編號；沒有就不寫這段
+   - 第 3b 步列為已知問題的，每個一行寫現象，附「#823」；沒有就不寫這段
    - 第 3b 步用 fork 開關維持 OT 行為或關掉入口的上游功能，每個一行，附 issue 編號；沒有就不寫這段
    - 這次 rebase 的模式與衝突一句話；第 3b 步放行的寫「MANUAL，自審通過」；PR 上有 HEAD 的 chrome-verified 留言的（含交人前那一輪留下的）接「視窗 chrome 已在 Mac mini 實測（瀏海螢幕未測）」，沒有的接「未實機測試」
 3. 推 tag 前，不論從哪條路徑進來（第 4 步移動、develop-moved 續跑、發版失敗改發 `fork/develop`、RELEASE），都重查要發的 sha：`git show fork/develop:.github/scripts/fork-ci-evidence.sh > "$MAIN/.rebase-review/fork-ci-evidence.sh" && bash "$MAIN/.rebase-review/fork-ci-evidence.sh" <sha>` 結束碼 0（同一個 SHA 有一個 develop 或 `rebase/**` 上全跑、最新 attempt 綠的 Fork CI run，而且這個 SHA 的任何 Fork CI run 都沒有紅的 job、沒有失敗後還沒成功的重跑；條件見腳本開頭，release workflow 推 tag 後也會自己再查）。develop push 的 run 還在跑不等它。只因為沒有全跑的 run 而被拒（例如只改 workflow 的 develop push，scope 跳過了大部分 job）：`gh workflow run fork-ci.yml -R audichuang/openidea --ref develop` 補一次完整 run，`gh-wait run <id> -R audichuang/openidea` 等完再查。有紅的就不推 tag、不發版，PR 有就留 needs-human 寫明，沒有就寫進第 7 步通知。要發的 sha 之後 develop 只多了純文件 commit（`fork-release.yml` 的 `paths-ignore` 清單）時，tag 仍打在要發的 sha：那些 push 不建候選，文件也不進 app（v0.1.56-fork.8 打在 #735 之前的候選會被取消時學到的）。
