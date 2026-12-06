@@ -81,6 +81,9 @@ Run what Fork CI runs for the parts you touched before opening a PR:
 - Frontend: `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm knip`, `pnpm test`, `pnpm build`,
   and `pnpm e2e` for UI flows. Run a subset with `pnpm vitest run <path>`: `pnpm test -- <path>` ignores the
   filter and runs the whole suite (several minutes).
+- Local Playwright reuses whatever already answers on its port (1450, `reuseExistingServer` outside CI), which
+  can be another worktree's Vite: set `OPENIDEA_E2E_PORT` to a free port per worktree. A log without
+  `[WebServer]` lines tested someone else's server.
 - Rust: where the machine's own agent rules say where to run Cargo or how to handle its build output, follow
   them instead of any Cargo advice in a skill. On the Mac mini: `rust-remote fmt --all --check`,
   `rust-remote clippy --workspace --all-targets -- -D warnings`, and
