@@ -12,6 +12,7 @@ import type {
 } from "@/bindings";
 import { call, commands, IpcError, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { notifyEditorDocumentChanged } from "@/workbench/contributions";
+import { forkNotebookReload } from "./forkNotebookReload";
 import { OutputReducer } from "./outputs";
 
 let savedServers: Promise<JupyterServer[]> | null = null;
@@ -331,7 +332,11 @@ export class NotebookSession {
       // Another program wrote the file (a save replaces it, so it can arrive as created).
       const paths = new Set([this.path, snapshot.path]);
       const offFiles = onIdeEvent("fsChanged", (event) => {
-        if (!this.disposed && [...event.created, ...event.modified].some((p) => paths.has(p)))
+        if (
+          forkNotebookReload.upstream &&
+          !this.disposed &&
+          [...event.created, ...event.modified].some((p) => paths.has(p))
+        )
           void this.reloadExternal();
       });
       this.stopEvents = () => {
