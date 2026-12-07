@@ -1,0 +1,277 @@
+# Topic map for scripts/fork/regroup.py: glob -> topic, first match wins (fnmatch: * also
+# matches "/"). Commit order is the order below, except "last = true" topics, which go last.
+# A path that differs from upstream and that no glob matches makes regroup.py fail: add it.
+# Topics hold whole files. A file several features changed goes to 接線與生成檔, so a topic
+# commit holds only its own feature; still, going back to upstream is a PR per feature, never
+# a revert of a topic commit.
+
+[[topic]]
+name = "接線與生成檔"
+last = true
+about = "Upstream files several fork features change: locales, lib.rs/mod.rs, generated bindings, command snapshot, manifests and lockfile, keymaps, shared settings types, and files that mix features."
+globs = [
+  "src/platform/locales/*",
+  "src/bindings.ts",
+  "src-tauri/tests/commands.snap",
+  "Cargo.lock",
+  "Cargo.toml",
+  "package.json",
+  "crates/ide-host/Cargo.toml",
+  "crates/ide-http/Cargo.toml",
+  "crates/ide-vfs/Cargo.toml",
+  "crates/ide-workspace/Cargo.toml",
+  "src-tauri/Cargo.toml",
+  "crates/ide-host/src/lib.rs",
+  "crates/ide-host/src/ops/mod.rs",
+  "crates/ide-host/src/project.rs",
+  "crates/ide-host/src/ops/doc.rs",
+  "crates/ide-host/src/ops/doc/*",
+  "crates/ide-vcs/src/lib.rs",
+  "crates/ide-workspace/src/lib.rs",
+  "src-tauri/src/lib.rs",
+  "src-tauri/capabilities/*",
+  "crates/ide-core/*",
+  "src/platform/workflowSettings*",
+  "src/platform/keymaps/*",
+  "src/features/index.ts",
+  "src/features/fork.ts",
+  "src/workbench/contributions.ts",
+  "crates/ide-workspace/src/history.rs",
+  "crates/ide-workspace/src/file_moves.rs",
+  "crates/ide-host/src/ops/refactor.rs",
+  "crates/ide-host/src/ops/history.rs",
+  "crates/ide-workspace/src/documents/workspace_edit.rs",
+  "src/features/vcs/CommitView*",
+  "src/features/project-tree/contextMenu*",
+  "src/features/project-tree/roots.test.ts",
+  "src/features/templates/__tests__/create.test.ts",
+]
+
+[[topic]]
+name = "規則與技能"
+about = "Fork rules, agent skills and their settings."
+globs = [".agents/*", ".claude/*", "AGENTS.md", "FORK.md", "GLOSSARY.md", ".oxlintrc.json"]
+
+[[topic]]
+name = "CI 與發版"
+about = "Fork CI, release workflow, nextest/deny config, rebase helper scripts."
+globs = [".github/*", ".config/*", "deny.toml", ".gitignore", "scripts/fork/*"]
+
+[[topic]]
+name = "更新器與版本顯示"
+about = "Fork updater (PAC proxy, Windows staged install) and the fork version shown to users."
+globs = [
+  "src-tauri/src/fork_update*",
+  "src-tauri/src/updates.rs",
+  "src-tauri/src/commands/app.rs",
+  "src-tauri/windows/*",
+  "src-tauri/tauri.windows.conf.json",
+  "crates/ide-http/*",
+]
+
+[[topic]]
+name = "ClipCode"
+about = "ClipCode copy/paste across IDEs: ide-clip crate, host ops, VCS UI, settings, clipboard plumbing."
+globs = [
+  "crates/ide-clip/*",
+  "crates/ide-host/src/ops/clip.rs",
+  "crates/ide-host/tests/clip_*",
+  "crates/ide-host/tests/integration/workspaces.rs",
+  "src-tauri/src/commands/clipboard.rs",
+  "crates/ide-host/tests/fixtures/clip-*",
+  "docs/clipcode/*",
+  "src/features/vcs/*[Cc]lip*",
+  "src/features/vcs/PathText*",
+  "src/features/vcs/fitText*",
+  "src/features/vcs/__tests__/fitText*",
+  "src/features/settings/pages/*[Cc]lip*",
+  "crates/ide-clipboard/*",
+  "src/platform/clipboard*",
+  "src/editor/core/cm/clipboard*",
+  "src/features/terminal/paste.ts",
+  "src/features/plugins/runtimeUi*",
+  "src/features/github/runtime*",
+  "src/ui/Feedback*",
+  "src/workbench/notificationStore*",
+]
+
+[[topic]]
+name = "Git Graph"
+about = "Fork Git Graph tool window and its backend."
+globs = [
+  "*fork_graph*",
+  "src/features/git-graph/*",
+  "*[Gg]itGraph*",
+]
+
+[[topic]]
+name = "視窗群組與視窗分頁"
+about = "macOS window groups / native tabs, window frames, close guard, detached editors."
+globs = [
+  "src-tauri/src/window*",
+  "src-tauri/src/macos.rs",
+  "src-tauri/src/linux_window_state.rs",
+  "src-tauri/src/commands/window.rs",
+  "crates/ide-workspace/src/window_groups.rs",
+  "crates/ide-workspace/src/workspace.rs",
+  "src/platform/windowGroups*",
+  "src/workbench/forkProjectTabs.ts",
+  "src/workbench/projectWindow*",
+  "src/workbench/browserGuards*",
+  "src/workbench/projectColor*",
+  "src/features/app/*",
+  "src/windowBoot*",
+  "src/workbenchBoot.ts",
+  "public/boot.js",
+  "src/features/welcome/*",
+  "src/editor/core/*etach*",
+  "docs/workspaces-and-window-groups.md",
+  "e2e/projectWindowLayout*",
+  "crates/ide-dap/*",
+]
+
+[[topic]]
+name = "#291 存檔防護"
+about = "Guarded saves: disk conflict, byte comparison with disk, autosave of detached editors."
+globs = [
+  "src/editor/core/forkDiskConflict*",
+  "src/editor/core/diskConflict*",
+  "src/editor/core/backend*",
+  "src/editor/core/controller*",
+  "src/editor/core/EditorWindow.tsx",
+  "src/editor/core/embeddedDocuments*",
+  "src/editor/core/model/*",
+  "src/editor/core/view/*",
+  "crates/ide-vfs/*",
+  "crates/ide-workspace/src/documents.rs",
+  "crates/ide-workspace/tests/integration/documents.rs",
+  "crates/ide-workspace/tests/integration/workspace_edits.rs",
+  "crates/ide-host/tests/integration/light_edit.rs",
+  "src/features/deployment/*",
+  "src/features/vcs/CombinedDiff.tsx",
+  "src/features/vcs/__tests__/combinedDiff*",
+  "src/workbench/perfProbeCombinedDiff*",
+]
+
+[[topic]]
+name = "staging 勾選與 push 預設"
+about = "Staging-mode repository checkboxes, Push not checked by default."
+globs = [
+  "src/features/vcs/forkStagingRepos*",
+  "src/features/vcs/forkPushChecked*",
+  "src/features/vcs/staging*",
+  "src/features/vcs/__tests__/staging*",
+  "src/features/vcs/commitSelection*",
+  "src/features/vcs/__tests__/multiPushTarget*",
+  "e2e/pushTargetBranch*",
+  "e2e/stagedEditor*",
+  "src/features/github/share/*",
+]
+
+[[topic]]
+name = "Annotate、主題與日期"
+about = "Annotate colours and four-digit years, native theme sync, editor theme caching."
+globs = [
+  "src/platform/dateFormat*",
+  "src/workbench/theme*",
+  "plugins/official/*",
+  "src/features/plugins/syntaxDecorations.ts",
+  "src/editor/core/cm/*",
+  "src/features/vcs/blame.ts",
+  "src/features/vcs/diffBlame*",
+]
+
+[[topic]]
+name = "Git Log 與 blame 效能"
+about = "Git Log paging/graph, blame cache, author list, scroll; perf scenarios and budgets."
+globs = [
+  "crates/ide-vcs/*",
+  "src/features/vcs/log/*",
+  "src/features/vcs/GitLog*",
+  "src/features/vcs/pagedLogGraph*",
+  "src/features/vcs/logPresentation*",
+  "src/features/vcs/logStore*",
+  "src/features/vcs/logChanges*",
+  "src/features/vcs/graph.ts",
+  "src/features/vcs/__tests__/log*",
+  "src/features/vcs/__tests__/pagedLogGraph*",
+  "src/features/vcs/__tests__/pruneFiltered*",
+  "src/features/vcs/__tests__/graph*",
+  "src/features/vcs/__tests__/commitDetails*",
+  "src/ui/Scrollbar*",
+  "src/ui/Tree*",
+  "src/workbench/*erfProbe*",
+  "perf/*",
+  "crates/ide-host/tests/vcs_roots.rs",
+]
+
+[[topic]]
+name = "Java 工具鏈"
+about = "jdtls JVM flags, Lombok wrapper detection, Java run command line."
+globs = ["crates/ide-sdk/*", "crates/ide-run/*", "src/features/settings/languages/*"]
+
+[[topic]]
+name = "遠端開發相容"
+about = "Compatibility with older openidea-server versions."
+globs = [
+  "src-tauri/src/remote_dev.rs",
+  "src/platform/remote*",
+  "crates/ide-host/src/rpc.rs",
+  "crates/ide-host/tests/remote_channel_end.rs",
+  "crates/ide-jsonrpc/*",
+]
+
+[[topic]]
+name = "輸入法與文字欄位"
+about = "IME candidate keys, literal names, text field cut."
+globs = ["*Ime.test.tsx", "*Literal*.test.tsx", "src/ui/forkTextFieldCut.ts", "src/ui/selectableText*"]
+
+[[topic]]
+name = "Git 其他"
+about = "Remaining fork changes in the VCS and GitHub front end."
+globs = [
+  "src/features/vcs/*",
+  "src/features/github/*",
+  "src/features/settings/pages/*",
+  "src/features/settings/__tests__/*",
+  "e2e/commit.spec.ts",
+  "crates/ide-host/src/plugins/api.rs",
+  "crates/ide-host/tests/trust.rs",
+  "crates/ide-host/tests/plugin*",
+  "crates/ide-host/tests/integration/plugin*",
+  "crates/ide-plugin/*",
+  "src/features/plugins/*",
+]
+
+[[topic]]
+name = "Build、Run 與 Find"
+about = "Build output Find, console font loading, Find tool window."
+globs = ["src/features/build/*", "src/features/run/*", "src/features/search/*", "src/features/build-tools/*"]
+
+[[topic]]
+name = "上游檔的其他 fork 修正"
+about = "Test timing for slow runners, small fixes and test adjustments carried after rebases."
+globs = [
+  "src/features/agents/*",
+  "src/features/database/*",
+  "src/features/services/*",
+  "src/features/debugger/*",
+  "src/editor/*",
+  "src/ui/*",
+  "src/platform/*",
+  "src/workbench/*",
+  "crates/ide-agent/*",
+  "crates/ide-language/*",
+  "crates/ide-workspace/src/settings.rs",
+  "crates/ide-workspace/src/history_recorder.rs",
+  "crates/ide-host/tests/plugins.rs",
+  "e2e/*",
+  "crates/ide-workspace/tests/integration/file_operations.rs",
+  "crates/ide-host/src/ops/debug.rs",
+  "src/features/viewers/markdown/previewNavigation.test.tsx",
+  "crates/ide-workspace/src/unity/assets/tests.rs",
+  "crates/ide-workspace/src/unity/assets/tests/*",
+  "src/features/project-tree/packages.ts",
+  "src/features/project-tree/paths.test.ts",
+  "src/features/project-tree/store.test.ts",
+]
