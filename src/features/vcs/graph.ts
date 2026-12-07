@@ -769,10 +769,11 @@ const LONG_EDGE_STUB = 2;
 
 /** Lanes a row's vertical lines pass straight through (other than its node's). */
 function passingLanes(row: GraphRow): Set<number> {
+  // A set of the straight lanes leaving the row keeps this linear in the row's segments.
+  const leaving = new Set<number>();
+  for (const d of row.down) if (d.from === d.to) leaving.add(d.from);
   const out = new Set<number>();
-  for (const s of row.up)
-    if (s.from === s.to && s.from !== row.lane && row.down.some((d) => d.from === s.from && d.to === s.from))
-      out.add(s.from);
+  for (const s of row.up) if (s.from === s.to && s.from !== row.lane && leaving.has(s.from)) out.add(s.from);
   return out;
 }
 
