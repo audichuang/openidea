@@ -1,12 +1,33 @@
-import { describe, expect, it } from "vitest";
-import type { ExceptionFilter } from "@/platform/ipc";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ExceptionFilter, SessionExceptionFilters } from "@/platform/ipc";
+
+const { debugExceptionFilters, tauri } = vi.hoisted(() => ({
+  debugExceptionFilters: vi.fn<() => Promise<{ status: "ok"; data: SessionExceptionFilters[] }>>(async () => ({
+    status: "ok",
+    data: [],
+  })),
+  tauri: { value: false },
+}));
+vi.mock("@/platform/ipc", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/platform/ipc")>();
+  return {
+    ...real,
+    isTauri: () => tauri.value,
+    commands: { ...real.commands, debugExceptionFilters },
+  };
+});
+
 import {
   anyException,
+  clearUnsupportedExceptionClassAdapters,
   exceptionGroups,
   isFilterEnabled,
   mergeKnown,
+  refreshExceptionFilters,
   sanitizeChoices,
   sanitizeKnown,
+  unsupportedExceptionClassAdapters,
+  useExceptionBreakpoints,
 } from "../breakpoints/exceptions";
 
 const f = (filter: string, def = false): ExceptionFilter => ({
@@ -17,7 +38,16 @@ const f = (filter: string, def = false): ExceptionFilter => ({
   supportsCondition: false,
 });
 
+const javaSupport = { family: "java", condition: false, classFilters: true, catchFilters: false };
+
 describe("exception breakpoints", () => {
+  afterEach(() => {
+    tauri.value = false;
+    debugExceptionFilters.mockReset();
+    localStorage.clear();
+    clearUnsupportedExceptionClassAdapters();
+  });
+
   it("explicit choices win over adapter defaults", () => {
     expect(isFilterEnabled(f("uncaught", true), {})).toBe(true);
     expect(isFilterEnabled(f("uncaught", true), { uncaught: false })).toBe(false);
@@ -57,5 +87,53 @@ describe("exception breakpoints", () => {
       uncaught: true,
     });
     expect(anyException({}, { "java-debug:uncaught": true })).toEqual({ caught: false, uncaught: true });
+  });
+
+  it("derives unsupported exception-class adapters only from live JVM sessions without classes support", () => {
+    expect(unsupportedExceptionClassAdapters([])).toEqual([]);
+    expect(unsupportedExceptionClassAdapters([{ adapter: "java-debug", classes: javaSupport }])).toEqual([]);
+    expect(unsupportedExceptionClassAdapters([{ adapter: "debugpy", classes: null }])).toEqual([]);
+    expect(unsupportedExceptionClassAdapters([{ adapter: "java-analyzer", classes: null }])).toEqual(["java-analyzer"]);
+    expect(
+      unsupportedExceptionClassAdapters([
+        { adapter: "kotlin-lsp", classes: null },
+        { adapter: "java-debug", classes: javaSupport },
+        { adapter: "java-analyzer", classes: null },
+        { adapter: "java-analyzer", classes: null },
+        { adapter: "js-debug", classes: null },
+      ]),
+    ).toEqual(["java-analyzer", "kotlin-lsp"]);
+  });
+
+  it("tracks unsupported adapters in memory during live sessions and clears them when sessions end", async () => {
+    tauri.value = true;
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    debugExceptionFilters.mockResolvedValueOnce({
+      status: "ok",
+      data: [{ session: 1, adapter: "java-analyzer", filters: [], classes: null }],
+    });
+
+    await refreshExceptionFilters(() => true);
+    expect(useExceptionBreakpoints.getState().unsupportedClassAdapters).toEqual(["java-analyzer"]);
+    expect(setItem).not.toHaveBeenCalled();
+
+    debugExceptionFilters.mockResolvedValueOnce({ status: "ok", data: [] });
+    await refreshExceptionFilters(() => true);
+    expect(useExceptionBreakpoints.getState().unsupportedClassAdapters).toEqual([]);
+    setItem.mockRestore();
+  });
+
+  it("ignores a session the backend still lists after the frontend saw it terminate", async () => {
+    tauri.value = true;
+    debugExceptionFilters.mockResolvedValueOnce({
+      status: "ok",
+      data: [
+        { session: 1, adapter: "java-analyzer", filters: [], classes: null },
+        { session: 2, adapter: "java-debug", filters: [], classes: javaSupport },
+      ],
+    });
+
+    await refreshExceptionFilters((id) => id === 2);
+    expect(useExceptionBreakpoints.getState().unsupportedClassAdapters).toEqual([]);
   });
 });
