@@ -31,14 +31,17 @@ export function activateEmbeddedDocuments() {
   return {
     dirty: () => [...manager.byId.values()].some((model) => model.getMeta().dirty),
     // A refused document stays unsaved: callers (closing the window) must not go on as if saved.
+    // Save skips a document made read-only on disk without refusing it, so check what stays dirty.
     async save() {
-      const refused = await manager.saveAll("explicit");
-      if (refused.length) throw notSaved(refused.join(", "));
+      await manager.saveAll("explicit");
+      const unsaved = [...manager.byId.values()].filter((model) => model.getMeta().dirty);
+      if (unsaved.length) throw notSaved(unsaved.map((model) => model.path).join(", "));
     },
     savePaths: (paths: readonly string[]) =>
       Promise.all(
         paths.map(async (path) => {
-          if (await manager.get(path)?.save("explicit")) throw notSaved(path);
+          const model = manager.get(path);
+          if ((await model?.save("explicit")) || model?.getMeta().dirty) throw notSaved(path);
         }),
       ).then(() => {}),
     async dispose() {

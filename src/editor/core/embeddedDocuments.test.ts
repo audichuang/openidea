@@ -70,3 +70,31 @@ it("rejects Save while a document whose file changed on disk stays unsaved, so a
     await documents.dispose();
   }
 });
+
+it("rejects Save while a changed document became read-only on disk, so a closing window keeps it", async () => {
+  _resetLanguages();
+  const backend = ipcBackend as MemoryBackend;
+  let readOnly: Parameters<NonNullable<MemoryBackend["onReadOnly"]>>[0] | null = null;
+  backend.onReadOnly = (handler) => {
+    readOnly = handler;
+    return () => {};
+  };
+  const documents = activateEmbeddedDocuments();
+  const doc = await attachDocument("/p/a.txt");
+  const view = new EditorView({ doc: doc.text(), extensions: [doc.extension] });
+  try {
+    view.dispatch({ changes: { from: 0, insert: "mine " } });
+    for (const id of backend.docs.keys()) readOnly!({ doc: id, readOnly: true });
+    const refused = await documents.save().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(isNotSaved(refused)).toBe(true);
+    expect(documents.dirty()).toBe(true);
+  } finally {
+    delete backend.onReadOnly;
+    view.destroy();
+    doc.release();
+    await documents.dispose();
+  }
+});
