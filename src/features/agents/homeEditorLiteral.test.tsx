@@ -90,7 +90,8 @@ describe("New Task pickers", () => {
     fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
 
     const basePicker = await screen.findByRole("button", { name: tx("Base branch") });
-    expect(basePicker).toHaveTextContent(/^dev$/);
+    // Upstream's composer (l0ng-ai/openidea#8167) puts its translated "from" before the branch name.
+    expect(basePicker.textContent).toBe(`${tx("from")}dev`);
     fireEvent.click(basePicker);
     await waitFor(() => expect(optionTexts()).toEqual(["dev", "test"]));
   });
