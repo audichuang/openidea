@@ -1,3 +1,13 @@
+# Fork CI: a failing test is retried once in place. One that passes on the retry is reported as
+# flaky (the job's annotations and summary, read from junit.xml) and does not fail the job; one
+# that fails twice does. A rerun of a macOS job costs 60-90 min and drew a different flake each
+# time on v0.1.58 (#862).
+[profile.default]
+retries = 1
+
+[profile.default.junit]
+path = "junit.xml"
+
 # Nextest runs tests in separate processes. These three tests write the same Windows clipboard.
 [test-groups.windows-clipboard]
 max-threads = 1
@@ -57,9 +67,9 @@ not (
 )
 """
 
-# Fork CI runs macOS with `--test-threads 6` on a 3-core runner. These tests have time budgets
-# that oversubscription pushed past their limit (upstream's 3 threads run process_stdout… in
-# about 3 s; here it took 6-15 s and timed out, #253), so on macOS each runs with every thread.
+# These tests have time budgets that a loaded 3-core macOS runner pushes past their limit
+# (process_stdout… takes about 3 s alone, 6-15 s under 6 test threads and timed out, #253),
+# so on macOS each runs with every thread.
 [[profile.default.overrides]]
 platform = 'cfg(target_os = "macos")'
 filter = """
