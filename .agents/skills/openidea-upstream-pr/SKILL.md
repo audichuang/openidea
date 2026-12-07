@@ -9,7 +9,7 @@ Load the global `pr` skill first: its body rules, evidence rules and `references
 
 ## When an upstream PR is allowed at all
 
-The user's rule (2026-11-28): only upstream's own bugs that still reproduce on `origin/main` go upstream, one problem per PR, meeting the no-regression bar in `pr`'s perf reference. The fork-only features (ClipCode, Git Graph, window tabs and the like) and `FORK.md` standing decisions are never sent; fork code that fell behind upstream is fixed in the fork by shrinking its footprint. Security problems never go into a public PR or issue: upstream `SECURITY.md` asks for a private advisory, and the user decides whether to file one. Before opening: the local gates, an in-app check when behaviour changed, and an independent review (advisor or a second model) of the diff, the body and the evidence. Then open it ready (or `gh pr ready` a draft) right away, without asking first (this replaces `pr`'s draft-then-ask flow for this repo) and without waiting for upstream CI, which takes 1–2 h (the user's rule since 2026-11-27). Leave `gh-wait` in the background and fix only the reds this PR caused. Reds that upstream's own `main` already has don't block: confirm each on the PR's base commit and name them in a PR comment. No Windows-only fixes: there is no Windows machine to verify on.
+The user's rule (2026-11-28): only upstream's own bugs that still reproduce on `origin/main` go upstream, one problem per PR, meeting the no-regression bar in `pr`'s perf reference. The fork-only features (ClipCode, Git Graph, window tabs and the like) and `FORK.md` standing decisions are never sent; fork code that fell behind upstream is fixed in the fork by shrinking its footprint. Security problems never go into a public PR or issue: upstream `SECURITY.md` asks for a private advisory, and the user decides whether to file one. Before opening: the local gates, an in-app check when behaviour changed, and an independent review (advisor or a second model) of the diff, the body and the evidence. Then open it as a draft without asking first, and leave `gh-wait` in the background; upstream CI takes 1–2 h. Fix only the reds this PR caused. Once CI is green, report to the admin; it moves to ready only after Fable judges it ready (the admin's rule since 2026-12-07, replacing the open-ready rule of 2026-11-27). Reds that upstream's own `main` already has don't block: confirm each on the PR's base commit and name them in a PR comment. No Windows-only fixes: there is no Windows machine to verify on.
 
 ## The maintainer (researched 2026-11-25 over the last 400 merged/closed PRs)
 
@@ -118,7 +118,7 @@ git fetch origin
 git worktree add ../openidea-wt/up-<name> -b up/<name> origin/main
 # … commits …
 git push fork up/<name>
-gh pr create -R l0ng-ai/openidea --base main --head audichuang:up/<name> --title <title> --body-file <body>
+gh pr create -R l0ng-ai/openidea --draft --base main --head audichuang:up/<name> --title <title> --body-file <body>
 ```
 
 - Never carry fork commits. Check with `git log origin/main..HEAD`: every commit must be yours for this PR. If the change depends on a fix that exists only in the fork, bring that fix into the PR as its own commit and measure again. #5336 was first measured on the fork, where an earlier fork fix (`perf(fork): 根除開 diff 時的卡頓…`, building each editor theme once) hid the frame regression. The same goes for every "Before" screenshot or observation in the body: take it on upstream `main` at the PR's base (debug-close's Before came from the fork and had to be rewritten, 2026-11-27).
