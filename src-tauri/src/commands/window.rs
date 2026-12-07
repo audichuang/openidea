@@ -948,6 +948,12 @@ async fn install(update: tauri_plugin_updater::Update, bytes: Vec<u8>) -> IdeRes
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?;
     }
+    // Same order as upstream's install: portable, then an `.rpm` build (never one on Windows).
+    if crate::updates::installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) {
+        return tauri::async_runtime::spawn_blocking(move || crate::updates::install_rpm(&bytes))
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?;
+    }
     crate::fork_update_install::stage(update, bytes);
     Ok(())
 }
