@@ -1441,7 +1441,7 @@ impl Documents {
         // Claims the name, so whatever exists there is refused; `write_to` would replace it.
         ide_vfs::create_file(&target)?;
         // Re-encoding a clean buffer would unify mixed line endings and empty a binary file opened as text.
-        let copied = if st.dirty || st.disk_conflict || !st.path.is_file() {
+        let copied = if st.dirty || st.conflict.is_some() || !st.path.is_file() {
             Self::write_to(&st, &target).map(|_| ())
         } else {
             std::fs::copy(&st.path, &target).map(|_| ()).map_err(IdeError::from)
