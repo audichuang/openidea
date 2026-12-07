@@ -1,10 +1,5 @@
-# Fork CI: a failing test is retried once in place. One that passes on the retry is reported as
-# flaky (the job's annotations and summary, read from junit.xml) and does not fail the job; one
-# that fails twice does. A rerun of a macOS job costs 60-90 min and drew a different flake each
-# time on v0.1.58 (#862).
-[profile.default]
-retries = 1
-
+# Fork CI runs nextest with --retries 1 and reports the tests that passed only on the retry from
+# this JUnit file (.github/scripts/nextest-flaky.mjs, #862).
 [profile.default.junit]
 path = "junit.xml"
 

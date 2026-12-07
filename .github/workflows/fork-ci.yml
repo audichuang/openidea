@@ -181,7 +181,8 @@ jobs:
     # Without a target cache (develop's first push after a rebase) it took 70 min in run 46816739927
     # and was cancelled at 75 after passing every test in run 46905062590 (#722): about 82 min cold.
     # Windows: upstream's ci.yml gives a build that misses the Rust cache 75 minutes too.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 100 || matrix.os == 'windows-latest' && 75 || 60 }}
+    # 120 on macOS: --retries 1 runs a hung test's 10-minute slow-timeout twice (#862).
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 120 || matrix.os == 'windows-latest' && 75 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -374,7 +375,15 @@ jobs:
           "$RUNNER_TEMP/memray-venv/bin/python" -m pip install memray==1.21.0
           echo "MEMRAY_PYTHON=$RUNNER_TEMP/memray-venv/bin/python" >> "$GITHUB_ENV"
       # --timings: per-crate build times in target/cargo-timings, uploaded below.
-      - run: cargo nextest run --workspace --no-fail-fast --timings ${{ matrix.partition && format('--partition slice:{0}', matrix.partition) || '' }} ${{ matrix.threads && format('--test-threads {0}', matrix.threads) || '' }} ${{ matrix.filter && format('-E ''{0}''', matrix.filter) || '' }}
+      # A cached target/ carries the develop run's junit.xml; the flaky report must not read it.
+      - name: Remove a cached nextest report
+        shell: bash
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
+        run: rm -f target/nextest/default/junit.xml
+      # --retries 1: a test that passes on the retry is flaky, reported below, and does not fail the job;
+      # one that fails twice does. A macOS rerun costs 60-90 min and drew a different flake each time on
+      # v0.1.58 (#862). On the command line, not in .config/nextest.toml, so local runs still show flakes.
+      - run: cargo nextest run --workspace --no-fail-fast --retries 1 --timings ${{ matrix.partition && format('--partition slice:{0}', matrix.partition) || '' }} ${{ matrix.filter && format('-E ''{0}''', matrix.filter) || '' }}
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
       - name: Report flaky tests
         if: ${{ !cancelled() }}
@@ -697,5 +706,5 @@ jobs:
           else
             gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$body
 
-          This commit may already have shipped. Follow the merge gate in FORK.md to rerun the failed jobs and investigate a repeated failure."
+          This commit may already have shipped. Follow the merge gate in FORK.md: a test that failed twice in the job is real; other reds get one rerun."
           fi

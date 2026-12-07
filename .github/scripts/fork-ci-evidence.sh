@@ -38,7 +38,7 @@ api() {
 }
 
 runs=$(api --paginate "repos/$repo/actions/workflows/fork-ci.yml/runs?head_sha=$sha&per_page=100" |
-  jq -r '.workflow_runs[] | [.id, .event, .head_branch, .status, (.conclusion // "-"), .run_attempt, (.created_at // "-"), (.updated_at // "-")] | @tsv')
+  jq -r '.workflow_runs[] | [.id, .event, .head_branch, .status, (.conclusion // "-"), .run_attempt, (.created_at // "-")] | @tsv')
 [ -n "$runs" ] || { echo "no fork-ci.yml run for $sha"; exit 1; }
 
 # A 404 means the name is not a tag, so a branch; any other error must not pass for either answer.
@@ -53,9 +53,9 @@ evidence=""
 evidence_done=""
 counter=0
 later=""
-while IFS=$'\t' read -r id event branch status conclusion attempt created updated; do
+while IFS=$'\t' read -r id event branch status conclusion attempt created; do
   jobs=$(api --paginate "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100" |
-    jq -r '.jobs[] | [.name, (.conclusion // "-")] | @tsv')
+    jq -r '.jobs[] | [.name, (.conclusion // "-"), (.completed_at // "-")] | @tsv')
   bad=$(awk -F'\t' '$2 == "failure" || $2 == "timed_out" { printf "%s%s: %s", sep, $1, $2; sep = ", " }' <<< "$jobs")
   note=""
   if [ "$status" = completed ] && { [ "$conclusion" = failure ] || [ "$conclusion" = timed_out ] || [ "$conclusion" = startup_failure ]; }; then
@@ -81,8 +81,10 @@ while IFS=$'\t' read -r id event branch status conclusion attempt created update
     elif [ -n "$skipped" ]; then note="not evidence, skipped: $skipped"
     else
       note="evidence"; [ -n "$evidence" ] || evidence=$id
+      # When this attempt's last job finished (a rerun of an older attempt moves the run's updated_at, not this).
       # ISO 8601 UTC strings compare as text.
-      if [ "$updated" != - ] && { [ -z "$evidence_done" ] || [[ "$updated" < "$evidence_done" ]]; }; then evidence_done=$updated; fi
+      done_at=$(awk -F'\t' '$3 != "-" && $3 > m { m = $3 } END { print m }' <<< "$jobs")
+      if [ -n "$done_at" ] && { [ -z "$evidence_done" ] || [[ "$done_at" < "$evidence_done" ]]; }; then evidence_done=$done_at; fi
     fi
   fi
   case "$note" in counter-evidence*) later+="$id"$'\t'"$created"$'\n' ;; esac
