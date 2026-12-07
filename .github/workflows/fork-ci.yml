@@ -189,13 +189,7 @@ jobs:
           # git subprocesses and timeouts, so oversubscribing its 3 cores overlaps the waits.
           - { os: macos-latest, threads: "6" }
           # curl_paste compares with the runner's curl; 22.04's curl differs from upstream's ubuntu-latest (#813).
-          # jbuild's generated-source test (upstream PR 8373) compiles all 3 files on this runner on upstream's
-          # v0.1.58 too (control run https://github.com/audichuang/openidea/actions/runs/47736813521, same
-          # assertion); drop it once a rebase brings upstream's fix (#813).
-          - {
-              os: ubuntu-22.04,
-              filter: "not ((package(ide-http) & test(=a_converted_command_sends_what_curl_sends)) | (package(ide-build) & test(=jbuild::tests::a_generated_source_follows_the_source_it_was_generated_from)))",
-            }
+          - { os: ubuntu-22.04, filter: "not (package(ide-http) & test(=a_converted_command_sends_what_curl_sends))" }
           # Three runners keep the projected Windows critical path below the single macOS job.
           # slice balances measured test time better than per-binary count (533 -> 497 test-seconds).
           # Why filter: ide-host's relay:: tests time out on these runners (#200); the relay only
@@ -299,10 +293,12 @@ jobs:
       # Test fixtures write LF files; keep Git from converting them on checkout.
       - run: git config --global core.autocrlf false
       # ubuntu-22.04 defaults to Java 11, which its Gradle 9 cannot run on (the jbuild Gradle tests then
-      # fail with "Gradle could not prepare the build"); upstream's ubuntu-latest defaults to 17.
-      - name: Java 17 (Linux)
+      # fail with "Gradle could not prepare the build"). The jbuild generated-source tests also need javac
+      # 18+ (it names a generated file's originating source), and upstream's ubuntu-latest defaults to 25;
+      # 21 is the newest this image ships.
+      - name: Java 21 (Linux)
         if: runner.os == 'Linux'
-        run: echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
       # Maven artifacts the jbuild tests resolve offline (upstream's ci.yml since main f70f362a3, l0ng-ai/openidea#5966).
       - name: Restore Maven artifacts for Java build tests
         id: jbuild-maven-cache
