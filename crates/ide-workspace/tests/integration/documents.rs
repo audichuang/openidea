@@ -942,10 +942,11 @@ fn assert_reload_takes_the_line_separator(reload: impl Fn(&Fixture, &DocumentInf
         let snapshot = f.docs.snapshot(info.id).unwrap();
         assert_eq!(snapshot.line_ending, expected, "{after:?}");
         let announced = f.events.lock().iter().rev().find_map(|e| match e {
+            // fork: `line_ending` is optional (#291); a reload that re-detects one always names it.
             IdeEvent::DocEncoding { doc, line_ending, .. } if *doc == info.id => Some(line_ending.clone()),
             _ => None,
         });
-        assert_eq!(announced.as_deref(), Some(expected.name()), "{after:?}");
+        assert_eq!(announced.flatten().as_deref(), Some(expected.name()), "{after:?}");
         // Converting every line back is a change the user never made.
         f.docs.edit(info.id, snapshot.version, change(0, 0, "// ")).unwrap();
         f.docs.save(info.id).unwrap();

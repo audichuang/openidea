@@ -13,6 +13,7 @@ import { formatSentAt } from "../conversation";
 import { branchLabel, hasTaskTerminal, isBusy, statusLabel } from "../model";
 import { agentIcon, useAgents } from "../store";
 import { taskMenu } from "../taskActions";
+import { writeClipboardText } from "@/platform/clipboard";
 
 /** The task's terminal, at the end of its status line. */
 function StatusActions({ task }: { task: AgentTask }) {
@@ -140,7 +141,7 @@ export function SessionStatus({
             className={styles.statusChip}
             title={tx`Worktree: ${task.cwd} (click to copy path)`}
             onClick={() => {
-              void navigator.clipboard?.writeText(task.cwd);
+              void writeClipboardText(task.cwd);
               notifications().notify({ level: "info", title: tx("Copied worktree path"), body: task.cwd });
             }}
           >
