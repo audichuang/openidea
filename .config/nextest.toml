@@ -64,7 +64,7 @@ not (
 platform = 'cfg(target_os = "macos")'
 filter = """
 (package(ide-host) & binary(plugins) & (test(=process_stdout_accepts_large_payloads_and_reports_overflow_explicitly) | test(=thousands_of_icons_install_and_reload_within_budget)))
-| (package(ide-host) & binary(plugin_workbench) & test(=run_target_validation_gates_launches_and_preserves_selection))
+| (package(ide-host) & binary(=integration) & test(=plugin_workbench::run_target_validation_gates_launches_and_preserves_selection))
 | (package(ide-vcs) & test(=compare::tests::restricted_git_does_not_execute_signature_verifier_when_asked_to_verify))
 | (package(ide-db) & test(=watch::tests::ignores_other_files))
 """
