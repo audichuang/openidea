@@ -553,7 +553,7 @@ impl Host {
         let syntax = Arc::new(SyntaxCache::new(self.syntax()));
         documents.add_observer(Arc::new(SyntaxObserver(syntax.clone())));
         documents.add_observer(Arc::new(LspObserver(lsp.clone())));
-        documents.add_observer(Arc::new(HistoryObserver::new(history.clone())));
+        documents.add_observer(Arc::new(HistoryObserver::new(history.clone(), self.fork_history_saved_bytes)));
         documents.add_observer(Arc::new(DeployObserver {
             remote: self.remote.clone(),
             settings: settings.clone(),
@@ -1386,7 +1386,7 @@ impl Host {
         lsp.set_servers_hook(Box::new(|_, _| Vec::new()));
         let syntax = Arc::new(SyntaxCache::new(self.syntax()));
         documents.add_observer(Arc::new(SyntaxObserver(syntax.clone())));
-        documents.add_observer(Arc::new(HistoryObserver::new(history.clone())));
+        documents.add_observer(Arc::new(HistoryObserver::new(history.clone(), self.fork_history_saved_bytes)));
         let watcher = match watch_dir {
             Some(dir) => light_watcher(dir, &sink, &documents, &history)?,
             // A quiet private folder stands in until the first save brings a
@@ -3184,8 +3184,8 @@ impl DocumentObserver for SyntaxObserver {
 /// Fork (#851): a save records its text only, as before upstream's l0ng-ai/openidea#8198.
 /// Upstream's `record_saved` reads the file again after the save, so a write landing in between
 /// (another program) is stored as that revision's bytes and restoring the deleted file writes
-/// it back (an empty file in the race test). Tests flip it to cover upstream.
-const FORK_HISTORY_SAVED_BYTES: bool = false;
+/// it back (an empty file in the race test). Upstream's tests turn it on (`Host::fork_history_saved_bytes`).
+pub(crate) const FORK_HISTORY_SAVED_BYTES: bool = false;
 
 struct HistoryObserver {
     history: Arc<LocalHistory>,
@@ -3195,8 +3195,8 @@ struct HistoryObserver {
 }
 
 impl HistoryObserver {
-    fn new(history: Arc<LocalHistory>) -> Self {
-        Self { history, edited: Mutex::default(), saved_bytes: FORK_HISTORY_SAVED_BYTES }
+    fn new(history: Arc<LocalHistory>, saved_bytes: bool) -> Self {
+        Self { history, edited: Mutex::default(), saved_bytes }
     }
 }
 
@@ -3291,30 +3291,27 @@ fn notify_transfer(sink: &SharedSink, what: &str, path: &Path, result: IdeResult
 mod fork_history_tests {
     use super::*;
 
-    fn saved_then_deleted(saved_bytes: Option<bool>) -> bool {
+    fn saved_then_deleted(saved_bytes: Option<bool>) -> Option<Vec<u8>> {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
         let history = Arc::new(LocalHistory::open(&tmp.path().join("history"), &root).unwrap());
-        let mut observer = HistoryObserver::new(history.clone());
-        if let Some(on) = saved_bytes {
-            observer.saved_bytes = on;
-        }
+        let observer = HistoryObserver::new(history.clone(), saved_bytes.unwrap_or(FORK_HISTORY_SAVED_BYTES));
         let a = root.join("a.txt");
         std::fs::write(&a, "one\r\n").unwrap();
         observer.saved(ide_core::DocId(1), &a, "one\n");
         std::fs::remove_file(&a).unwrap();
         history.note_removed(std::slice::from_ref(&a)).unwrap();
         let saved = history.list(&a).unwrap().into_iter().find(|e| e.label == "Saved").unwrap();
-        history.restore_deleted(&a, &saved.id).unwrap()
+        history.restore_deleted(&a, &saved.id).unwrap().then(|| std::fs::read(&a).unwrap())
     }
 
     #[test]
     fn a_save_records_its_text_only_unless_the_fork_switch_is_on() {
         // Default (off): Revert of the deleted file goes through the document, as before upstream's bytes.
-        assert!(!saved_then_deleted(None));
+        assert_eq!(saved_then_deleted(None), None);
         // On: upstream's `record_saved` brings the file back with the saved bytes.
-        assert!(saved_then_deleted(Some(true)));
+        assert_eq!(saved_then_deleted(Some(true)).as_deref(), Some(&b"one\r\n"[..]));
     }
 }
 
