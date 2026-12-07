@@ -224,7 +224,9 @@ jobs:
               partition: "3/3",
               filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-host) & test(=trust_vcs_sweep::restricted_vcs_commands_run_no_program_of_the_repository)))",
             }
-    runs-on: ${{ matrix.os }}
+    # FORK_MACOS_RUNNER (a JSON label list) sends the macOS job to the self-hosted MacBook Pro runner
+    # while hosted macOS runners cannot be had; a rerun reads it again (FORK.md Merge gate).
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.FORK_MACOS_RUNNER && fromJSON(vars.FORK_MACOS_RUNNER) || matrix.os }}
     # actions:write lets the develop run delete the target caches its save supersedes.
     permissions:
       contents: read
