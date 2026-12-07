@@ -24,9 +24,34 @@ pub fn pinned_version(root: &Path, tool: Tool) -> Option<String> {
     pinned_version_in(root, &global_configs(), tool)
 }
 
+/// The version of `tool` pinned by a project config (`root` and its ancestors below `$HOME`),
+/// excluding user-level home-directory and global mise / asdf configs.
+pub fn project_pinned_version(root: &Path, tool: Tool) -> Option<String> {
+    project_pinned_version_in(root, crate::home_dir().as_deref(), tool)
+}
+
 fn pinned_version_in(root: &Path, global: &[PathBuf], tool: Tool) -> Option<String> {
     let files = root.ancestors().flat_map(|dir| CONFIG_FILES.iter().map(move |f| dir.join(f)));
-    files.chain(global.iter().cloned()).find_map(|file| {
+    read_first_entry(files.chain(global.iter().cloned()), tool)
+}
+
+fn project_pinned_version_in(root: &Path, home: Option<&Path>, tool: Tool) -> Option<String> {
+    let home_real = home.and_then(|h| dunce::canonicalize(h).ok());
+    let is_home = |dir: &Path| {
+        home.is_some_and(|h| {
+            dir == h
+                || home_real
+                    .as_deref()
+                    .is_some_and(|hr| dir == hr || dunce::canonicalize(dir).ok().as_deref() == Some(hr))
+        })
+    };
+    let files =
+        root.ancestors().take_while(|dir| !is_home(dir)).flat_map(|dir| CONFIG_FILES.iter().map(move |f| dir.join(f)));
+    read_first_entry(files, tool)
+}
+
+fn read_first_entry(files: impl IntoIterator<Item = PathBuf>, tool: Tool) -> Option<String> {
+    files.into_iter().find_map(|file| {
         let text = std::fs::read_to_string(&file).ok()?;
         if file.file_name().is_some_and(|n| n == ".tool-versions") {
             tool_versions_entry(&text, tool)
@@ -119,6 +144,13 @@ pub fn pinned_install(root: &Path, tool: Tool) -> Option<(PathBuf, &'static str)
     install_for(&version_managers::managers(), tool, &version)
 }
 
+/// The mise / asdf install of `tool` pinned by the project itself (excluding global and
+/// home-directory configs), with the manager's name.
+pub fn project_pinned_install(root: &Path, tool: Tool) -> Option<(PathBuf, &'static str)> {
+    let version = project_pinned_version(root, tool)?;
+    install_for(&version_managers::managers(), tool, &version)
+}
+
 /// The pinned Python's executable.
 pub(crate) fn pinned_python(root: &Path) -> Option<PathBuf> {
     let (dir, _) = pinned_install(root, Tool::Python)?;
@@ -203,6 +235,36 @@ mod tests {
         assert_eq!(pinned_version_in(&app, &g, Tool::Gradle), None);
         write(&repo.join("mise.local.toml"), "[tools]\nnode = '21'\n");
         assert_eq!(pinned_version_in(&repo, &g, Tool::Node).as_deref(), Some("21"));
+    }
+
+    #[test]
+    fn project_pinned_version_ignores_home_and_global_configs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = home.join("work/repo");
+        let app = repo.join("apps/web");
+        std::fs::create_dir_all(&app).unwrap();
+        let global = tmp.path().join("global/config.toml");
+        write(&global, "[tools]\njava = '25'\n");
+        write(&home.join(".config/mise/config.toml"), "[tools]\njava = '25'\n");
+        write(&home.join("mise.toml"), "[tools]\njava = '25'\n");
+        write(&home.join(".tool-versions"), "java 25\n");
+
+        assert_eq!(project_pinned_version_in(&app, Some(&home), Tool::Java), None);
+        assert_eq!(project_pinned_version_in(&home, Some(&home), Tool::Java), None);
+        assert_eq!(pinned_version_in(&app, &[global], Tool::Java).as_deref(), Some("25"));
+
+        write(&repo.join("mise.toml"), "[tools]\njava = '21'\n");
+        assert_eq!(project_pinned_version_in(&app, Some(&home), Tool::Java).as_deref(), Some("21"));
+
+        write(&app.join(".tool-versions"), "java 17\n");
+        assert_eq!(project_pinned_version_in(&app, Some(&home), Tool::Java).as_deref(), Some("17"));
+
+        let external = tmp.path().join("external/repo");
+        std::fs::create_dir_all(&external).unwrap();
+        assert_eq!(project_pinned_version_in(&external, Some(&home), Tool::Java), None);
+        write(&external.join("mise.toml"), "[tools]\njava = '21'\n");
+        assert_eq!(project_pinned_version_in(&external, Some(&home), Tool::Java).as_deref(), Some("21"));
     }
 
     #[test]
