@@ -530,7 +530,7 @@ describe("the all-in-one diff with many files", () => {
       scroll(scroller(), 60 * 200);
       const mid = items[60]!.path;
       // The last overscan block of the 600 px view, past the overscan of a collapsed one.
-      const below = items[66]!.path;
+      const below = items[64]!.path;
       expect(mounted()).toContain(edited);
       expect(mounted()).toContain(focusedPath);
       expect(mounted()).toContain(mid);
@@ -543,8 +543,8 @@ describe("the all-in-one diff with many files", () => {
       // Blocks only the full view reached unmount, confirming virtual-core saw the collapsed height,
       // and the hidden blocks do not all mount at one offset.
       expect(mounted()).not.toContain(below);
-      expect(mounted()).not.toContain(items[65]!.path);
-      // What upstream's 1 px floor leaves: the one visible block plus 4 overscan each side.
+      expect(mounted()).not.toContain(items[63]!.path);
+      // What upstream's 1 px floor leaves: the one visible block plus 2 overscan each side.
       expect(mounted().length).toBe(shownBefore - 2);
       // Both the dirty block and the focused block stay mounted in place.
       expect(mounted()).toContain(edited);
