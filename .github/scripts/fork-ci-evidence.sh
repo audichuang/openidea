@@ -12,6 +12,9 @@
 # attempt has a failed or timed-out job (a cancelled run keeps the job that failed before it was
 # cancelled), or that is a rerun (attempt > 1) not completed with success: a cancelled or running rerun must
 # not hide the failure it followed.
+# Except a run created after an evidence run completed: the same code already passed, so a later red
+# on it is a flake. It does not block a release; a red develop push still alerts (#862, v0.1.58 waited
+# 3 h on three different macOS flakes after the rebase run had passed).
 set -euo pipefail
 
 sha=${1:?usage: fork-ci-evidence.sh <sha> [--allow-dispatch]}
@@ -35,7 +38,7 @@ api() {
 }
 
 runs=$(api --paginate "repos/$repo/actions/workflows/fork-ci.yml/runs?head_sha=$sha&per_page=100" |
-  jq -r '.workflow_runs[] | [.id, .event, .head_branch, .status, (.conclusion // "-"), .run_attempt] | @tsv')
+  jq -r '.workflow_runs[] | [.id, .event, .head_branch, .status, (.conclusion // "-"), .run_attempt, (.created_at // "-")] | @tsv')
 [ -n "$runs" ] || { echo "no fork-ci.yml run for $sha"; exit 1; }
 
 # A 404 means the name is not a tag, so a branch; any other error must not pass for either answer.
@@ -47,18 +50,20 @@ is_tag() {
 }
 
 evidence=""
+evidence_done=""
 counter=0
-while IFS=$'\t' read -r id event branch status conclusion attempt; do
+later=""
+while IFS=$'\t' read -r id event branch status conclusion attempt created; do
   jobs=$(api --paginate "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100" |
-    jq -r '.jobs[] | [.name, (.conclusion // "-")] | @tsv')
+    jq -r '.jobs[] | [.name, (.conclusion // "-"), (.completed_at // "-")] | @tsv')
   bad=$(awk -F'\t' '$2 == "failure" || $2 == "timed_out" { printf "%s%s: %s", sep, $1, $2; sep = ", " }' <<< "$jobs")
   note=""
   if [ "$status" = completed ] && { [ "$conclusion" = failure ] || [ "$conclusion" = timed_out ] || [ "$conclusion" = startup_failure ]; }; then
-    counter=1; note="counter-evidence, run concluded $conclusion${bad:+ ($bad)}"
+    note="counter-evidence, run concluded $conclusion${bad:+ ($bad)}"
   elif [ -n "$bad" ]; then
-    counter=1; note="counter-evidence, $bad"
+    note="counter-evidence, $bad"
   elif [ "$attempt" -gt 1 ] && { [ "$status" != completed ] || [ "$conclusion" != success ]; }; then
-    counter=1; note="counter-evidence, attempt $attempt is $status/$conclusion after a failure"
+    note="counter-evidence, attempt $attempt is $status/$conclusion after a failure"
   else
     ok_branch=false
     case "$branch" in develop | rebase/*) case "$event" in push | workflow_dispatch | schedule) ok_branch=true ;; esac ;; esac
@@ -74,11 +79,26 @@ while IFS=$'\t' read -r id event branch status conclusion attempt; do
     elif [ -n "$odd" ]; then note="not evidence, $odd"
     elif [ "$passed" != success ]; then note="not evidence, Fork CI passed: ${passed:-missing}"
     elif [ -n "$skipped" ]; then note="not evidence, skipped: $skipped"
-    else note="evidence"; [ -n "$evidence" ] || evidence=$id
+    else
+      note="evidence"; [ -n "$evidence" ] || evidence=$id
+      # When this attempt's last job finished (a rerun of an older attempt moves the run's updated_at, not this).
+      # ISO 8601 UTC strings compare as text.
+      done_at=$(awk -F'\t' '$3 != "-" && $3 > m { m = $3 } END { print m }' <<< "$jobs")
+      if [ -n "$done_at" ] && { [ -z "$evidence_done" ] || [[ "$done_at" < "$evidence_done" ]]; }; then evidence_done=$done_at; fi
     fi
   fi
+  case "$note" in counter-evidence*) later+="$id"$'\t'"$created"$'\n' ;; esac
   echo "run $id ($event $branch, attempt $attempt, $status/$conclusion): $note"
 done <<< "$runs"
+
+while IFS=$'\t' read -r id created; do
+  [ -n "$id" ] || continue
+  if [ -n "$evidence_done" ] && [ "$created" != - ] && [[ "$created" > "$evidence_done" ]]; then
+    echo "run $id: created $created, after evidence run $evidence completed ($evidence_done): a flake on code that passed, not counter-evidence"
+  else
+    counter=1
+  fi
+done <<< "$later"
 
 [ "$counter" = 0 ] || { echo "rejected: counter-evidence above"; exit 1; }
 [ -n "$evidence" ] || { echo "rejected: no complete green Fork CI run for $sha (for a full run: gh workflow run fork-ci.yml --ref develop)"; exit 1; }

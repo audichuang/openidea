@@ -27,16 +27,17 @@ EOS
 chmod +x "$t/bin/gh"
 
 reset() { rm -f "$t"/*.json "$t/tags.txt" "$t/flaky"; touch "$t/tags.txt"; echo '{"workflow_runs":[]}' > "$t/runs.json"; }
-# run <id> <event> <branch> <status> <conclusion> <attempt>
+# run <id> <event> <branch> <status> <conclusion> <attempt> [created_at]
 run() {
-  jq --argjson i "$1" --arg e "$2" --arg b "$3" --arg s "$4" --arg c "$5" --argjson a "$6" \
-    '.workflow_runs += [{id: $i, event: $e, head_branch: $b, status: $s, conclusion: (if $c == "" then null else $c end), run_attempt: $a}]' \
+  jq --argjson i "$1" --arg e "$2" --arg b "$3" --arg s "$4" --arg c "$5" --argjson a "$6" --arg ca "${7:-}" \
+    '.workflow_runs += [{id: $i, event: $e, head_branch: $b, status: $s, conclusion: (if $c == "" then null else $c end), run_attempt: $a}
+      + (if $ca == "" then {} else {created_at: $ca} end)]' \
     "$t/runs.json" > "$t/r.tmp" && mv "$t/r.tmp" "$t/runs.json"
 }
-# jobs <id> <attempt> "name=conclusion"...
+# jobs <id> <attempt> "name=conclusion"...; JOB_DONE sets every job's completed_at.
 jobs() {
   local id=$1 attempt=$2; shift 2
-  printf '%s\n' "$@" | jq -R 'split("=") | {name: .[0], conclusion: (if .[1] == "" then null else .[1] end)}' |
+  printf '%s\n' "$@" | jq -R --arg d "${JOB_DONE:-}" 'split("=") | {name: .[0], conclusion: (if .[1] == "" then null else .[1] end)} + (if $d == "" then {} else {completed_at: $d} end)' |
     jq -s '{jobs: .}' > "$t/jobs-$id-$attempt.json"
 }
 # Job set of a full run (run 46371355566, attempt 2, updated to five E2E shards).
@@ -78,6 +79,24 @@ run 2 push develop completed cancelled 2; jobs 2 2 "Scope=success" "Clippy (ubun
 check "failed run rerun and cancelled (attempt 2)" 1
 reset; run 1 push rebase/v1 completed success 2; jobs 1 2 "${GREEN[@]}"
 check "rerun completed success is evidence" 0
+
+# v0.1.58 (#862): the develop push of a commit the rebase run had passed went red on macOS flakes.
+reset; run 1 push rebase/v1 completed success 1 2026-12-07T05:10:00Z; JOB_DONE=2026-12-07T07:27:00Z jobs 1 1 "${GREEN[@]}"
+green_but "Rust tests (macos-latest)=failure"
+run 2 push develop completed failure 3 2026-12-07T07:56:00Z; jobs 2 3 "${GB[@]}"
+check "red develop run created after the evidence run completed" 0
+reset; run 1 push rebase/v1 completed success 1 2026-12-07T05:10:00Z; JOB_DONE=2026-12-07T07:27:00Z jobs 1 1 "${GREEN[@]}"
+green_but "Rust tests (macos-latest)=failure"
+run 2 push develop completed failure 1 2026-12-07T06:00:00Z; jobs 2 1 "${GB[@]}"
+check "red run created before the evidence run completed" 1
+reset; green_but "Rust tests (macos-latest)=failure"
+run 2 push develop completed failure 1 2026-12-07T07:56:00Z; jobs 2 1 "${GB[@]}"
+check "red run with no evidence at all" 1
+# The evidence is a rerun (attempt 2) finished at 13:00: a red run created before that still counts.
+reset; run 1 push rebase/v1 completed success 2 2026-12-07T05:10:00Z; JOB_DONE=2026-12-07T13:00:00Z jobs 1 2 "${GREEN[@]}"
+green_but "Rust tests (macos-latest)=failure"
+run 2 push develop completed failure 1 2026-12-07T07:56:00Z; jobs 2 1 "${GB[@]}"
+check "red run created before a rerun evidence attempt finished" 1
 
 reset; run 1 push rebase/v1 completed success 1; jobs 1 1 "${GREEN[@]}"
 run 2 push develop in_progress "" 1; jobs 2 1 "Scope=success" "Clippy (ubuntu-latest)=" "Fork CI passed="
