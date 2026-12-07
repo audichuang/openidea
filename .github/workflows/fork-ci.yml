@@ -189,7 +189,13 @@ jobs:
           # git subprocesses and timeouts, so oversubscribing its 3 cores overlaps the waits.
           - { os: macos-latest, threads: "6" }
           # curl_paste compares with the runner's curl; 22.04's curl differs from upstream's ubuntu-latest (#813).
-          - { os: ubuntu-22.04, filter: "not (package(ide-http) & test(=a_converted_command_sends_what_curl_sends))" }
+          # jbuild's generated-source test (upstream PR 8373) compiles all 3 files on this runner on upstream's
+          # v0.1.58 too (control run https://github.com/audichuang/openidea/actions/runs/47736813521, same
+          # assertion); drop it once a rebase brings upstream's fix (#813).
+          - {
+              os: ubuntu-22.04,
+              filter: "not ((package(ide-http) & test(=a_converted_command_sends_what_curl_sends)) | (package(ide-build) & test(=jbuild::tests::a_generated_source_follows_the_source_it_was_generated_from)))",
+            }
           # Three runners keep the projected Windows critical path below the single macOS job.
           # slice balances measured test time better than per-binary count (533 -> 497 test-seconds).
           # Why filter: ide-host's relay:: tests time out on these runners (#200); the relay only
