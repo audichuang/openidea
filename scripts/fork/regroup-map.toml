@@ -274,4 +274,6 @@ globs = [
   "src/features/project-tree/packages.ts",
   "src/features/project-tree/paths.test.ts",
   "src/features/project-tree/store.test.ts",
+  "src/features/notebook/forkNotebookReload.ts",
+  "src/features/notebook/session*",
 ]

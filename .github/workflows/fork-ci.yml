@@ -190,7 +190,7 @@ jobs:
           # Not --test-threads 6 any more: on the 3-core runner it hung ide-agent's shutdown_reasons and
           # ide-vcs metadata_watch tests and timed others out (12-02 A/B), each a 60-90 min rerun (#862).
           # trust_vcs_sweep and untrusted diff also fail in upstream's CI at e01bec5a4 (run 47853143712);
-          # drop them once upstream fixes them (#813).
+          # drop them once upstream fixes them (l0ng-ai/openidea#8655 for the sweep) (#813).
           - {
               os: macos-latest,
               filter: "not ((package(ide-host) & test(=trust_vcs_sweep::restricted_vcs_commands_run_no_program_of_the_repository)) | (package(ide-vcs) & test(=cli::untrusted_tests::a_diff_in_an_untrusted_repository_reports_why)))",
@@ -207,7 +207,8 @@ jobs:
           # Why filter: ide-host's relay:: tests time out on these runners (#200); the relay only
           # runs inside Linux dev containers (ide-remote container_tunnel.rs), never on Windows.
           # A test that also fails in upstream's own Windows CI goes in this filter only until a rebase
-          # brings upstream's fix (#252).
+          # brings upstream's fix (#252). trust_vcs_sweep: upstream's CI at e01bec5a4 (run 47853143712),
+          # l0ng-ai/openidea#8655 for the fix (#813).
           - {
               os: windows-latest,
               partition: "1/3",
