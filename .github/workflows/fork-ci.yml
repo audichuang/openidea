@@ -83,7 +83,7 @@ jobs:
       - uses: actions/checkout@v5
       - run: |
           # Port upstream's ci.yml edits into this file, then update the pin.
-          pin=7db2fe8a0e5b770b61f5d922e0c70cdc028140757da1962a375022c2447d47a3
+          pin=7b40fe03bea45766e41dc2c6d716b3f54100b66a843dbfaf3a2ff7fdd45f348c
           sha=$(sha256sum .github/workflows/ci.yml | cut -d' ' -f1)
           [ "$sha" = "$pin" ] || { echo "::error::upstream ci.yml changed ($sha); port it into fork-ci.yml and update the pin"; exit 1; }
 
