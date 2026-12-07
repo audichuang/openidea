@@ -1,6 +1,7 @@
 // Lists the tests nextest passed only on a retry (<flakyFailure> in its JUnit report) as warning
 // annotations and in the step summary, so a flake that no longer fails the job still gets an issue.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 
 export function flakyTests(xml) {
   const out = [];
@@ -13,7 +14,8 @@ export function flakyTests(xml) {
   return out;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// pathToFileURL: a Windows argv path is not a file:// URL as written.
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const path = process.argv[2];
   if (!existsSync(path)) process.exit(0);
   const tests = flakyTests(readFileSync(path, "utf8"));
