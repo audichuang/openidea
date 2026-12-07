@@ -3181,15 +3181,22 @@ impl DocumentObserver for SyntaxObserver {
     }
 }
 
+/// Fork (#851): a save records its text only, as before upstream's l0ng-ai/openidea#8198.
+/// Upstream's `record_saved` reads the file again after the save, so a write landing in between
+/// (another program) is stored as that revision's bytes and restoring the deleted file writes
+/// it back (an empty file in the race test). Tests flip it to cover upstream.
+const FORK_HISTORY_SAVED_BYTES: bool = false;
+
 struct HistoryObserver {
     history: Arc<LocalHistory>,
     /// Documents edited since they were opened: only the first edit looks for a missing original.
     edited: Mutex<HashSet<ide_core::DocId>>,
+    saved_bytes: bool,
 }
 
 impl HistoryObserver {
     fn new(history: Arc<LocalHistory>) -> Self {
-        Self { history, edited: Mutex::default() }
+        Self { history, edited: Mutex::default(), saved_bytes: FORK_HISTORY_SAVED_BYTES }
     }
 }
 
@@ -3210,7 +3217,12 @@ impl DocumentObserver for HistoryObserver {
         }
     }
     fn saved(&self, _doc: ide_core::DocId, path: &Path, text: &str) {
-        if let Err(e) = self.history.record_saved(path, text, "Saved") {
+        let recorded = if self.saved_bytes {
+            self.history.record_saved(path, text, "Saved")
+        } else {
+            self.history.record(path, text, "Saved")
+        };
+        if let Err(e) = recorded {
             tracing::warn!("local history: {e}");
         }
     }
@@ -3273,6 +3285,37 @@ fn notify_transfer(sink: &SharedSink, what: &str, path: &Path, result: IdeResult
         title: format!("{what} failed: {name}"),
         body: Some(body),
     });
+}
+
+#[cfg(test)]
+mod fork_history_tests {
+    use super::*;
+
+    fn saved_then_deleted(saved_bytes: Option<bool>) -> bool {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let history = Arc::new(LocalHistory::open(&tmp.path().join("history"), &root).unwrap());
+        let mut observer = HistoryObserver::new(history.clone());
+        if let Some(on) = saved_bytes {
+            observer.saved_bytes = on;
+        }
+        let a = root.join("a.txt");
+        std::fs::write(&a, "one\r\n").unwrap();
+        observer.saved(ide_core::DocId(1), &a, "one\n");
+        std::fs::remove_file(&a).unwrap();
+        history.note_removed(std::slice::from_ref(&a)).unwrap();
+        let saved = history.list(&a).unwrap().into_iter().find(|e| e.label == "Saved").unwrap();
+        history.restore_deleted(&a, &saved.id).unwrap()
+    }
+
+    #[test]
+    fn a_save_records_its_text_only_unless_the_fork_switch_is_on() {
+        // Default (off): Revert of the deleted file goes through the document, as before upstream's bytes.
+        assert!(!saved_then_deleted(None));
+        // On: upstream's `record_saved` brings the file back with the saved bytes.
+        assert!(saved_then_deleted(Some(true)));
+    }
 }
 
 #[cfg(test)]
