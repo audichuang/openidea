@@ -1509,7 +1509,7 @@ fn load_file_as_follows_the_pinned_conversion_of_an_open_document() {
     fs::write(&path, r"value=\u4F60").unwrap();
     let doc = f.docs.open(&path).unwrap();
     f.docs.edit(doc.id, doc.version, change(12, 12, "!")).unwrap();
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.native_to_ascii = true;
     f.docs.set_file_defaults(defaults);
     f.docs.reload_properties();
@@ -1523,7 +1523,7 @@ fn changing_properties_conversion_keeps_a_binary_disk_replacement() {
         let f = fixture();
         let path = f.root.join("message.properties");
         fs::write(&path, r"key=\u4F60").unwrap();
-        let mut defaults = f.docs.file_defaults();
+        let mut defaults = (*f.docs.file_defaults()).clone();
         defaults.native_to_ascii = originally_enabled;
         f.docs.set_file_defaults(defaults.clone());
         let before = f.docs.open(&path).unwrap();
@@ -2556,7 +2556,7 @@ fn load_changes_from_disk_preserves_the_properties_buffer_on_binary_replacement(
         for dirty in [false, true] {
             let f = fixture();
             let path = f.root.join("messages.properties");
-            let mut defaults = f.docs.file_defaults();
+            let mut defaults = (*f.docs.file_defaults()).clone();
             defaults.native_to_ascii = true;
             f.docs.set_file_defaults(defaults);
             encoding_mappings(&f, &[("messages.properties", encoding)]);
@@ -2591,7 +2591,7 @@ fn load_changes_from_disk_preserves_the_properties_buffer_on_binary_replacement(
 fn reload_from_disk_with_the_current_encoding_rejects_a_binary_properties_replacement() {
     let f = fixture();
     let path = f.root.join("messages.properties");
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.native_to_ascii = true;
     f.docs.set_file_defaults(defaults);
     fs::write(&path, "value=before").unwrap();
@@ -2619,7 +2619,7 @@ fn reload_from_disk_with_the_current_encoding_rejects_a_binary_properties_replac
 fn explicit_reload_can_revert_edits_to_original_properties_with_a_literal_nul() {
     let f = fixture();
     let path = f.root.join("messages.properties");
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.native_to_ascii = true;
     f.docs.set_file_defaults(defaults);
     encoding_mappings(&f, &[("messages.properties", "utf-16le")]);
@@ -3070,7 +3070,7 @@ fn undo_after_binary_replaced_a_utf16_document_keeps_it_unsaved() {
 fn utf16_properties(source: &str) -> (Fixture, PathBuf, ide_core::DocId) {
     let f = fixture();
     let path = f.root.join("messages.properties");
-    let mut defaults = f.docs.file_defaults();
+    let mut defaults = (*f.docs.file_defaults()).clone();
     defaults.native_to_ascii = true;
     f.docs.set_file_defaults(defaults);
     encoding_mappings(&f, &[("messages.properties", "utf-16le")]);
