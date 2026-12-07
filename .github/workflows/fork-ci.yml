@@ -83,7 +83,7 @@ jobs:
       - uses: actions/checkout@v5
       - run: |
           # Port upstream's ci.yml edits into this file, then update the pin.
-          pin=808495304ad0eb1929f0f440c3e6a62da072558911b6e3c631515d9b347ae585
+          pin=7db2fe8a0e5b770b61f5d922e0c70cdc028140757da1962a375022c2447d47a3
           sha=$(sha256sum .github/workflows/ci.yml | cut -d' ' -f1)
           [ "$sha" = "$pin" ] || { echo "::error::upstream ci.yml changed ($sha); port it into fork-ci.yml and update the pin"; exit 1; }
 
@@ -263,6 +263,11 @@ jobs:
           name: test
           workdir: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
       - uses: taiki-e/install-action@nextest
+      # ide-sdk's .NET status test and crates/ide-coverage/tests/dotnet_cli.rs run the real `dotnet`
+      # CLI; with CI set they fail, not skip, when it is missing (upstream's ci.yml since v0.1.58).
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
       - name: Linux deps
         if: runner.os == 'Linux'
         uses: ./.github/actions/linux-deps
@@ -335,6 +340,36 @@ jobs:
         with:
           path: ${{ runner.temp }}/jbuild-maven-repository
           key: ${{ steps.jbuild-maven-cache.outputs.cache-primary-key }}
+      # python_yappi.rs and python_memray.rs profile real runs; without YAPPI_PYTHON / MEMRAY_PYTHON
+      # those tests return early (upstream's ci.yml since v0.1.58). memray has no Windows build.
+      - uses: actions/setup-python@v5
+        if: runner.environment == 'github-hosted'
+        id: yappi-python
+        with: { python-version: "3.12", update-environment: false }
+      - name: Install yappi for the Python profiler tests
+        if: steps.yappi-python.outputs.python-path != ''
+        shell: bash
+        env:
+          PYTHON: ${{ steps.yappi-python.outputs.python-path }}
+        run: |
+          "$PYTHON" -m venv "$RUNNER_TEMP/yappi-venv"
+          venv_py="$RUNNER_TEMP/yappi-venv/bin/python"
+          [ -x "$venv_py" ] || venv_py="$RUNNER_TEMP/yappi-venv/Scripts/python.exe"
+          "$venv_py" -m pip install yappi==1.7.6
+          echo "YAPPI_PYTHON=$venv_py" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        if: runner.os != 'Windows' && runner.environment == 'github-hosted'
+        id: memray-python
+        with: { python-version: "3.12", update-environment: false }
+      - name: Install memray for the Python profiler tests
+        if: steps.memray-python.outputs.python-path != ''
+        shell: bash
+        env:
+          PYTHON: ${{ steps.memray-python.outputs.python-path }}
+        run: |
+          "$PYTHON" -m venv "$RUNNER_TEMP/memray-venv"
+          "$RUNNER_TEMP/memray-venv/bin/python" -m pip install memray==1.21.0
+          echo "MEMRAY_PYTHON=$RUNNER_TEMP/memray-venv/bin/python" >> "$GITHUB_ENV"
       # --timings: per-crate build times in target/cargo-timings, uploaded below.
       - run: cargo nextest run --workspace --no-fail-fast --timings ${{ matrix.partition && format('--partition slice:{0}', matrix.partition) || '' }} ${{ matrix.threads && format('--test-threads {0}', matrix.threads) || '' }} ${{ matrix.filter && format('-E ''{0}''', matrix.filter) || '' }}
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
@@ -348,7 +383,7 @@ jobs:
         run: |
           docker pull busybox:latest
           cargo nextest run --workspace --run-ignored only \
-            -E 'package(=ide-host) & binary(=remote_daemon) & test(=compose_service_survives_disconnect_and_is_removed_on_stop)'
+            -E 'package(=ide-host) & binary(=integration) & test(=remote_daemon::compose_service_survives_disconnect_and_is_removed_on_stop)'
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
