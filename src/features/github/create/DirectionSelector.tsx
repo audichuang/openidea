@@ -4,6 +4,7 @@
  * connected repository's remote; the head lists the local branches and the branches of
  * the chosen repository (the project's GitHub remotes and forks).
  */
+import { isImeKey } from "@/platform/ime";
 import { useMemo, useState, type KeyboardEvent } from "react";
 import { HighlightedText, Icon, List, Popup, SearchField, Select, T, fuzzyMatch, listNavigate } from "@/ui";
 import { useTx } from "@/platform/i18n";
@@ -121,6 +122,8 @@ function HeadPopup(props: { anchor: HTMLElement; base: GHRemote; initialRepo: GH
     props.onClose();
   };
   const onKeyDown = (e: KeyboardEvent) => {
+    // Keys that drive an IME candidate window (including the Enter that confirms one) are not list commands.
+    if (isImeKey(e.nativeEvent)) return;
     const next = listNavigate(e.key, { items: rows, active: index, wrap: true, pageSize: 7, isSection });
     if (next !== null && e.key !== "Home" && e.key !== "End") {
       e.preventDefault();
@@ -148,7 +151,11 @@ function HeadPopup(props: { anchor: HTMLElement; base: GHRemote; initialRepo: GH
           </span>
           <Select
             value={repositoryKey(repo)}
-            options={remotes.map((r) => ({ value: repositoryKey(r), label: `${nameWithOwner(r)} (${r.remote})` }))}
+            options={remotes.map((r) => ({
+              value: repositoryKey(r),
+              label: `${nameWithOwner(r)} (${r.remote})`,
+              verbatim: true,
+            }))}
             onChange={(v) => {
               const next = remotes.find((r) => repositoryKey(r) === v);
               if (next && repositoryKey(next) !== repositoryKey(repo)) setRepo(next);
