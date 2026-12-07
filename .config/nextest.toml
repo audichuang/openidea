@@ -73,7 +73,7 @@ threads-required = "num-cpus"
 # A hung test on the macOS runner used to hold the whole job until its 100-minute timeout. The slowest
 # normal macOS test in Fork CI run 47722854929 (v0.1.58) took 143 s (ide-coverage's
 # gradle_init_script_configures_each_project); 10 minutes is 4.2× that.
-# The svn override above matches first and keeps its 5 minutes.
+# The svn and ide-host integration overrides above match first and keep their 5 minutes.
 [[profile.default.overrides]]
 platform = 'cfg(target_os = "macos")'
 filter = 'all()'
