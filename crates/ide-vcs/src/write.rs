@@ -177,12 +177,9 @@ pub(crate) fn blame(
     }
     let line_count = text.split_inclusive('\n').count();
     let repo = r.gix()?;
-    let Some(blob) = crate::repo::blob_at(&repo, history, revision)? else {
+    if crate::repo::blob_at(&repo, history, revision)?.is_none() {
         return Ok(uncommitted_lines(line_count));
-    };
-    // Git splits lines at `\n` only, the line diff also at a lone `\r`: mapping the kept blame
-    // would shift every line after one, so Git blames such text itself.
-    let lone_cr = has_lone_cr(&text) || has_lone_cr(&decode(&blob, encoding));
+    }
     // A clean filter, ident expansion or working-tree encoding can change even an untouched
     // line. In a trusted worktree, let Git translate the editor contents as it would on add.
     if crate::execution_allowed() {
@@ -192,7 +189,7 @@ pub(crate) fn blame(
             .map_err(gx)?;
         let mut matches = attributes.selected_attribute_matches(["filter", "ident", "working-tree-encoding"]);
         attributes.at_path(history, None).map_err(gx)?.matching_attributes(&mut matches);
-        if lone_cr || matches.iter_selected().any(|m| m.assignment.state.is_set()) {
+        if matches.iter_selected().any(|m| m.assignment.state.is_set()) {
             let disk = match std::fs::read(r.abs_path(&rel)) {
                 Ok(bytes) => bytes,
                 Err(_) if current_text.is_some() => Vec::new(),
@@ -238,7 +235,14 @@ pub(crate) fn blame(
     let kept = &blamed.lines;
     let mut lines = Vec::with_capacity(line_count);
     let mut old = 0;
-    for hunk in blame_hunks(&base, &text, options.ignore_whitespace) {
+    // Git splits lines at `\n` only, the line diff also at a lone `\r`: hidden from the diff,
+    // it leaves the diff's lines Git's, so the kept blame does not shift after one.
+    let hunks = if has_lone_cr(&base) || has_lone_cr(&text) {
+        blame_hunks(&hide_lone_cr(&base), &hide_lone_cr(&text), options.ignore_whitespace)
+    } else {
+        blame_hunks(&base, &text, options.ignore_whitespace)
+    };
+    for hunk in hunks {
         lines.extend_from_slice(&kept[old.min(kept.len())..(hunk.old_start as usize).min(kept.len())]);
         lines.extend(uncommitted_lines(hunk.lines as usize));
         old = (hunk.old_start + hunk.old_lines) as usize;
@@ -250,6 +254,16 @@ pub(crate) fn blame(
 fn has_lone_cr(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.iter().enumerate().any(|(i, &b)| b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))
+}
+
+/// A lone `\r` as a character that is neither a line break nor whitespace.
+fn hide_lone_cr(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(if c == '\r' && chars.peek() != Some(&'\n') { '\u{E000}' } else { c });
+    }
+    out
 }
 
 fn finish_blame(mut lines: Vec<BlameLine>, line_count: usize) -> Vec<BlameLine> {
