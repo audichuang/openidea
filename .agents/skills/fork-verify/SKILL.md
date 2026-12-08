@@ -186,6 +186,12 @@ Measure in the dev app, with the window frontmost (background windows throttle `
 - **Try a fix before editing**: append a `<style>` with the candidate rule, time it, remove it.
 - Remove the instrumentation before committing.
 
+Backend time (Rust work behind a command) follows its own rules:
+
+- **Measure file-heavy Rust on this Mac, not on `rust-remote`'s Linux host.** Linux hides macOS costs: `File::sync_all` is `F_FULLFSYNC` here (3.5 ms per file against 0.03 ms unsynced, 2026-12-04) and `realpath` is about 3× slower, so a 1.5 s Linux run was 286 s of paste in the app.
+- **Build the crates under test optimized, the rest as usual**: start `pnpm dev:app` with `CARGO_PROFILE_DEV_PACKAGE_<CRATE>_OPT_LEVEL=3` per crate (`IDE_CLIP`, `IDE_HOST`); unoptimized, the copy picker took 4.7 s against 2.4 s.
+- **Interleave the A/B in one sitting**: before, after, then before again (or alternate rounds), with `sysctl -n vm.loadavg` logged per round. A fixture of tens of thousands of new files keeps `fseventsd` near 100% CPU for 5+ minutes, and other sessions' builds moved single runs from 15 s to 43 s. When load drifts, trust CPU-sample shares (`sample <pid>`) over wall time.
+
 ## Evidence
 
 Put proof (anything a PR or a later session reads; it must survive reboots) in the main checkout's `.agent-work/<topic>/evidence/` (add `.agent-work/` to `.git/info/exclude` if missing; the main checkout is `$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")`), not under `/tmp`. Name it `before.png`, `after.png`, `after-N.png` for multi-step flows, same state and window size; report absolute paths for the PR's **How it was verified**, and never commit screenshots to the branch. The baseline for `before.png` is `fork/develop` or the change stashed, not fork `main` (the last release):
@@ -198,7 +204,7 @@ Put proof (anything a PR or a later session reads; it must survive reboots) in t
 ## Cleanup
 
 1. Restore settings you changed through the same bindings call.
-2. Stop the `pnpm dev:app` you started (its background task or pid; never `pkill openidea`, the installed app has the same name).
+2. Stop the `pnpm dev:app` you started by stopping the background task you launched it in (killing pids left parts of the `tauri dev` tree running; never `pkill openidea`, the installed app has the same name).
 3. `rm -rf "$S"/repo* "$S"/tabs` (throwaway fixtures).
 4. Build output (`./target`, cargo caches): follow the machine rules.
 5. When the worktree goes away, also delete its dev data dir `~/Library/Application Support/<identifier>/` (the identifier `pnpm dev:status` reports): they pile up one per worktree (44 on this Mac on 2026-11-12, up to 644 MB).
