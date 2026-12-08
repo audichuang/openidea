@@ -189,42 +189,31 @@ jobs:
         include:
           # Not --test-threads 6 any more: on the 3-core runner it hung ide-agent's shutdown_reasons and
           # ide-vcs metadata_watch tests and timed others out (12-02 A/B), each a 60-90 min rerun (#862).
-          # trust_vcs_sweep and untrusted diff also fail in upstream's CI at e01bec5a4 (run 47853143712);
-          # drop them once upstream fixes them (l0ng-ai/openidea#8655 for the sweep) (#813).
-          - {
-              os: macos-latest,
-              filter: "not ((package(ide-host) & test(=trust_vcs_sweep::restricted_vcs_commands_run_no_program_of_the_repository)) | (package(ide-vcs) & test(=cli::untrusted_tests::a_diff_in_an_untrusted_repository_reports_why)))",
-            }
+          - { os: macos-latest }
           # curl_paste compares with the runner's curl; 22.04's curl differs from upstream's ubuntu-latest (#813).
-          # trust_vcs_sweep and untrusted diff also fail in upstream's CI at e01bec5a4 (run 47853143712);
-          # drop them once upstream fixes them (l0ng-ai/openidea#8655 for the sweep) (#813).
-          - {
-              os: ubuntu-22.04,
-              filter: "not ((package(ide-http) & test(=a_converted_command_sends_what_curl_sends)) | (package(ide-host) & test(=trust_vcs_sweep::restricted_vcs_commands_run_no_program_of_the_repository)) | (package(ide-vcs) & test(=cli::untrusted_tests::a_diff_in_an_untrusted_repository_reports_why)))",
-            }
+          - { os: ubuntu-22.04, filter: "not (package(ide-http) & test(=a_converted_command_sends_what_curl_sends))" }
           # Three runners keep the projected Windows critical path below the single macOS job.
           # slice balances measured test time better than per-binary count (533 -> 497 test-seconds).
           # Why filter: ide-host's relay:: tests time out on these runners (#200); the relay only
           # runs inside Linux dev containers (ide-remote container_tunnel.rs), never on Windows.
           # A test that also fails in upstream's own Windows CI goes in this filter only until a rebase
-          # brings upstream's fix (#252). trust_vcs_sweep: upstream's CI at e01bec5a4 (run 47853143712),
-          # l0ng-ai/openidea#8655 for the fix (#813).
+          # brings upstream's fix (#252).
           # repositories_in_folders_the_project_ignores_are_not_tracked (upstream PR 8692) expects "libs/kept"
           # with a forward slash; it fails the same way on the pure upstream tree (control run 48010450016; upstream run 47993991165 at 04ab3c931) (#813).
           - {
               os: windows-latest,
               partition: "1/3",
-              filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-host) & test(=trust_vcs_sweep::restricted_vcs_commands_run_no_program_of_the_repository)) | (package(ide-agent) & test(=worktree::tests::repositories_in_folders_the_project_ignores_are_not_tracked)))",
+              filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-agent) & test(=worktree::tests::repositories_in_folders_the_project_ignores_are_not_tracked)))",
             }
           - {
               os: windows-latest,
               partition: "2/3",
-              filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-host) & test(=trust_vcs_sweep::restricted_vcs_commands_run_no_program_of_the_repository)) | (package(ide-agent) & test(=worktree::tests::repositories_in_folders_the_project_ignores_are_not_tracked)))",
+              filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-agent) & test(=worktree::tests::repositories_in_folders_the_project_ignores_are_not_tracked)))",
             }
           - {
               os: windows-latest,
               partition: "3/3",
-              filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-host) & test(=trust_vcs_sweep::restricted_vcs_commands_run_no_program_of_the_repository)) | (package(ide-agent) & test(=worktree::tests::repositories_in_folders_the_project_ignores_are_not_tracked)))",
+              filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-agent) & test(=worktree::tests::repositories_in_folders_the_project_ignores_are_not_tracked)))",
             }
     # FORK_MACOS_RUNNER (a JSON label list) sends the macOS job to the self-hosted MacBook Pro runner
     # while hosted macOS runners cannot be had; a rerun reads it again (FORK.md Merge gate).
@@ -526,13 +515,7 @@ jobs:
           for dir in sdk/rust/openidea-plugin plugins/official/*/ crates/ide-plugin/tests/fixtures/*/; do
             [ -f "$dir/Cargo.toml" ] || continue
             echo "::group::$dir"
-            # Upstream main 86a39c657 ships sdk lib.rs unformatted; reformatting it stales every plugin wasm
-            # fingerprint. Skip only while lib.rs is that blob, so upstream's fix re-arms the check (#813).
-            if [ "$dir" = sdk/rust/openidea-plugin ] && [ "$(git hash-object sdk/rust/openidea-plugin/src/lib.rs)" = e7e52895ff2a9c27ec8d03b23fd46a352fed9222 ]; then
-              echo "::warning::skipping cargo fmt --check for $dir (upstream's unformatted lib.rs, #813)"
-            else
-              cargo fmt --check --manifest-path "$dir/Cargo.toml"
-            fi
+            cargo fmt --check --manifest-path "$dir/Cargo.toml"
             cargo clippy --locked --all-targets --manifest-path "$dir/Cargo.toml" -- -D warnings
             cargo clippy --locked --target wasm32-wasip2 --manifest-path "$dir/Cargo.toml" -- -D warnings
             cargo test --locked --manifest-path "$dir/Cargo.toml"
@@ -632,8 +615,7 @@ jobs:
             10.0.x
             11.0.x
       - run: pnpm install --frozen-lockfile
-      # Three tests upstream's own CI also fails since l0ng-ai/openidea#8106 (run 47395598397), out by full name (#813).
-      - run: pnpm test --shard=${{ matrix.shard }}/3 -t '^(?!.*caret mouse bindings > (visualstudio|resharper)-windows keeps the default gesture$|.*Caret movement actions > maps IDEA action ids for IdeaVim and imported keymaps without default shortcuts$)'
+      - run: pnpm test --shard=${{ matrix.shard }}/3
 
   e2e:
     name: E2E (${{ matrix.shard }}/5)
@@ -656,10 +638,8 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      # Why grep-invert (#813): two upstream-red tests (l0ng-ai/openidea#8106 run 47395598397) and two
-      # fork-environment ones; diff-navigation and markdownPreviewLayout fail in upstream's CI at e01bec5a4
-      # (run 47853143712), until upstream fixes them. On every shard because Playwright filters before sharding.
-      - run: pnpm e2e --shard=${{ matrix.shard }}/5 --grep-invert "commit\.spec\.ts the Commit window gives its message preferred focus|interactiveRebaseLayout\.spec\.ts .*Cannot edit commit message when the oldest affected commit is on a protected remote without an upstream|keymapLayout\.spec\.ts Keymap fits a narrow Settings pane and keeps shortcut editing reachable|mainToolbarLayout\.spec\.ts the main toolbar compresses long labels before a short branch name|diff-navigation\.spec\.ts far navigation with reducedMotion=reduce centres a far difference past wrapped lines and alignment spacers|markdownPreviewLayout\.spec\.ts .*keeps wrapped Markdown in place when toggling Structure in Editor (Only|and Preview)"
+      # Why grep-invert (#813): two fork-environment tests. On every shard because Playwright filters before sharding.
+      - run: pnpm e2e --shard=${{ matrix.shard }}/5 --grep-invert "keymapLayout\.spec\.ts Keymap fits a narrow Settings pane and keeps shortcut editing reachable|mainToolbarLayout\.spec\.ts the main toolbar compresses long labels before a short branch name"
         env:
           HOME: /root
       - uses: actions/upload-artifact@v6
