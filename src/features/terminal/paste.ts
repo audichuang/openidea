@@ -163,6 +163,7 @@ export async function pasteTerminalClipboard(paste: (text: string) => void, getT
     }
     // Native paste preserves clipboard blobs where Clipboard.read() is unavailable.
     if (target && document.queryCommandSupported?.("paste") && document.execCommand("paste")) return;
+    // oxlint-disable no-restricted-properties -- macOS reads natively above; other platforms keep the WebView read
     const images =
       target && navigator.clipboard?.read
         ? navigator.clipboard.read().then(
@@ -170,6 +171,7 @@ export async function pasteTerminalClipboard(paste: (text: string) => void, getT
             (error: unknown) => ({ error }),
           )
         : null;
+    // oxlint-enable no-restricted-properties
     const text = target?.remote
       ? await readClipboardPlainText().catch(() => "")
       : await readClipboardText(undefined, target ? (paths) => pathsText(paths, target) : undefined);

@@ -73,6 +73,22 @@ pub async fn clipboard_text(app: AppHandle) -> IdeResult<Option<String>> {
     }
 }
 
+/// [`clipboard_text`] for a plugin: on macOS also the text beside a file list, which a paste skips
+/// for the files.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn clipboard_text_with_files(app: AppHandle) -> IdeResult<Option<String>> {
+    #[cfg(target_os = "macos")]
+    {
+        with_clipboard(app, || Ok(ide_clipboard::text_with_files())).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        clipboard_text(app).await
+    }
+}
+
 /// Absolute paths on the clipboard, empty when it holds no file list.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -190,6 +206,7 @@ ide_command::desktop_domain!(
     clipboard_image,
     clipboard_set_file_list,
     clipboard_text,
+    clipboard_text_with_files,
     clipboard_write_text,
     clipboard_write_image,
 );
