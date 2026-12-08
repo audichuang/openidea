@@ -209,20 +209,22 @@ jobs:
           # A test that also fails in upstream's own Windows CI goes in this filter only until a rebase
           # brings upstream's fix (#252). trust_vcs_sweep: upstream's CI at e01bec5a4 (run 47853143712),
           # l0ng-ai/openidea#8655 for the fix (#813).
+          # repositories_in_folders_the_project_ignores_are_not_tracked (upstream PR 8692) expects "libs/kept"
+          # with a forward slash; it fails the same way on the pure upstream tree (control run 48010450016; upstream run 47993991165 at 04ab3c931) (#813).
           - {
               os: windows-latest,
               partition: "1/3",
-              filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-host) & test(=trust_vcs_sweep::restricted_vcs_commands_run_no_program_of_the_repository)))",
+              filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-host) & test(=trust_vcs_sweep::restricted_vcs_commands_run_no_program_of_the_repository)) | (package(ide-agent) & test(=worktree::tests::repositories_in_folders_the_project_ignores_are_not_tracked)))",
             }
           - {
               os: windows-latest,
               partition: "2/3",
-              filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-host) & test(=trust_vcs_sweep::restricted_vcs_commands_run_no_program_of_the_repository)))",
+              filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-host) & test(=trust_vcs_sweep::restricted_vcs_commands_run_no_program_of_the_repository)) | (package(ide-agent) & test(=worktree::tests::repositories_in_folders_the_project_ignores_are_not_tracked)))",
             }
           - {
               os: windows-latest,
               partition: "3/3",
-              filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-host) & test(=trust_vcs_sweep::restricted_vcs_commands_run_no_program_of_the_repository)))",
+              filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-host) & test(=trust_vcs_sweep::restricted_vcs_commands_run_no_program_of_the_repository)) | (package(ide-agent) & test(=worktree::tests::repositories_in_folders_the_project_ignores_are_not_tracked)))",
             }
     # FORK_MACOS_RUNNER (a JSON label list) sends the macOS job to the self-hosted MacBook Pro runner
     # while hosted macOS runners cannot be had; a rerun reads it again (FORK.md Merge gate).
