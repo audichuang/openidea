@@ -74,6 +74,12 @@ impl DebugManager {
         }
     }
 
+    /// Number of stored exception class breakpoints that are enabled and set to suspend on
+    /// caught or uncaught throws.
+    pub fn enabled_exception_class_count(&self) -> usize {
+        self.exception_classes.lock().iter().filter(|b| b.enabled && (b.caught || b.uncaught)).count()
+    }
+
     /// Stores exception breakpoints on chosen classes (kept without a session, armed on start)
     /// and arms them in every session that takes them. Also in one still starting: one that has
     /// armed already would miss the list, and one that has not answers `vmNotFound` until then.

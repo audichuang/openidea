@@ -97,7 +97,13 @@ fn copy_frame(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<()> {
     if host == FrameHost::Wayland {
         return Ok(());
     }
-    match frame_write(host, outer_frame(from)?, outer_frame(to)?) {
+    let write = frame_write(host, outer_frame(from)?, outer_frame(to)?);
+    // A new tab placed here must not be moved back to its label's saved position once it maps.
+    #[cfg(target_os = "linux")]
+    if write != FrameWrite::Leave {
+        crate::linux_window_state::frame_inherited(to.app_handle(), to.label());
+    }
+    match write {
         FrameWrite::Leave => Ok(()),
         FrameWrite::TransferFullscreen => transfer_native_fullscreen(from, to),
         FrameWrite::Assign(_) => assign_outer_frame(from, to),
