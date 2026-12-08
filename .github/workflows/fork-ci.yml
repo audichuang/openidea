@@ -226,7 +226,8 @@ jobs:
             }
     # FORK_MACOS_RUNNER (a JSON label list) sends the macOS job to the self-hosted MacBook Pro runner
     # while hosted macOS runners cannot be had; a rerun reads it again (FORK.md Merge gate).
-    runs-on: ${{ matrix.os == 'macos-latest' && vars.FORK_MACOS_RUNNER && fromJSON(vars.FORK_MACOS_RUNNER) || matrix.os }}
+    # Never for a PR from another repo (upstream ci.yml's guard): the runner has the MacBook Pro user's own rights.
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.FORK_MACOS_RUNNER && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORK_MACOS_RUNNER) || matrix.os }}
     # actions:write lets the develop run delete the target caches its save supersedes.
     permissions:
       contents: read
@@ -278,7 +279,7 @@ jobs:
           key: test
           workspaces: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
           cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
+          save-if: ${{ github.ref == 'refs/heads/develop' && runner.environment == 'github-hosted' }}
           cache-on-failure: true
       # Whole target/, workspace crates included, rolled forward by every develop run: a PR
       # rebuilds only the crates it changed (plus their dependents). The three Windows partitions
@@ -409,8 +410,8 @@ jobs:
       # one that fails twice does. A macOS rerun costs 60-90 min and drew a different flake each time on
       # v0.1.58 (#862). On the command line, not in .config/nextest.toml, so local runs still show flakes.
       # The self-hosted MacBook Pro (macOS 27) fails bounded_memory's 1 MiB skipped-file bound by 1-8 KiB
-      # every time; hosted macOS passes it (#876).
-      - run: cargo nextest run --workspace --no-fail-fast --retries 1 --timings ${{ matrix.partition && format('--partition slice:{0}', matrix.partition) || '' }} ${{ matrix.filter && format('-E ''{0}''', matrix.filter) || '' }} ${{ runner.environment == 'self-hosted' && '-E ''not (package(=ide-search) & test(=searching_a_big_file_holds_a_bounded_part_of_it))''' || '' }}
+      # every time; hosted macOS passes it (#876). One -E only: nextest runs the union of several -E filters.
+      - run: cargo nextest run --workspace --no-fail-fast --retries 1 --timings ${{ matrix.partition && format('--partition slice:{0}', matrix.partition) || '' }} ${{ matrix.filter && format('-E ''{0}''', matrix.filter) || runner.environment == 'self-hosted' && '-E ''not (package(=ide-search) & test(=searching_a_big_file_holds_a_bounded_part_of_it))''' || '' }}
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
       - name: Report flaky tests
         if: ${{ !cancelled() }}
@@ -446,7 +447,8 @@ jobs:
         run: |
           cargo test --workspace --no-run --locked --offline --message-format=json | node .github/actions/target-cache/artifacts.mjs record "$RUNNER_TEMP/target-artifacts.jsonl"
           node .github/actions/target-cache/artifacts.mjs report target "$RUNNER_TEMP/target-artifacts.jsonl"
-      - if: github.ref == 'refs/heads/develop' && steps.artifacts.outcome == 'success' && !cancelled() && (!matrix.partition || matrix.partition == '1/3')
+      # Not from the self-hosted runner: its target/ holds other absolute paths and would replace hosted macOS's cache.
+      - if: github.ref == 'refs/heads/develop' && runner.environment == 'github-hosted' && steps.artifacts.outcome == 'success' && !cancelled() && (!matrix.partition || matrix.partition == '1/3')
         uses: ./.github/actions/target-cache
         with:
           mode: save
