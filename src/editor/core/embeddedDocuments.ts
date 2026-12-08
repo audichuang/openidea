@@ -6,7 +6,9 @@ import { ipcBackend } from "./backend";
 import { previewExtensions } from "./cm/preview";
 import { installColorScheme } from "./colorSchemeRuntime";
 import { attachDocument } from "./model/attachment";
-import { DocumentManager, type DocModel } from "./model/document";
+import { DocumentManager, notSaved, type DocModel } from "./model/document";
+
+export { isNotSaved } from "./model/document";
 
 class EmbeddedDocumentManager extends DocumentManager {
   // Keep files visited in this comparison until it closes, including unsaved
@@ -27,10 +29,21 @@ export function activateEmbeddedDocuments() {
     if (s.settings !== prev.settings) manager.applySettings();
   });
   return {
-    dirty: () => [...manager.byPath.values()].some((model) => model.getMeta().dirty),
-    save: () => manager.saveAll("explicit"),
+    dirty: () => [...manager.byId.values()].some((model) => model.getMeta().dirty),
+    // A refused document stays unsaved: callers (closing the window) must not go on as if saved.
+    // Save skips a document made read-only on disk without refusing it, so check what stays dirty.
+    async save() {
+      await manager.saveAll("explicit");
+      const unsaved = [...manager.byId.values()].filter((model) => model.getMeta().dirty);
+      if (unsaved.length) throw notSaved(unsaved.map((model) => model.path).join(", "));
+    },
     savePaths: (paths: readonly string[]) =>
-      Promise.all(paths.map((path) => manager.get(path)?.save("explicit"))).then(() => {}),
+      Promise.all(
+        paths.map(async (path) => {
+          const model = manager.get(path);
+          if ((await model?.save("explicit")) || model?.getMeta().dirty) throw notSaved(path);
+        }),
+      ).then(() => {}),
     async dispose() {
       _provideDocumentAttacher(null);
       _provideCodePreview(null);
@@ -38,7 +51,7 @@ export function activateEmbeddedDocuments() {
       offColor();
       manager.stop();
       const results = await Promise.allSettled(
-        [...manager.byPath.values()].map(async (model) => {
+        [...manager.byId.values()].map(async (model) => {
           await model.sync.whenIdle();
           model.dispose();
           await ipcBackend.close(model.doc);
