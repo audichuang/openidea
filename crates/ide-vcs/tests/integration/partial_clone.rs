@@ -142,3 +142,57 @@ fn blobless_clone_still_detects_a_rename_between_local_blobs() {
         "{scoped:?}"
     );
 }
+
+// A reachable promisor lets us distinguish an offline status from a successful lazy fetch.
+fn check_trusted_status_keeps_missing_blob(scoped: bool) {
+    if !git_available() {
+        eprintln!("git is not available; skipping");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let work = blobless_clone(&base);
+    git(&work, &["rm", "-q", "--sparse", "docs/guide.txt"]);
+    let renamed: String = (1..=199).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(work.join("guide2.txt"), renamed).unwrap();
+    git(&work, &["add", "guide2.txt"]);
+    let blob = Command::new("git").current_dir(&work).args(["rev-parse", "HEAD:docs/guide.txt"]).output().unwrap();
+    assert!(blob.status.success());
+    let blob = String::from_utf8(blob.stdout).unwrap();
+    // Enumerate local objects: cat-file -e would itself fetch the blob on older Git.
+    let present = || {
+        let out = Command::new("git")
+            .current_dir(&work)
+            .args(["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().lines().any(|id| id == blob.trim())
+    };
+    assert!(!present(), "the fixture already fetched the blob");
+
+    let repos = Repos::discover(&work, &|_| false).unwrap();
+    let repo = repos.primary().expect("the partial clone is a repository");
+    repo.set_execution_allowed(true);
+    let status = if scoped {
+        repo.status_paths(&[work.join("guide2.txt"), work.join("docs/guide.txt")]).expect("scoped status")
+    } else {
+        repos.status().expect("full status")
+    };
+    assert!(!present(), "status fetched the missing blob");
+    assert!(status.iter().any(|f| f.rel_path == "guide2.txt" && f.staged == Some(ChangeKind::Added)), "{status:?}");
+    assert!(
+        status.iter().any(|f| f.rel_path == "docs/guide.txt" && f.staged == Some(ChangeKind::Deleted)),
+        "{status:?}"
+    );
+}
+
+#[test]
+fn trusted_status_does_not_fetch_missing_blobs() {
+    check_trusted_status_keeps_missing_blob(false);
+}
+
+#[test]
+fn trusted_scoped_status_does_not_fetch_missing_blobs() {
+    check_trusted_status_keeps_missing_blob(true);
+}

@@ -31,6 +31,7 @@ import { LogIdContext } from "../logContext";
 import { useLogOptions } from "../logOptions";
 import { canUpdateBranch, useBranchesPane, type BranchTarget } from "../logPaneActions";
 import { reloadLog, scopedLogRepositories, setLogBranches, setLogFilters, useGitLog } from "../logStore";
+import { repoColor } from "../model";
 import { branchesByRepo } from "../multiRoot";
 import { branchRepositoryRoots, commonBranches } from "../repoBranches";
 import { currentRepo, loadBranches, repoName, sameBranches, useVcs, useVcsKind } from "../store";
@@ -124,14 +125,27 @@ export function BranchesPanel() {
       ),
     [logRepositories, path, paths, repositoryFilter, branchRoots],
   );
+  const workspaceRoots = useVcs((s) => s.roots);
   const readOnly = useReadOnlyLog();
   const worktreeFor = useBranchWorktrees(active && !readOnly);
   const refsVersion = useVcs((s) => s.refsVersion);
   const [allBranches, setAllBranches] = useState<Record<string, Branch[]>>({});
   const [allTags, setAllTags] = useState<Record<string, string[]>>({});
   const [grouped, setGrouped] = useState(loadGrouped);
+  useEffect(() => {
+    const onGrouping = (event: Event) => setGrouped((event as CustomEvent<boolean>).detail);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === GROUP_KEY || event.key === null) setGrouped(loadGrouped());
+    };
+    window.addEventListener(GROUP_KEY, onGrouping);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(GROUP_KEY, onGrouping);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
   const toggleGrouped = () => {
-    setGrouped(!grouped);
+    window.dispatchEvent(new CustomEvent(GROUP_KEY, { detail: !grouped }));
     try {
       localStorage.setItem(GROUP_KEY, String(!grouped));
     } catch {
@@ -389,17 +403,21 @@ export function BranchesPanel() {
   }, [filterBranches, branchTargets, repositories, merged, refRows, refs]);
   const filterKey = filterKeys.join("\n");
   const [shownKey, setShownKey] = useState(filterKey);
-  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(filterKeys));
+  const highlighted = useMemo(() => new Set(filterKeys), [filterKeys]);
+  const [manualSelection, setManualSelection] = useState<ReadonlySet<string> | null>(null);
+  const selected = manualSelection ?? highlighted;
   if (shownKey !== filterKey) {
     // The filter changed elsewhere (Show Log, the filter bar): highlight it.
     setShownKey(filterKey);
-    setSelected(new Set(filterKeys));
+    setManualSelection(null);
   }
-  const targets = useMemo(
-    (): BranchTarget[] =>
-      refs.filter((r) => selected.has(r.key)).map(({ ref, branch, repo }) => ({ ref, branch, repo })),
-    [refs, selected],
-  );
+  const targets = useMemo((): BranchTarget[] => {
+    const picked = refs.filter((r) => selected.has(r.key)).map(({ ref, branch, repo }) => ({ ref, branch, repo }));
+    // A filter highlights its branch in each repository's group; without an explicit selection the
+    // toolbar acts only in the current repository, never in all of them (a merged row stays whole).
+    if (manualSelection || merged || new Set(picked.map((t) => t.repo)).size < 2) return picked;
+    return picked.filter((t) => t.repo === currentRepository);
+  }, [refs, selected, manualSelection, merged, currentRepository]);
   useEffect(() => {
     if (!active) return;
     useBranchesPane.setState({ selected: targets });
@@ -561,15 +579,20 @@ export function BranchesPanel() {
             return branchDetail(n, availableRepositories.length, sync);
           }}
           getTooltip={(n) => mergedRefTooltip(n, (r) => repoName(branchRoots[r] ?? r))}
+          getSwatch={(n) =>
+            n.kind === "repository" && n.repo
+              ? repoColor(n.repo, workspaceRoots.includes(n.repo) ? workspaceRoots : availableRepositories)
+              : null
+          }
           selected={selected}
           onSelectionChange={(sel, _lead, reason) => {
-            setSelected(sel);
+            setManualSelection(sel);
             if (!branchClickFilters || reason === "contextMenu") return;
             filterTo(refs.filter((r) => sel.has(r.key)));
           }}
           onActivate={(n) => {
             if (!n.ref) return;
-            const activated = selected.has(n.key) ? selected : new Set([n.key]);
+            const activated = manualSelection?.has(n.key) ? manualSelection : new Set([n.key]);
             filterTo(refs.filter((r) => activated.has(r.key)));
           }}
           onContextMenu={(n, _sel, e) => {
@@ -595,9 +618,9 @@ export function BranchesPanel() {
               showTagContextMenu(e, n.ref, repo ?? currentRepository);
               return;
             }
-            // The menu acts on the whole selection when the right-clicked branch is part of it.
+            // Only an explicit multi-selection extends a row action to other repositories.
             const picked: BranchTarget[] =
-              n && selected.has(n.key)
+              n && manualSelection?.has(n.key)
                 ? targets.map((target) => ({ ...target, repo: target.repo ?? repo }))
                 : n?.ref
                   ? expand(n, scopedRepo).map((target) => ({ ...target, repo: target.repo ?? repo }))
