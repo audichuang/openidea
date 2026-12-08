@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
+import { Text } from "@codemirror/state";
 import type { EditorInput } from "@/workbench/contributions";
 import type { FileStatus } from "@/bindings";
 
@@ -26,6 +27,7 @@ vi.mock("@/editor/api", async (importOriginal) => ({
     Promise.resolve({
       path,
       text: () => working,
+      contents: () => Text.of(working.split("\n")),
       lineEnding: () => "\n",
       readOnly: false,
       // Attachment API of upstream v0.1.51's DiffEditor.
