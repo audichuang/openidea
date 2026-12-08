@@ -384,3 +384,15 @@ fn a_textconv_driver_does_not_shift_the_blamed_lines() {
     let lines = commits(&repo, &fx.dir.join("a.txt"), Some("one\ntwo\nnew\n"));
     assert_eq!(lines, [first.as_str(), second.as_str(), uncommitted().as_str()]);
 }
+
+/// fork: Git splits lines at `\n` only, the gutter's line diff also at a lone `\r`, so a file
+/// holding one is blamed by Git itself instead of mapped onto the kept blame.
+#[test]
+fn a_lone_carriage_return_keeps_each_line_on_its_commit() {
+    let fx = Fixture::new();
+    let first = fx.commit("cr.txt", "a\rb\nc\n", "first");
+    let repo = fx.repo();
+    let path = fx.dir.join("cr.txt");
+    std::fs::write(&path, "a\rB\nc\n").unwrap();
+    assert_eq!(commits(&repo, &path, None), [uncommitted(), first]);
+}

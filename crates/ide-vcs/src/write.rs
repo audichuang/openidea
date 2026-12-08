@@ -177,9 +177,12 @@ pub(crate) fn blame(
     }
     let line_count = text.split_inclusive('\n').count();
     let repo = r.gix()?;
-    if crate::repo::blob_at(&repo, history, revision)?.is_none() {
+    let Some(blob) = crate::repo::blob_at(&repo, history, revision)? else {
         return Ok(uncommitted_lines(line_count));
-    }
+    };
+    // Git splits lines at `\n` only, the line diff also at a lone `\r`: mapping the kept blame
+    // would shift every line after one, so Git blames such text itself.
+    let lone_cr = has_lone_cr(&text) || has_lone_cr(&decode(&blob, encoding));
     // A clean filter, ident expansion or working-tree encoding can change even an untouched
     // line. In a trusted worktree, let Git translate the editor contents as it would on add.
     if crate::execution_allowed() {
@@ -189,7 +192,7 @@ pub(crate) fn blame(
             .map_err(gx)?;
         let mut matches = attributes.selected_attribute_matches(["filter", "ident", "working-tree-encoding"]);
         attributes.at_path(history, None).map_err(gx)?.matching_attributes(&mut matches);
-        if matches.iter_selected().any(|m| m.assignment.state.is_set()) {
+        if lone_cr || matches.iter_selected().any(|m| m.assignment.state.is_set()) {
             let disk = match std::fs::read(r.abs_path(&rel)) {
                 Ok(bytes) => bytes,
                 Err(_) if current_text.is_some() => Vec::new(),
@@ -244,6 +247,11 @@ pub(crate) fn blame(
     Ok(finish_blame(lines, line_count))
 }
 
+fn has_lone_cr(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.iter().enumerate().any(|(i, &b)| b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))
+}
+
 fn finish_blame(mut lines: Vec<BlameLine>, line_count: usize) -> Vec<BlameLine> {
     for line in &mut lines {
         if line.commit.bytes().all(|b| b == b'0') {
@@ -258,6 +266,16 @@ fn finish_blame(mut lines: Vec<BlameLine>, line_count: usize) -> Vec<BlameLine> 
         lines.extend(uncommitted_lines(1));
     }
     lines
+}
+
+/// A file a path-valued config key names, as Git reads it: `~/` is the home folder, a relative
+/// path is the worktree's.
+fn config_file(root: &Path, home: Option<&Path>, value: &str) -> Option<PathBuf> {
+    let value = value.trim();
+    match value.strip_prefix("~/") {
+        Some(rest) => home.map(|home| home.join(rest)),
+        None => Some(root.join(value)),
+    }
 }
 
 /// `git blame <commit> -- <history>` with `args`, kept in the repository's blame cache.
@@ -279,11 +297,14 @@ fn revision_blame(
             repo.common_dir().join("shallow"),
             repo.common_dir().join("info/grafts"),
         ];
+        // Every config file read (system, global, includes): one may set either key below.
+        files.extend(config.plumbing().sections().filter_map(|section| section.meta().path.clone()));
+        let home = gix::path::env::home_dir();
         if let Some(file) = config.string("mailmap.file") {
-            files.push(r.root().join(file.to_str_lossy().trim()));
+            files.extend(config_file(r.root(), home.as_deref(), &file.to_str_lossy()));
         }
         for file in config.plumbing().strings("blame.ignoreRevsFile").into_iter().flatten() {
-            files.push(r.root().join(file.to_str_lossy().trim()));
+            files.extend(config_file(r.root(), home.as_deref(), &file.to_str_lossy()));
         }
         let inputs = crate::repo::stamp(&files);
         let mut slot = args.to_vec();
@@ -2731,6 +2752,15 @@ fn decode_diff(bytes: &[u8], encoding: TextEncoding) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_config_file_path_expands_the_home_folder() {
+        use std::path::Path;
+        let (root, home) = (Path::new("/work"), Path::new("/home/me"));
+        assert_eq!(super::config_file(root, Some(home), "~/authors.map"), Some(home.join("authors.map")));
+        assert_eq!(super::config_file(root, None, "~/authors.map"), None);
+        assert_eq!(super::config_file(root, Some(home), " .mailmap-extra "), Some(root.join(".mailmap-extra")));
+    }
+
     use super::{append_revision, branch_of_other_worktree};
 
     #[test]
