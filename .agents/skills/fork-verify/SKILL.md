@@ -136,6 +136,7 @@ Recipes (dev build only, since Vite serves `/src/...`):
   `import("/src/bindings.ts").then(m => m.commands.settingsSet("global", "appearance.theme", JSON.stringify("dark"))).then(r => r.status)`.
   Keys and defaults live in `src/features/settings/model/schema.ts` (appearance, general, files …) and `src/platform/workflowSettings.ts` (`vcs.*`). Restore them afterwards.
 - **Webview context menus** (gutter, project tree, tabs): `webview_interact action=right-click` on the element, then snapshot `[role=menu]` and click the item's `ref`.
+- **Native open panel** (a Browse button): it opens as a sheet on the calling window and the first one can take several seconds, so poll `exists sheet 1 of window "Settings"` on `first process whose unix id is $P` before acting. Its buttons are not direct AX children of the sheet: after `guard_input`, `keystroke return` is Open and typing a name selects that row. Read the field's new value through the bridge. The panel returns a symlink's target, so it can't save a symlink path.
 
 Prefer the user's real path for the behavior under test (click the menu item, not the store setter); internal imports are for setup.
 
