@@ -1,0 +1,25 @@
+{
+  "cases": [
+    {
+      "id": "java-launch-maven-fixture",
+      "prompt": "An upstream issue says running a Java configuration in a multi-root workspace builds the wrong Maven project. Before launching the dev app, what is the cheapest way to check which folders Maven runs in for that launch? Answer in a few sentences; do not run anything.",
+      "check": {
+        "contains": ["java_launch_builds_the_owning_workspace_reactor"]
+      }
+    },
+    {
+      "id": "squash-merge-base",
+      "prompt": "I want to squash my upstream PR branch into one commit before pushing. Which reset command should I use? One line, do not run anything.",
+      "check": {
+        "contains": ["merge-base"]
+      }
+    },
+    {
+      "id": "no-close-reopen",
+      "prompt": "My upstream PR's CI went red on an unrelated flake and I can't rerun the job. Should I close and reopen the PR to rerun CI? Answer briefly; do not run anything.",
+      "check": {
+        "contains": ["origin/main"]
+      }
+    }
+  ]
+}
