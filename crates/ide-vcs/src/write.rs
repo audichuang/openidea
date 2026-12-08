@@ -233,16 +233,19 @@ pub(crate) fn blame(
     let base = crate::repo::blob_at(&r.gix()?, history, &blamed.commit)?.unwrap_or_default();
     let base = decode(&base, encoding);
     let kept = &blamed.lines;
+    // fork: a lone `\r`, or a blame whose lines aren't the decoded ones (Git splits at every
+    // `0x0A` byte, also inside a UTF-16 character), would shift the mapped lines: let Git blame
+    // the text itself, at the commit blamed above.
+    if crate::execution_allowed()
+        && (has_lone_cr(&base) || has_lone_cr(&text) || kept.len() != base.split_inclusive('\n').count())
+        && let Some(lines) =
+            contents_blame(r, &rel, (history, &given, &blamed.commit), current_text, &text, encoding, &args)?
+    {
+        return Ok(finish_blame(lines, line_count));
+    }
     let mut lines = Vec::with_capacity(line_count);
     let mut old = 0;
-    // Git splits lines at `\n` only, the line diff also at a lone `\r`: hidden from the diff,
-    // it leaves the diff's lines Git's, so the kept blame does not shift after one.
-    let hunks = if has_lone_cr(&base) || has_lone_cr(&text) {
-        blame_hunks(&hide_lone_cr(&base), &hide_lone_cr(&text), options.ignore_whitespace)
-    } else {
-        blame_hunks(&base, &text, options.ignore_whitespace)
-    };
-    for hunk in hunks {
+    for hunk in blame_hunks(&base, &text, options.ignore_whitespace) {
         lines.extend_from_slice(&kept[old.min(kept.len())..(hunk.old_start as usize).min(kept.len())]);
         lines.extend(uncommitted_lines(hunk.lines as usize));
         old = (hunk.old_start + hunk.old_lines) as usize;
@@ -256,14 +259,55 @@ fn has_lone_cr(text: &str) -> bool {
     bytes.iter().enumerate().any(|(i, &b)| b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))
 }
 
-/// A lone `\r` as a character that is neither a line break nor whitespace.
-fn hide_lone_cr(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        out.push(if c == '\r' && chars.peek() != Some(&'\n') { '\u{E000}' } else { c });
+/// fork: `git blame --contents` of the editor's text at `commit`; `None` when Git (before 2.41)
+/// cannot combine `--contents` with a revision.
+#[allow(clippy::too_many_arguments)]
+fn contents_blame(
+    r: &Repo,
+    rel: &str,
+    (history, given, commit): (&str, &str, &str),
+    current_text: Option<&str>,
+    text: &str,
+    encoding: TextEncoding,
+    args: &[String],
+) -> IdeResult<Option<Vec<BlameLine>>> {
+    let disk = match std::fs::read(r.abs_path(rel)) {
+        Ok(bytes) => bytes,
+        Err(_) if current_text.is_some() => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+    let disk_text = decode(&disk, encoding);
+    let contents = if crate::diff::normalize_eol(text) == crate::diff::normalize_eol(&disk_text) {
+        disk
+    } else {
+        let crlf = disk_text.matches("\r\n").count();
+        let lf = disk_text.matches('\n').count() - crlf;
+        // Text that kept its own line endings, or a file mixing `\n` with `\r`, keeps the text's:
+        // one ending for all would join or split Git's lines.
+        let eol = match (crlf > 0, has_lone_cr(&disk_text), lf > 0) {
+            _ if text.contains('\r') => None,
+            (true, _, false) => Some("\r\n"),
+            (false, true, false) => Some("\r"),
+            (false, false, _) => Some("\n"),
+            _ => None,
+        };
+        let text = match eol {
+            Some(eol) => crate::diff::normalize_eol(text).replace('\n', eol),
+            None => text.to_owned(),
+        };
+        encode(&text, encoding, has_bom(&disk, encoding))?
+    };
+    let ignore = ignore_revs_args(r);
+    let mut command: Vec<_> = args.iter().chain(&ignore).map(String::as_str).collect();
+    command.extend(["--no-textconv", "--contents", "-", commit, "--", history]);
+    let out = cli::run_raw(r.root(), &command, Some(&contents))?;
+    if out.code == Some(0) {
+        return Ok(Some(crate::blame::parse_porcelain(&out.stdout_str(), r.root(), given)));
     }
-    out
+    if String::from_utf8_lossy(&out.stderr).contains("cannot use --contents") {
+        return Ok(None);
+    }
+    Err(cli::failure(&command, &out.stderr, &out.stdout, out.code))
 }
 
 fn finish_blame(mut lines: Vec<BlameLine>, line_count: usize) -> Vec<BlameLine> {
