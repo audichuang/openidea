@@ -440,6 +440,7 @@ jobs:
       # Only the run that saves the target cache below needs the manifest; elsewhere it costs a
       # relink of openidea (about 2 min) for nothing. rebase/** runs it too, so a rebase run verifies
       # everything the develop run of the same commit would and can stand in for it before a release.
+      # Not on the self-hosted runner, which saves no cache: there the rebase run skips this step.
       - name: Measure live target artifacts
         if: (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/heads/rebase/')) && runner.environment == 'github-hosted' && !cancelled() && (!matrix.partition || matrix.partition == '1/3')
         id: artifacts
