@@ -93,9 +93,7 @@ mod tests {
         // Excluded from the watcher, whose own snapshots would race the test's.
         let dir = root.join("node_modules");
         fs::create_dir_all(&dir).unwrap();
-        let mut host = Host::new(HostConfig::for_test(&base));
-        // fork (#851): upstream's saved bytes are behind a switch, off by default.
-        host.fork_history_saved_bytes = true;
+        let host = Host::new(HostConfig::for_test(&base));
         let project = host.open_project("main", &root).unwrap();
         let mut wrong = Vec::new();
         let mut check = |name: &str, restored: Vec<u8>, expected: &[u8]| {

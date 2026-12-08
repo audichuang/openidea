@@ -102,9 +102,6 @@ pub struct Host {
     pub(crate) vcs_providers: Vec<Arc<dyn ide_vcs::BackendProvider>>,
     /// Subversion is on ([`Host::with_subversion`]); `Some(true)` shows svn's prompts in dialogs.
     pub(crate) subversion: Option<bool>,
-    /// Local History saves keep the saved bytes, as upstream's l0ng-ai/openidea#8198 does (#851):
-    /// off by default ([`crate::project::FORK_HISTORY_SAVED_BYTES`]), on for upstream's tests.
-    pub(crate) fork_history_saved_bytes: bool,
     pub(crate) mcp_executable: Arc<RwLock<Option<PathBuf>>>,
     pub mcp: mcp::McpService,
     plugin_host: RwLock<std::sync::Weak<plugins::PluginHost>>,
@@ -297,7 +294,6 @@ impl Host {
             local_database_tunnels: false,
             vcs_providers: Vec::new(),
             subversion: None,
-            fork_history_saved_bytes: crate::project::FORK_HISTORY_SAVED_BYTES,
             mcp_executable: Arc::default(),
             mcp: Default::default(),
             diagnostics,
