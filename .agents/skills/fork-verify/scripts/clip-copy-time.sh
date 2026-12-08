@@ -26,5 +26,10 @@ window.__clipTime = null;
     exSha: await sha(ex.text), incSha: await sha(inc.text) };
 })().catch((e) => { window.__clipTime = { err: String(e) }; });
 'started'" >/dev/null
-until r=$(js 'JSON.stringify(window.__clipTime)'); [ -n "$r" ] && [ "$r" != "null" ]; do sleep 0.5; done
-echo "$r"
+# Give up after 10 minutes (the app closed or the bridge went away) instead of polling forever.
+for _ in $(seq 1200); do
+  r=$(js 'JSON.stringify(window.__clipTime)')
+  if [ -n "$r" ] && [ "$r" != "null" ]; then echo "$r"; exit 0; fi
+  sleep 0.5
+done
+echo '{"err":"no result after 10 minutes"}'; exit 1
