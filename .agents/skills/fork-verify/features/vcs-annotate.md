@@ -31,3 +31,4 @@
 
 - The gutter also holds a hidden width-measuring row (text like `2020/12/28Mmmmmmmm`, no color, `data-commit="ffffffff"`): skip it.
 - Uncommitted lines have no color.
+- Annotate passes `-w` (`vcs.git.annotate.ignoreWhitespace`, on by default), so a commit that only changes whitespace never owns a line. A before/after fixture whose expected owner differs between `main` and the fix must change non-whitespace text: upstream PR 8885's first Before used a re-indent and showed the fixed result on `main`.
