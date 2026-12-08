@@ -410,7 +410,8 @@ jobs:
       # one that fails twice does. A macOS rerun costs 60-90 min and drew a different flake each time on
       # v0.1.58 (#862). On the command line, not in .config/nextest.toml, so local runs still show flakes.
       # The self-hosted MacBook Pro (macOS 27) fails bounded_memory's 1 MiB skipped-file bound by 1-8 KiB
-      # every time; hosted macOS passes it (#876). One -E only: nextest runs the union of several -E filters.
+      # every time; hosted macOS passes it (#876). One -E only: nextest runs the union of several -E filters, so a
+      # macOS matrix.filter must take this exclusion in with `&`.
       - run: cargo nextest run --workspace --no-fail-fast --retries 1 --timings ${{ matrix.partition && format('--partition slice:{0}', matrix.partition) || '' }} ${{ matrix.filter && format('-E ''{0}''', matrix.filter) || runner.environment == 'self-hosted' && '-E ''not (package(=ide-search) & test(=searching_a_big_file_holds_a_bounded_part_of_it))''' || '' }}
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
       - name: Report flaky tests
