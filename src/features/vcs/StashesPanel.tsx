@@ -7,6 +7,7 @@ import { useRowHeight } from "@/ui/density";
 import { applyStash, dropStash, stashChanges } from "./changeOps";
 import { formatTime, stashLabel } from "./model";
 import { StashChanges, type StashEntry } from "./StashChanges";
+import { RepoSwatch } from "./RepoSwatch";
 import { repoName, selectRepo, useVcs } from "./store";
 import styles from "./CommitView.module.css";
 
@@ -63,11 +64,13 @@ export function StashesPanel({ orientation = "vertical" }: { orientation?: "vert
   const selectedStash = selection && !isGroup(selection) ? selection : null;
   const selectedIdentity = selectedStash && stashIdentity(selectedStash);
   const matching = selectedIdentity ? stashes.filter((entry) => stashIdentity(entry) === selectedIdentity) : [];
-  const current = selectedGroup
-    ? undefined
-    : (matching.find((entry) => entry.index === selectedStash?.index) ??
-      matching[0] ??
-      stashes.find((entry) => !groups.length || !entry.repo || !collapsed.has(entry.repo)));
+  // Fork (#374): a selected stash that a refresh removed takes no actions until another is selected.
+  const current =
+    selectedGroup || (selectedStash && !matching.length)
+      ? undefined
+      : (matching.find((entry) => entry.index === selectedStash?.index) ??
+        matching[0] ??
+        stashes.find((entry) => !groups.length || !entry.repo || !collapsed.has(entry.repo)));
   const selectedNode = selectedGroup ?? current;
   const selected = useMemo(() => new Set(selectedNode ? [nodeKey(selectedNode)] : []), [selectedNode]);
 
@@ -116,10 +119,11 @@ export function StashesPanel({ orientation = "vertical" }: { orientation?: "vert
         aria-label="Stashes"
         className={styles.stashList}
         empty={
+          // Fork (#374): a refresh of the same repositories keeps showing their empty list.
           <span className={styles.empty}>
             {allUnavailable
               ? tx(unavailableRoots.length > 1 ? "Repositories are unavailable" : "Repository is unavailable")
-              : loaded
+              : loaded || sameProject
                 ? (result?.error ?? tx("No stashes"))
                 : tx("Loading…")}
           </span>
@@ -142,6 +146,7 @@ export function StashesPanel({ orientation = "vertical" }: { orientation?: "vert
             return (
               <span className={styles.stashRow} title={node.repo}>
                 <Icon name="toolwindow-git" size={16} />
+                <RepoSwatch root={node.repo} />
                 <span className={styles.stashGroupName}>{repoName(node.repo)}</span>
                 <span className={styles.nodeCount}>{node.entries.length}</span>
               </span>
