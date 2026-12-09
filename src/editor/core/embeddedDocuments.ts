@@ -102,7 +102,7 @@ export function activateEmbeddedDocuments() {
     if (s.settings !== prev.settings) manager.applySettings();
   });
   return {
-    dirty: () => [...manager.byPath.values()].some((model) => model.getMeta().dirty),
+    dirty: () => [...manager.byId.values()].some((model) => model.getMeta().dirty),
     save: () => manager.saveAll("explicit"),
     savePaths: (paths: readonly string[]) =>
       Promise.all(paths.map((path) => manager.get(path)?.save("explicit"))).then(() => {}),
@@ -114,7 +114,7 @@ export function activateEmbeddedDocuments() {
     async saveAndHandOff(parent: string, save: () => Promise<void>) {
       const handed = new Set<DocModel>();
       const handOffNew = async () => {
-        const models = [...manager.byPath.values()];
+        const models = [...manager.byId.values()];
         await Promise.all(models.map((model) => model.sync.whenIdle()));
         const unsaved = models.filter((m) => !handed.has(m) && m.getMeta().readOnly && m.getMeta().dirty);
         if (!unsaved.length) return false;
@@ -126,6 +126,13 @@ export function activateEmbeddedDocuments() {
       do await save();
       // oxlint-disable-next-line no-await-in-loop -- then hands off what that save skipped
       while (await handOffNew());
+      // fork: text typed while the last save was being written is still unsaved, and releasing the
+      // documents would drop it: the window stays open, and closing again saves it.
+      const unsaved = [...manager.byId.values()].filter((model) => !handed.has(model) && model.getMeta().dirty);
+      if (unsaved.length) {
+        const paths = unsaved.map((model) => model.path).join(", ");
+        throw new Error(tx`${paths} changed while it was being saved. Close again to save it.`);
+      }
     },
     async dispose() {
       _provideDocumentAttacher(null);
@@ -134,7 +141,7 @@ export function activateEmbeddedDocuments() {
       offColor();
       manager.stop();
       const results = await Promise.allSettled(
-        [...manager.byPath.values()].map(async (model) => {
+        [...manager.byId.values()].map(async (model) => {
           await model.sync.whenIdle();
           model.dispose();
           await ipcBackend.close(model.doc);

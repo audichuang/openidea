@@ -51,6 +51,7 @@ import { ask, confirm } from "@/workbench/messages";
 import { t, tx } from "@/platform/i18n";
 import { call, commands, isErrorKind, isTauri } from "@/platform/ipc";
 import { openLightweightEditor } from "./openLightweightEditor";
+import { forkDetach } from "./forkDetach";
 import { windowBackgroundHex } from "@/workbench/theme";
 import { chooseSavePath } from "@/platform/choosePath";
 import type { DialogFilter as SaveDialogFilter } from "@/platform/dialog";
@@ -2093,8 +2094,8 @@ export class EditorController implements SlotHost {
       } catch (e) {
         notifications().notify({
           level: "error",
-          title: "Cannot reload from disk",
-          body: e instanceof Error ? e.message : String(e),
+          title: tx("Cannot reload from disk"),
+          body: tx(e instanceof Error ? e.message : String(e)),
         });
       }
     }
@@ -2270,7 +2271,7 @@ export class EditorController implements SlotHost {
     const project = useProject.getState().project;
     const inProject =
       !!project && (project.workspace?.projects ?? [project.root]).some((root) => isSameOrInside(path, root));
-    const light = inProject && isTextTab(tab) && isTauri();
+    const light = forkDetach.lightweight && inProject && isTextTab(tab) && isTauri();
     return this.removeGuarded((s) => (s.panes[paneId] ? closeTab(s, paneId, tabId) : s), {
       beforeRemove: async () => {
         if (!useTabs.getState().panes[paneId]?.tabs.some((t) => t.id === tabId)) return false;
@@ -2307,7 +2308,9 @@ export class EditorController implements SlotHost {
         if (isTextTab(tab)) {
           const slot = await this.ensureSlot(tabId);
           if (!slot) return false;
-          await slot.model.save("explicit");
+          // Autosave's check: a file changed on disk keeps the tab instead of being overwritten.
+          await slot.model.save("auto");
+          if (slot.model.getMeta().dirty) return false;
         }
         try {
           await call(commands.windowOpenFileInNewWindow(inProject ? project.root : null, path));

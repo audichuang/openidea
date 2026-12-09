@@ -5,7 +5,13 @@ import { useShallow } from "zustand/react/shallow";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import { basename, dirname, projectFolder, relativePath, useProject } from "@/platform/project";
-import type { LineEnding, OutlineItem } from "@/platform/ipc";
+import type { LibrarySourceOrigin, LineEnding, OutlineItem } from "@/platform/ipc";
+import {
+  sourceOriginArchiveName,
+  sourceOriginContainer,
+  sourceOriginPackage,
+  useLibrarySourceOrigin,
+} from "@/platform/libraryOrigin";
 import {
   BarButton,
   Button,
@@ -104,7 +110,24 @@ function pathCrumbs(
   path: string,
   dir = false,
   fileIcon?: string,
+  origin: LibrarySourceOrigin | null = null,
 ): Crumb[] {
+  // fork: a java-analyzer library file shows JAR (or JDK module) › package › file, not its cache path.
+  if (!dir && origin) {
+    const file = basename(path);
+    const pkg = sourceOriginPackage(origin);
+    const crumbs: Crumb[] = [
+      { label: sourceOriginArchiveName(origin), icon: "library", title: origin.binaryArchive ?? origin.archive },
+    ];
+    if (pkg) crumbs.push({ label: pkg, icon: "folder", title: sourceOriginContainer(origin) });
+    crumbs.push({
+      label: file,
+      icon: fileIconName(file),
+      title: [sourceOriginContainer(origin), origin.binaryArchive ?? origin.archive].join("\n"),
+      nav: { kind: "file", path, label: file },
+    });
+    return crumbs;
+  }
   // A new-file buffer has no folder yet: only its name.
   if (isUntitledUri(path)) {
     const label = untitledTitle(path);
@@ -346,6 +369,7 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   // file's code element (class, interface, …) once it resolves, the plain file icon before.
   const filePresentation = useFilePresentation(path && !isDir ? path : "");
   const position = useProject((s) => s.settings?.appearance?.navigationBar);
+  const origin = useLibrarySourceOrigin(path, !(lead && lead.path === path && lead.dir));
   // The status bar is the default (where the bar lived before the three-state
   // choice), so the footer instance shows unless the user moved the bar to the
   // top or hid it; the workbench top instance only renders for an explicit
@@ -355,7 +379,7 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   if (!shown || distractionFree) return null;
   const segments: Crumb[] = [];
   if (path) {
-    segments.push(...pathCrumbs(project, path, isDir, filePresentation.icon));
+    segments.push(...pathCrumbs(project, path, isDir, filePresentation.icon, origin));
     const file = basename(path);
     const stem = file.includes(".") ? file.slice(0, file.lastIndexOf(".")) || file : file;
     if (!isDir)
@@ -568,8 +592,8 @@ function EncodingPicker({ meta }: { meta: DocMeta }) {
       .catch((e: unknown) =>
         notifications().notify({
           level: "error",
-          title: reload ? "Cannot reload with encoding" : "Cannot convert encoding",
-          body: e instanceof Error ? e.message : String(e),
+          title: tx(reload ? "Cannot reload with encoding" : "Cannot convert encoding"),
+          body: tx(e instanceof Error ? e.message : String(e)),
         }),
       );
   };

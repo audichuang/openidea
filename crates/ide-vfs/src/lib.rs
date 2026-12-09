@@ -416,6 +416,9 @@ pub struct FsBatch {
     /// them: a code generator's output reaches a running server without a restart, while
     /// the rest of the build folder stays out of the project's views and index.
     pub generated: GeneratedChanges,
+    /// The OS dropped events (FSEvents "must scan subdirs", e.g. during a large
+    /// checkout): files may have changed without being listed above.
+    pub rescan: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -450,6 +453,7 @@ impl FsBatch {
             && self.ignored.is_empty()
             && self.ignore_rules.is_empty()
             && self.generated.is_empty()
+            && !self.rescan
     }
 }
 
