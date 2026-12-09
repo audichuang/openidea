@@ -17,7 +17,7 @@ import {
   registerToolWindow,
 } from "@/workbench/contributions";
 import { BuildTitleItem } from "./BuildTitleItem";
-import { BuildHeaderActions, BuildView, openBuildFind } from "./BuildView";
+import { BuildHeaderActions, BuildView } from "./BuildView";
 import {
   BUILD_RUNNING,
   resetBuildRun,
@@ -216,14 +216,6 @@ export function activate(): () => void {
           const result = await startDotnetEf(a.file, a.startup, a.framework, a.args, a.rerun);
           if (result) await a.onDone?.(result.success);
         },
-      },
-      {
-        id: "build.findInOutput",
-        title: "Find in Build Output",
-        category: "Build",
-        icon: "search",
-        when: "buildConsoleFocus",
-        run: () => openBuildFind(),
       },
       {
         id: "build.stop",
