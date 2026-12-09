@@ -148,7 +148,11 @@ function HeadPopup(props: { anchor: HTMLElement; base: GHRemote; initialRepo: GH
           </span>
           <Select
             value={repositoryKey(repo)}
-            options={remotes.map((r) => ({ value: repositoryKey(r), label: `${nameWithOwner(r)} (${r.remote})` }))}
+            options={remotes.map((r) => ({
+              value: repositoryKey(r),
+              label: `${nameWithOwner(r)} (${r.remote})`,
+              verbatim: true,
+            }))}
             onChange={(v) => {
               const next = remotes.find((r) => repositoryKey(r) === v);
               if (next && repositoryKey(next) !== repositoryKey(repo)) setRepo(next);

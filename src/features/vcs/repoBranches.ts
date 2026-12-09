@@ -2,7 +2,7 @@
 import type { Branch } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { fuzzyMatch, wordMatch } from "@/ui/match";
-import { rootOf } from "./model";
+import { repoColorIndex, rootOf } from "./model";
 import {
   actionRows,
   defaultFolderOpen,
