@@ -55,16 +55,26 @@ is_tag() {
   echo "gh api failed looking up tag $1: $out" >&2; exit 2
 }
 
+mac_step='.jobs[] | select(.name | startswith("Rust tests (macos")) | ((.steps // []) | map(select(.name == "Clippy (macOS)")) | first) as $s |
+  ["Clippy (macOS) step", ($s.conclusion // "-"), ($s.completed_at // "-")] | @tsv'
 evidence=""
 evidence_done=""
 counter=0
 later=""
 while IFS=$'\t' read -r id event branch status conclusion attempt created; do
   # One row per job, and one for the macOS job's clippy step.
-  jobs=$(api --paginate "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100" |
-    jq -r '.jobs[] | ([.name, (.conclusion // "-"), (.completed_at // "-")] | @tsv),
-      (select(.name | startswith("Rust tests (macos")) | ((.steps // []) | map(select(.name == "Clippy (macOS)")) | first) as $s |
-        ["Clippy (macOS) step", ($s.conclusion // "-"), ($s.completed_at // "-")] | @tsv)')
+  raw=$(api --paginate "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100")
+  jobs=$(jq -r '.jobs[] | [.name, (.conclusion // "-"), (.completed_at // "-")] | @tsv' <<< "$raw"; jq -r "$mac_step" <<< "$raw")
+  # A rerun of the macOS job resets its steps. A clippy step that has not run again keeps the success an
+  # earlier attempt gave this commit, or rerunning a flaky macOS test would take back a gate that passed.
+  if [ "$attempt" -gt 1 ] && grep -q '^Clippy (macOS) step' <<< "$jobs" && ! grep -Eq $'^Clippy \\(macOS\\) step\t(success|failure|timed_out)\t' <<< "$jobs"; then
+    a=$((attempt - 1))
+    while [ "$a" -ge 1 ]; do
+      prev=$(api --paginate "repos/$repo/actions/runs/$id/attempts/$a/jobs?per_page=100" | jq -r "$mac_step")
+      if grep -q $'\tsuccess\t' <<< "$prev"; then jobs=$(grep -v '^Clippy (macOS) step' <<< "$jobs"; printf '%s\n' "$prev"); break; fi
+      a=$((a - 1))
+    done
+  fi
   req=$(awk -F'\t' '$1 !~ /^Rust tests \(macos/ && $1 !~ /^E2E \(/ && $1 != "Fork CI passed" && $1 != "Alert on red develop"' <<< "$jobs")
   bad=$(awk -F'\t' '$2 == "failure" || $2 == "timed_out" { printf "%s%s: %s", sep, $1, $2; sep = ", " }' <<< "$req")
   opt_red=$(awk -F'\t' '($1 ~ /^Rust tests \(macos/ || $1 ~ /^E2E \(/) && ($2 == "failure" || $2 == "timed_out" || $2 == "cancelled") { printf "%s%s: %s", sep, $1, $2; sep = ", " }' <<< "$jobs")
@@ -85,14 +95,18 @@ while IFS=$'\t' read -r id event branch status conclusion attempt created; do
     pending=$(awk -F'\t' '$2 == "-" { printf "%s%s", sep, $1; sep = ", " }' <<< "$req")
     skipped=$(awk -F'\t' '$2 == "skipped" && $1 !~ /^Text catalog/ { printf "%s%s", sep, $1; sep = ", " }' <<< "$req")
     gate=$(awk -F'\t' '$1 == "Fork CI release gate" { print $2 }' <<< "$req")
-    legs=$(awk -F'\t' '$1 ~ /^Rust tests \(ubuntu/ { u = 1 } $1 ~ /^Rust tests \(windows/ { w = 1 } $1 == "Clippy (macOS) step" { m = 1 } END { print u + w + m }' <<< "$req")
+    # Every Windows shard: the n of "k/n" in their names.
+    legs=$(awk -F'\t' '$1 ~ /^Rust tests \(ubuntu/ { u = 1 } $1 == "Clippy (macOS) step" { m = 1 }
+      $1 ~ /^Rust tests \(windows/ { w++; if (match($1, /\/[0-9]+\)$/)) n = substr($1, RSTART + 1, RLENGTH - 2) }
+      END { print u + m + (w > 0 && (n == "" || w == n)) }' <<< "$req")
     why=""
     if [ "$ok_branch" != true ]; then why="$event on $branch"
     elif [ -n "$odd" ]; then why=$odd
+    elif [ -n "$pending" ] && [ "$status" = completed ]; then why="did not run: $pending"
     elif [ -n "$pending" ]; then why="still running: $pending"
     elif [ "$gate" != success ]; then why="Fork CI release gate: ${gate:-missing}"
     elif [ -n "$skipped" ]; then why="skipped: $skipped"
-    elif [ "$legs" != 3 ]; then why="a Rust tests leg is missing (Linux, Windows or the macOS clippy step)"
+    elif [ "$legs" != 3 ]; then why="a Rust tests leg is missing (Linux, a Windows shard or the macOS clippy step)"
     fi
     if [ -z "$why" ]; then
       note="evidence${opt_red:+ (not required: $opt_red)}"; [ -n "$evidence" ] || evidence=$id

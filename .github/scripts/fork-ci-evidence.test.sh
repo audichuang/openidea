@@ -159,6 +159,23 @@ check "no Windows Rust tests job listed" 1
 reset; run 1 push develop completed success 1
 jobs 1 1 "Scope=success" "Clippy (ubuntu-22.04)=skipped" "Fork CI release gate=success" "Fork CI passed=success"
 check "docs-only develop push with a green release gate" 1
+reset; run 1 push rebase/v1 completed success 1; green_without "Rust tests (windows-latest 1/3)"; jobs 1 1 "${GB[@]}"
+check "one Windows shard not listed" 1
+# A rerun of the macOS job resets its clippy step; the first attempt's success stands.
+reset; run 1 push rebase/v1 in_progress "" 2; green_but "Rust tests (macos-latest)=failure"; jobs 1 1 "${GB[@]}"
+green_but "Rust tests (macos-latest)="; MAC_CLIPPY="" jobs 1 2 "${GB[@]}"
+check "macOS job rerun in progress after a green clippy step (attempt 2)" 0
+reset; run 1 push rebase/v1 completed cancelled 2; green_but "Rust tests (macos-latest)=failure"; jobs 1 1 "${GB[@]}"
+green_but "Rust tests (macos-latest)=cancelled"; MAC_CLIPPY="" jobs 1 2 "${GB[@]}"
+check "macOS job rerun got no runner (attempt 2)" 0
+reset; run 1 push rebase/v1 completed failure 2; green_but "Rust tests (macos-latest)=failure"; jobs 1 1 "${GB[@]}"
+MAC_CLIPPY=failure jobs 1 2 "${GB[@]}"
+check "macOS clippy step failed in the rerun (attempt 2)" 1
+reset; run 1 push rebase/v1 in_progress "" 2; green_but "Rust tests (macos-latest)=cancelled"; MAC_CLIPPY="" jobs 1 1 "${GB[@]}"
+green_but "Rust tests (macos-latest)="; MAC_CLIPPY="" jobs 1 2 "${GB[@]}"
+check "macOS clippy step never ran in any attempt" 1
+reset; run 1 push rebase/v1 completed cancelled 1; green_but "Rust tests (macos-latest)=cancelled"; MAC_CLIPPY="" jobs 1 1 "${GB[@]}"
+check "macOS job got no runner (says did not run)" 1
 
 reset
 check "no run at all" 1
