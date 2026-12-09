@@ -10304,7 +10304,6 @@
   "All branches": "所有分支",
   "Find commit (message, author, hash)": "查找提交（消息、作者、哈希）",
   "Find commit": "查找提交",
-  "Graph": "图",
   "Select a commit": "选择一个提交",
   "{length} commits selected": "已选择 {length} 个提交",
   "Right-click for cherry-pick, squash, compare and more.": "右键可进行拣选、压缩、比较等操作。",
