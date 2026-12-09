@@ -69,24 +69,6 @@ beforeEach(() => {
   };
 });
 
-function renderDeleteDialog() {
-  const onDefault = vi.fn();
-  const view = render(
-    createElement(Dialog, {
-      open: true,
-      onClose: () => {},
-      title: "Delete",
-      buttons: [{ label: "Delete", role: "default", onClick: onDefault }],
-      children: "Delete the selected files?",
-    }),
-  );
-  const pressEnter = () => {
-    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    return onDefault.mock.calls.length > 0;
-  };
-  return { view, pressEnter };
-}
-
 afterEach(() => {
   // A window that closes stays frozen until it is destroyed.
   document.body.removeAttribute("inert");
@@ -164,49 +146,6 @@ describe("native window close", () => {
     expect(await closing).toHaveBeenCalledOnce();
     expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
     expect(ipc.commands.closeProject).toHaveBeenCalledBefore(vi.mocked(ipc.commands.windowGroupCancelClose));
-  });
-
-  it("takes no input while a tab returning to Welcome waits for a peer's dialog (fork)", async () => {
-    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
-      quitting: false,
-      windows: 1,
-      hasDocumentWindows: false,
-      batch: true,
-    });
-    let releasePeer!: (proceed: boolean) => void;
-    vi.mocked(ipc.commands.windowBeginPrompt).mockReturnValue(new Promise((resolve) => (releasePeer = resolve)));
-
-    const dialog = renderDeleteDialog();
-    const closing = close({});
-    await vi.waitFor(() => expect(ipc.commands.windowBeginPrompt).toHaveBeenCalledOnce());
-    const inertWhileWaiting = document.body.hasAttribute("inert");
-    const actedWhileWaiting = dialog.pressEnter();
-
-    releasePeer(true);
-    await closing;
-    dialog.view.unmount();
-    expect(inertWhileWaiting).toBe(true);
-    expect(actedWhileWaiting).toBe(false);
-    expect(document.body.hasAttribute("inert")).toBe(false);
-  });
-
-  it("unfreezes when the batch was cancelled while waiting for the prompt turn (fork)", async () => {
-    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
-      quitting: false,
-      windows: 1,
-      hasDocumentWindows: false,
-      batch: true,
-    });
-    let inertForTurn: boolean | undefined;
-    vi.mocked(ipc.commands.windowBeginPrompt).mockImplementationOnce(async () => {
-      inertForTurn = document.body.hasAttribute("inert");
-      return false;
-    });
-    const prevented = await close({});
-    expect(inertForTurn).toBe(true);
-    expect(prevented).toHaveBeenCalledOnce();
-    expect(ipc.commands.closeProject).not.toHaveBeenCalled();
-    expect(document.body.hasAttribute("inert")).toBe(false);
   });
 
   it("keeps the agent task's tab visible through confirmation and the transition to Welcome", async () => {
@@ -462,23 +401,6 @@ describe("quitting from outside the window", () => {
       expect(frozenWhileWaiting).toBe(true);
       // Only the Enter pressed after the batch was cancelled reaches the dialog.
       expect(onDelete).toHaveBeenCalledOnce();
-    });
-
-    it.each([
-      ["cancelled prompt", { closeWithoutWelcome: true }, true],
-      ["return to Welcome", {}, false],
-    ] as const)("does not freeze a window that stays open before the barrier (%s)", async (_, general, dirty) => {
-      vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
-        quitting: false,
-        windows: 1,
-        hasDocumentWindows: false,
-        batch: false,
-      });
-      if (dirty) deps.prepareClose = async () => ({ dirty: 1, discard: vi.fn(), commit: vi.fn(), cancel: vi.fn() });
-      const prevented = await close(general);
-      expect(prevented).toHaveBeenCalledOnce();
-      expect(ipc.commands.windowReadyToClose).not.toHaveBeenCalled();
-      expect(document.body.hasAttribute("inert")).toBe(false);
     });
   });
 

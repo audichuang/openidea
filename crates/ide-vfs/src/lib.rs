@@ -35,8 +35,8 @@ pub use decode_stream::{DecodedReader, decode_stream};
 use encoding::SNIFF_LEN;
 pub use encoding::{
     Fallback, LARGE_FILE_THRESHOLD, MAX_OPEN_SIZE, READ_ONLY_THRESHOLD, decode_properties_escapes, encode,
-    encode_properties_ascii, save_file, save_file_strict, save_properties_text, save_properties_text_with_source_nul,
-    write_atomic, write_atomic_private, write_atomic_strict,
+    encode_properties_ascii, save_file, save_file_strict, save_properties_text, write_atomic, write_atomic_private,
+    write_atomic_strict,
 };
 pub use private::create_private_dir;
 pub use rules::ExcludeMatcher;
@@ -229,12 +229,6 @@ pub(crate) fn read_dir_with(
     Ok(entries.into_iter().map(|(_, e)| e).collect())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TextReloadIssue {
-    LossyUtf16,
-    Jpeg,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadedText {
@@ -247,34 +241,12 @@ pub struct LoadedText {
     pub has_bom: bool,
     /// File looked binary; `text` is empty and the UI should show a placeholder.
     pub binary: bool,
-    /// Forced decoding returns text even for suspect input. Keep the hint from the same
-    /// read as the content hash, before any properties escape expansion.
-    #[serde(skip)]
-    pub binary_hint: bool,
-    /// fork: a JPEG signature or a lossy UTF-16 decode prevents adopting replacement bytes as text.
-    #[serde(skip)]
-    pub text_reload_issue: Option<TextReloadIssue>,
     /// File exceeds the code insight limit for this load.
     #[specta(optional)]
     pub large: bool,
     /// File exceeds [`READ_ONLY_THRESHOLD`]: opened read-only.
     pub too_large: bool,
     pub mtime_ms: f64,
-    /// Hash of the bytes `text` was decoded from (not sent over IPC). A document's disk
-    /// baseline comes from here: a second read could see a later external write.
-    #[serde(skip)]
-    pub content_hash: Option<blake3::Hash>,
-    /// Only set when properties escapes were expanded. The displayed NUL alone cannot tell
-    /// whether the decoded source actually contained one.
-    #[serde(skip)]
-    pub properties_source_has_nul: Option<bool>,
-}
-
-impl LoadedText {
-    pub fn expand_properties_escapes(&mut self) {
-        self.properties_source_has_nul = Some(self.text.contains('\0'));
-        self.text = decode_properties_escapes(&self.text);
-    }
 }
 
 impl LoadedText {
@@ -303,7 +275,18 @@ pub fn load_text_bounded(path: &Path, fallback: Option<Fallback<'_>>, max_bytes:
 /// is decoded as `fallback` (the configured encoding) instead of guessed, and
 /// plain ASCII text is labelled with it when `fallback.ascii` is set.
 pub fn load_text_with_fallback(path: &Path, fallback: Option<Fallback<'_>>) -> IdeResult<LoadedText> {
-    encoding::load_text_with_fallback(path, fallback)
+    let mut loaded = encoding::load_text(path)?;
+    let detected = encoding_rs::Encoding::for_label(loaded.encoding.as_bytes()).unwrap_or(encoding_rs::UTF_8);
+    match encoding::resolve(&loaded.text, detected, loaded.has_bom, loaded.binary, fallback) {
+        encoding::Resolution::Keep => Ok(loaded),
+        encoding::Resolution::Relabel(enc) => {
+            loaded.encoding = encoding::encoding_label(enc);
+            Ok(loaded)
+        }
+        encoding::Resolution::Redecode(enc) => {
+            encoding::load_text_as(path, &encoding::encoding_label(enc)).or(Ok(loaded))
+        }
+    }
 }
 
 /// Like [`load_text`] but decodes with the given encoding instead of detecting it.

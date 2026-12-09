@@ -2398,8 +2398,7 @@ export class EditorController implements SlotHost {
         if (isTextTab(tab)) {
           const slot = await this.ensureSlot(tabId);
           if (!slot) return false;
-          // A file changed on disk keeps the tab: the new window would show the disk version.
-          if (await slot.model.save("explicit")) return false;
+          await slot.model.save("explicit");
         }
         try {
           await call(commands.windowOpenFileInNewWindow(inProject ? project.root : null, path));
@@ -2631,14 +2630,9 @@ export class EditorController implements SlotHost {
     if (errors.length) throw combinedError(errors);
   }
 
-  /**
-   * Saves every dirty document. `overwriteActive` (the user's Save): the active editor's document
-   * may replace a file that changed on disk; every other document keeps such a file.
-   */
-  async saveAll(options: { overwriteActive?: boolean; skipUntitled?: boolean } = {}): Promise<void> {
-    const active = options.overwriteActive ? this.manager.get(this.activePath() ?? "") : undefined;
+  async saveAll(opts?: { skipUntitled?: boolean }): Promise<void> {
     const results = await Promise.allSettled([
-      this.manager.saveAll("explicit", active, options.skipUntitled),
+      this.manager.saveAll("explicit", opts?.skipUntitled),
       this.saveCustomDocuments(),
     ]);
     const errors = failures(results);

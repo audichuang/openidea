@@ -27,7 +27,7 @@ import { addedThenDeleted, renamedFromPath } from "./changes";
 import { workingText } from "./commitContents";
 import { analyzeCommit, problemCounts } from "./commitAnalysis";
 import { baseName, effectiveKind, relTo, repoLabel, rootOf, stripSlash } from "./model";
-import { logConsole, saveOpenedDocument } from "./ops";
+import { logConsole } from "./ops";
 import { useVcs } from "./store";
 import { commitTodoRules, todoCheckResult, todosForCommit } from "./commitTodo";
 import { commitTestSelection, runCommitTests } from "./commitTests";
@@ -358,8 +358,7 @@ async function modifyFile(
         }),
       );
       if (staged === undefined) return;
-      // The guarded save (#291): a file changed on disk is not overwritten, and its index stays as it was.
-      await saveOpenedDocument(info.id, path);
+      await call(commands.docSave(info.id));
       await call(commands.vcsStageFormattedText(path, staged, result.formatted));
       staged = result.formatted;
     };
@@ -383,7 +382,7 @@ async function modifyFile(
             : call(commands.lspFormat(info.id, null, options)),
         );
       });
-    if (!index) await step("Save", () => saveOpenedDocument(info.id, path));
+    if (!index) await call(commands.docSave(info.id));
   } finally {
     void commands.docClose(info.id);
   }
