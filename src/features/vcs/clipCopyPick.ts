@@ -3,14 +3,16 @@ import type { ClipScanNode } from "@/bindings";
 /** What a tick acts on: files, and folders listed without their children (caches, ignored folders). */
 export const leaves = (n: ClipScanNode): ClipScanNode[] => (n.dir && !n.collapsed ? n.children.flatMap(leaves) : [n]);
 
-/** Ticked when the picker opens: everything but caches and ignored paths (always leaves when the scan returns). */
+/**
+ * Leaves outside every cache and ignored entry: what the picker ticks when it opens and what bulk ticks take.
+ * A cache folder the user opened keeps its mark only on itself (its rescanned children carry none).
+ */
+export const includedLeaves = (nodes: readonly ClipScanNode[]): ClipScanNode[] =>
+  nodes.flatMap((n) => (n.excluded ? [] : n.dir && !n.collapsed ? includedLeaves(n.children) : [n]));
+
+/** Ticked when the picker opens, and by Reset: everything but caches and ignored paths. */
 export const defaultChecked = (roots: readonly ClipScanNode[]): Set<string> =>
-  new Set(
-    roots
-      .flatMap(leaves)
-      .filter((l) => !l.excluded)
-      .map((l) => l.path),
-  );
+  new Set(includedLeaves(roots).map((l) => l.path));
 
 /**
  * The paths handed to the copy: a folder whose every leaf is ticked goes as the folder itself (the same

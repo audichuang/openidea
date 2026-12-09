@@ -14,6 +14,7 @@ import {
   defaultChecked,
   filterRoots,
   graft,
+  includedLeaves,
   largest,
   leaves,
   openFolders,
@@ -202,12 +203,8 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
     if (q.trim() && roots) setExpanded(new Set(openFolders(filterRoots(roots, q))));
   };
 
-  // Bulk ticks leave caches and ignored entries alone: ticking one reads all of it (a whole `target`).
-  const bulk = (on: boolean) =>
-    setLeaves(
-      (shownLeaves ?? shown.flatMap(leaves)).filter((l) => !l.excluded),
-      on,
-    );
+  // Bulk ticks leave caches and ignored entries alone (ticking one reads all of it, a whole `target`); unticks take everything shown.
+  const bulk = (on: boolean) => setLeaves(on ? includedLeaves(shown) : shown.flatMap(leaves), on);
 
   const checkFor = (n: ClipScanNode) => {
     const ls = leaves(n);

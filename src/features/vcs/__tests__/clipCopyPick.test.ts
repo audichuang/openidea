@@ -4,6 +4,7 @@ import {
   defaultChecked,
   filterRoots,
   graft,
+  includedLeaves,
   largest,
   leaves,
   pathsToCopy,
@@ -79,6 +80,13 @@ describe("copy picker selection", () => {
 });
 
 describe("copy picker browsing", () => {
+  it("keeps an opened cache folder out of the default and the bulk ticks", () => {
+    const opened = dir("/p/app/node_modules", [file("/p/app/node_modules/x.js", 900, 300)]);
+    const [next] = graft([app], "/p/app/node_modules", opened);
+    expect([...defaultChecked([next!])].sort()).toEqual(["/p/app/src/a.ts", "/p/app/src/b.ts"]);
+    expect(includedLeaves(filterRoots([next!], "js")).map((l) => l.path)).toEqual([]);
+  });
+
   it("tallies what is ticked against what each folder holds", () => {
     const t = tallies([app], new Set(["/p/app/src/b.ts", "/p/app/node_modules"]));
     expect(t.get("/p/app/src")).toEqual({ files: 2, bytes: 30, onFiles: 1, onBytes: 20 });
