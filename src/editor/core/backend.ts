@@ -54,7 +54,7 @@ export interface DocBackend {
   close(doc: DocId): Promise<void>;
   edit(doc: DocId, baseVersion: number, changes: TextChange[]): Promise<number>;
   save(doc: DocId): Promise<void>;
-  /** Save that keeps a file changed on disk since it was read; `false` when it did (the buffer stays dirty). */
+  /** An automatic save; `false` when the file changed on disk after the buffer was edited (nothing written). */
   autosave?(doc: DocId): Promise<boolean>;
   /** Re-check every open file for external changes missed by file watchers. */
   syncFromDisk?(): Promise<void>;

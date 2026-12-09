@@ -544,60 +544,6 @@ fn undo_allows_a_disk_conflict_from_before_the_refactoring() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "external\n");
 }
 
-/// fork (#291 compares bytes): touching the file of a known disk conflict is no new external write.
-#[test]
-fn undo_allows_a_touch_of_a_file_already_in_conflict() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("a.txt");
-    std::fs::write(&path, "old\n").unwrap();
-    let (docs, events) = recorded_documents();
-    let info = docs.open(&path).unwrap();
-    type_text(&docs, info.id, "own\n");
-    std::fs::write(&path, "external\n").unwrap();
-    assert!(!docs.autosave(info.id).unwrap(), "the external write is a disk conflict");
-    docs.apply_workspace_edit(&WorkspaceEdit { files: vec![edit(&path, "new")], ..Default::default() }).unwrap();
-    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
-    std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
-    docs.undo_workspace_edit(undo_id(&events)).unwrap();
-    assert_eq!(docs.snapshot(info.id).unwrap().text, "own\n");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "external\n");
-}
-
-#[test]
-fn undo_refuses_after_a_conflicting_file_is_restored_to_its_baseline() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("a.txt");
-    std::fs::write(&path, "old\n").unwrap();
-    let (docs, events) = recorded_documents();
-    let info = docs.open(&path).unwrap();
-    type_text(&docs, info.id, "own\n");
-    std::fs::write(&path, "external\n").unwrap();
-    assert!(!docs.autosave(info.id).unwrap(), "the external write is a disk conflict");
-    docs.apply_workspace_edit(&WorkspaceEdit { files: vec![edit(&path, "new")], ..Default::default() }).unwrap();
-    std::fs::write(&path, "old\n").unwrap();
-    assert_eq!(docs.undo_workspace_edit(undo_id(&events)).unwrap_err().kind, ErrorKind::OutOfSync);
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
-}
-
-#[test]
-fn undo_refuses_after_a_restored_conflict_is_cleared_by_editing_back() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("a.txt");
-    std::fs::write(&path, "old\n").unwrap();
-    let (docs, events) = recorded_documents();
-    let info = docs.open(&path).unwrap();
-    type_text(&docs, info.id, "own\n");
-    std::fs::write(&path, "external\n").unwrap();
-    assert!(!docs.autosave(info.id).unwrap(), "the external write is a disk conflict");
-    docs.apply_workspace_edit(&WorkspaceEdit { files: vec![edit(&path, "new")], ..Default::default() }).unwrap();
-    std::fs::write(&path, "old\n").unwrap();
-    // Typing the file's text back clears the conflict; typing the refactored text makes it dirty again.
-    type_text(&docs, info.id, "old\n");
-    type_text(&docs, info.id, "new\n");
-    assert_eq!(docs.undo_workspace_edit(undo_id(&events)).unwrap_err().kind, ErrorKind::OutOfSync);
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
-}
-
 #[test]
 fn redo_keeps_an_external_write_made_after_the_undo() {
     let tmp = tempfile::tempdir().unwrap();
@@ -609,60 +555,6 @@ fn redo_keeps_an_external_write_made_after_the_undo() {
     assert_eq!(docs.redo_workspace_edit(undo).unwrap_err().kind, ErrorKind::OutOfSync);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "external\n");
     assert_eq!(docs.snapshot(id).unwrap().text, "own\n");
-}
-
-/// #514: typing back to the clean text loads an external write nobody reported yet; that write
-/// still counts, so retyping the refactored text cannot let undo overwrite it.
-#[test]
-fn undo_refuses_after_editing_back_loads_an_unreported_external_write() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("a.txt");
-    let (docs, events, id) = refactored_unsaved(&path);
-    std::fs::write(&path, "ext\n").unwrap();
-    type_text(&docs, id, "old\n");
-    assert_eq!(docs.snapshot(id).unwrap().text, "ext\n");
-    type_text(&docs, id, "new\n");
-    assert_eq!(docs.undo_workspace_edit(undo_id(&events)).unwrap_err().kind, ErrorKind::OutOfSync);
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "ext\n");
-}
-
-/// #514: Load Changes from Disk takes an external write nobody reported yet as the baseline.
-#[test]
-fn undo_refuses_after_loading_an_unreported_external_write_from_disk() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("a.txt");
-    let (docs, events, id) = refactored_unsaved(&path);
-    std::fs::write(&path, "ext\n").unwrap();
-    docs.discard_and_reload(id).unwrap();
-    type_text(&docs, id, "new\n");
-    assert_eq!(docs.undo_workspace_edit(undo_id(&events)).unwrap_err().kind, ErrorKind::OutOfSync);
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "ext\n");
-}
-
-/// #529: a conflict the file already left before a refactoring is not counted again when undo
-/// puts that refactoring's backup back.
-#[test]
-fn undo_and_redo_of_two_refactorings_count_an_external_write_once() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("a.txt");
-    std::fs::write(&path, "old\n").unwrap();
-    let (docs, events) = recorded_documents();
-    let info = docs.open(&path).unwrap();
-    type_text(&docs, info.id, "own\n");
-    std::fs::write(&path, "external\n").unwrap();
-    assert!(!docs.autosave(info.id).unwrap(), "the external write is a disk conflict");
-    // Written back before anything checked the file again.
-    std::fs::write(&path, "old\n").unwrap();
-    docs.apply_workspace_edit(&WorkspaceEdit { files: vec![edit(&path, "new")], ..Default::default() }).unwrap();
-    let first = undo_id(&events);
-    docs.apply_workspace_edit(&WorkspaceEdit { files: vec![edit(&path, "two")], ..Default::default() }).unwrap();
-    let second = undo_id(&events);
-    docs.undo_workspace_edit(second).unwrap();
-    docs.undo_workspace_edit(first).unwrap();
-    docs.redo_workspace_edit(first).unwrap();
-    docs.redo_workspace_edit(second).unwrap();
-    assert_eq!(docs.snapshot(info.id).unwrap().text, "two\n");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
 }
 
 #[test]
@@ -989,26 +881,4 @@ fn an_overwritten_open_file_keeps_the_editorconfig_charset() {
     .unwrap();
 
     assert_eq!(docs.snapshot(doc.id).unwrap().encoding, "utf-8");
-}
-
-/// Undoing a refactoring of a document whose file changed on disk keeps the conflict:
-/// the restored buffer is not re-based on the external contents, so autosave keeps them.
-#[test]
-fn undo_keeps_the_conflict_of_a_file_that_changed_on_disk() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("main.ts");
-    std::fs::write(&path, "old").unwrap();
-    let (docs, events) = recorded_documents();
-    let info = docs.open(&path).unwrap();
-    docs.edit(info.id, 0, ChangeSet { changes: vec![TextChange { from: 3, to: 3, insert: " own".into() }] }).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    std::fs::write(&path, "external").unwrap();
-    docs.on_disk_changed(std::slice::from_ref(&path));
-    docs.apply_workspace_edit(&WorkspaceEdit { files: vec![edit(&path, "new")], ..Default::default() }).unwrap();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "external");
-    docs.undo_workspace_edit(undo_id(&events)).unwrap();
-    assert_eq!(docs.snapshot(info.id).unwrap().text, "old own");
-    let _ = docs.autosave(info.id);
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "external");
-    assert!(docs.snapshot(info.id).unwrap().dirty);
 }

@@ -4,7 +4,7 @@ import { attachDocument } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import { _resetLanguages } from "./cm/languages";
 import { ipcBackend, type MemoryBackend } from "./backend";
-import { activateEmbeddedDocuments, installEmbeddedDocumentHost, isNotSaved } from "./embeddedDocuments";
+import { activateEmbeddedDocuments, installEmbeddedDocumentHost } from "./embeddedDocuments";
 import { DocumentManager } from "./model/document";
 
 const tauri = vi.hoisted(() => ({
@@ -182,32 +182,6 @@ it("keeps the documents when the project window does not take them", async () =>
   }
 });
 
-it("rejects Save while a document whose file changed on disk stays unsaved, so a closing window keeps it", async () => {
-  _resetLanguages();
-  const documents = activateEmbeddedDocuments();
-  const backend = ipcBackend as MemoryBackend;
-  const autosave = backend.autosave;
-  const doc = await attachDocument("/p/a.txt");
-  const view = new EditorView({ doc: doc.text(), extensions: [doc.extension] });
-  try {
-    view.dispatch({ changes: { from: 0, insert: "mine " } });
-    backend.autosave = vi.fn(async () => false);
-    const refused = await documents.save().then(
-      () => null,
-      (error: unknown) => error,
-    );
-    expect(isNotSaved(refused)).toBe(true);
-    expect(String(refused)).toContain("/p/a.txt");
-    expect(documents.dirty()).toBe(true);
-    expect(backend.files.get("/p/a.txt")).not.toContain("mine");
-  } finally {
-    backend.autosave = autosave;
-    view.destroy();
-    doc.release();
-    await documents.dispose();
-  }
-});
-
 // fork: upstream's close releases the documents after its last save, whatever was typed meanwhile.
 it("keeps a closing window open while text typed during its save is unsaved", async () => {
   _resetLanguages();
@@ -231,7 +205,7 @@ it("keeps a closing window open while text typed during its save is unsaved", as
       () => null,
       (error: unknown) => error,
     );
-    expect(isNotSaved(refused)).toBe(true);
+    expect(refused).toBeInstanceOf(Error);
     expect(String(refused)).toContain("/p/a.txt");
     expect(documents.dirty()).toBe(true);
     // Closing again saves what was typed.

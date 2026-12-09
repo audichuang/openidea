@@ -66,7 +66,6 @@ function mockFormat(hunks: LineHunk[]) {
   vi.spyOn(commands, "docOpen").mockResolvedValue(ok(doc));
   vi.spyOn(commands, "docSnapshot").mockResolvedValue(ok(doc));
   vi.spyOn(commands, "docSave").mockResolvedValue(ok(null));
-  vi.spyOn(commands, "docAutosave").mockResolvedValue(ok(true));
   vi.spyOn(commands, "docClose").mockResolvedValue(ok(null));
   vi.spyOn(commands, "vcsFileAt").mockImplementation(async (_path, rev) =>
     ok(rev === ":0" ? initial : "const a=0;\nconst b=2;\nconst c=0;\n"),
@@ -104,9 +103,7 @@ describe("before-commit formatting", () => {
       files: [{ kind: "edit", path: python.path, edits: [edit(0, firstEdit), edit(2, lastEdit)], version: 3 }],
     });
     expect(commands.lspFormat).not.toHaveBeenCalled();
-    // Fork (#291): saved through the guarded save, which never overwrites a file changed on disk.
-    expect(commands.docAutosave).toHaveBeenCalledWith(1);
-    expect(commands.docSave).not.toHaveBeenCalled();
+    expect(commands.docSave).toHaveBeenCalled();
   });
 
   it("fixes a fully staged Python snapshot and syncs the clean working file", async () => {
@@ -358,17 +355,6 @@ describe("before-commit formatting", () => {
     expect(opened).not.toHaveBeenCalled();
     expect(applied).not.toHaveBeenCalled();
     expect(commands.docSave).not.toHaveBeenCalled();
-    expect(commands.docAutosave).not.toHaveBeenCalled();
-  });
-
-  it("leaves the index alone when the guarded save refuses a file changed on disk", async () => {
-    mockFormat([hunk(2, "const c=0;\n")]);
-    const autosave = vi.spyOn(commands, "docAutosave").mockResolvedValue(ok(false));
-    const staged = vi.spyOn(commands, "vcsStageFormattedText").mockResolvedValue(ok(null));
-    await runCommitModifications([{ ...file, staged: "modified", unstaged: null }], () => selection());
-    expect(autosave).toHaveBeenCalled();
-    expect(commands.docSave).not.toHaveBeenCalled();
-    expect(staged).not.toHaveBeenCalled();
   });
 
   it("formats the index when an open buffer has already diverged from the selection", async () => {

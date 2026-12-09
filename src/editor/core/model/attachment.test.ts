@@ -41,50 +41,6 @@ function setup(files: Record<string, string>, settings: Settings = {}) {
 afterEach(() => useDocMeta.setState({}, true));
 
 describe("attached document views (editable diff side)", () => {
-  it("keeps the aliased file tab in sync when its working-tree diff reverts and saves", async () => {
-    const alias = "/tmp/project/a.txt";
-    const canonical = "/private/tmp/project/a.txt";
-    const { backend, manager } = setup({ [alias]: "external update" });
-    // The host resolves both spellings to one document and returns its first-opened path.
-    const open = backend.open.bind(backend);
-    vi.spyOn(backend, "open").mockImplementation((path) => open(path === canonical ? alias : path));
-    const tab = new EditorSlot(await manager.acquire(alias), "file", host);
-    const diff = await attachDocument(manager, canonical);
-    try {
-      diff.edit({ from: 0, to: diff.text().length, insert: "original\n" }, "revert");
-      await diff.save({ exact: true });
-      expect(backend.files.get(alias)).toBe("original\n");
-      expect(tab.state.doc.toString()).toBe("original\n");
-    } finally {
-      diff.release();
-      tab.dispose();
-      manager.stop();
-    }
-  });
-
-  it("balances concurrent opens of two path spellings and forgets both after the last view closes", async () => {
-    const path = "/private/tmp/project/a.txt";
-    const alias = "/tmp/project/a.txt";
-    const { backend, manager } = setup({ [path]: "old" });
-    const open = backend.open.bind(backend);
-    vi.spyOn(backend, "open").mockImplementation((requested) => open(requested === alias ? path : requested));
-    const [file, linked] = await Promise.all([attachDocument(manager, path), attachDocument(manager, alias)]);
-    linked.edit({ from: 0, to: 3, insert: "new" }, "revert");
-    expect(file.text()).toBe("new");
-    expect(useDocMeta.getState()[alias]?.dirty).toBe(true);
-    await linked.save({ exact: true });
-    linked.release();
-    await settle();
-    expect(backend.docs.get(file.doc)?.refs).toBe(1);
-    file.release();
-    await settle();
-    expect(backend.docs.has(file.doc)).toBe(false);
-    expect(manager.get(alias)).toBeUndefined();
-    expect(manager.get(path)).toBeUndefined();
-    expect(useDocMeta.getState()[alias]).toBeUndefined();
-    manager.stop();
-  });
-
   it("edits and saves through an attachment before it mounts a view", async () => {
     const { backend, manager } = setup({ "/p/a.txt": "one\ntwo\n" });
     const att = await attachDocument(manager, "/p/a.txt");

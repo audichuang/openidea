@@ -160,6 +160,11 @@ describe("detachTab", () => {
   });
 
   it("keeps the tab and opens no window when the file changed on disk", async () => {
+    forkDetach.lightweight = false;
+    useProject.setState({
+      project: { root: "/p", workspace: { projects: ["/p"] } } as never,
+      settings: { files: { autoSave: false } } as never,
+    });
     const backend = createMemoryBackend({ [path]: "original\n" });
     ctrl = new EditorController(backend);
     ctrl.start();

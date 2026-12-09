@@ -6197,7 +6197,5 @@
   "Will create the folder {folder}": "Will create the folder {folder}",
   "OK": "OK",
   "Browse…": "Browse…",
-  "{path} is a file, not a folder.": "{path} is a file, not a folder.",
-  "The file on disk contains invalid UTF-16. The editor kept your text.": "The file on disk contains invalid UTF-16. The editor kept your text.",
-  "The file on disk looks binary. The editor kept your text.": "The file on disk looks binary. The editor kept your text."
+  "{path} is a file, not a folder.": "{path} is a file, not a folder."
 }

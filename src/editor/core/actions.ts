@@ -2140,7 +2140,7 @@ export function registerEditorActions(): () => void {
       title: "Save All",
       category: "File",
       keywords: ["save"],
-      run: () => ctrl.saveAll({ overwriteActive: true }),
+      run: () => ctrl.saveAll(),
     },
   ]);
 }

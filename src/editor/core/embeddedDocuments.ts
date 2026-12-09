@@ -11,9 +11,7 @@ import { ipcBackend } from "./backend";
 import { previewExtensions } from "./cm/preview";
 import { installColorScheme } from "./colorSchemeRuntime";
 import { attachDocument } from "./model/attachment";
-import { DocumentManager, notSaved, type DocModel } from "./model/document";
-
-export { isNotSaved } from "./model/document";
+import { DocumentManager, type DocModel } from "./model/document";
 
 class EmbeddedDocumentManager extends DocumentManager {
   // Keep files visited in this comparison until it closes, including unsaved
@@ -105,17 +103,9 @@ export function activateEmbeddedDocuments() {
   });
   return {
     dirty: () => [...manager.byId.values()].some((model) => model.getMeta().dirty),
-    // A refused document stays unsaved: callers (closing the window) must not go on as if saved.
-    async save() {
-      const refused = await manager.saveAll("explicit");
-      if (refused.length) throw notSaved(refused.join(", "));
-    },
+    save: () => manager.saveAll("explicit"),
     savePaths: (paths: readonly string[]) =>
-      Promise.all(
-        paths.map(async (path) => {
-          if (await manager.get(path)?.save("explicit")) throw notSaved(path);
-        }),
-      ).then(() => {}),
+      Promise.all(paths.map((path) => manager.get(path)?.save("explicit"))).then(() => {}),
     /**
      * The save before this window releases its documents. `save` skips a document made read-only on
      * disk, so the project window then takes a reference to those with changes, which stay unsaved
@@ -137,9 +127,12 @@ export function activateEmbeddedDocuments() {
       // oxlint-disable-next-line no-await-in-loop -- then hands off what that save skipped
       while (await handOffNew());
       // fork: text typed while the last save was being written is still unsaved, and releasing the
-      // documents would drop it (the check of f36f3ba15f, now after the handoff): the window stays.
+      // documents would drop it: the window stays open, and closing again saves it.
       const unsaved = [...manager.byId.values()].filter((model) => !handed.has(model) && model.getMeta().dirty);
-      if (unsaved.length) throw notSaved(unsaved.map((model) => model.path).join(", "));
+      if (unsaved.length) {
+        const paths = unsaved.map((model) => model.path).join(", ");
+        throw new Error(tx`${paths} changed while it was being saved. Close again to save it.`);
+      }
     },
     async dispose() {
       _provideDocumentAttacher(null);

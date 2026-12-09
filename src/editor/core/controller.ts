@@ -133,12 +133,11 @@ import {
 import { docBackend, type DocBackend } from "./backend";
 import { isClassFile } from "@/platform/classFiles";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
-import type { VirtualDocument } from "@/platform/ipc";
+import type { DocId, VirtualDocument } from "@/platform/ipc";
 import type { Scheduler } from "./sync/DocSync";
 import { selectedLineContext, selectedLines } from "./selectedLines";
 import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
 import { isMaximizedInSplit, toggleMaximizedInSplit } from "./splitSizes";
-import { forkDiskConflict } from "./forkDiskConflict";
 
 export const fileKey = (path: string) => `file:${path}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
@@ -366,6 +365,8 @@ export class EditorController implements SlotHost {
   private selectionRequests = new Map<string, number>();
   private activationGeneration = 0;
   private navGeneration = 0;
+  /** The disk conflict each path's notification reports, until its document is clean again. */
+  private diskConflicts = new Map<string, { doc: DocId }>();
   private admitting = false;
   /** Tabs restored from a saved session: not a user's activation, so a pending open still activates its tab. */
   private restoring = false;
@@ -532,7 +533,18 @@ export class EditorController implements SlotHost {
     if (this.manager.backend.onFsChanged)
       this.disposers.push(this.manager.backend.onFsChanged((e) => this.onFilesRemoved(e.removed)));
     if (this.manager.backend.onDiskConflict)
-      this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.path, e.deleted)));
+      this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.doc, e.path, e.deleted)));
+    // A save (from any window), a reload or closing the document ends the conflict.
+    this.disposers.push(
+      this.manager.backend.onDirty((e) => {
+        if (e.dirty) return;
+        for (const [path, conflict] of this.diskConflicts)
+          if (conflict.doc === e.doc) {
+            this.diskConflicts.delete(path);
+            notifications().expire?.(`disk-conflict:${path}`);
+          }
+      }),
+    );
     const onWindowBlur = () => {
       if (this.autoSave() && !this.closeSession) {
         void this.manager.saveAll("auto");
@@ -2147,8 +2159,10 @@ export class EditorController implements SlotHost {
    * one: the buffer keeps its text (autosave leaves the file alone) until the user loads the disk
    * version or saves over it. A deleted file has nothing to load: saving recreates it.
    */
-  private onDiskConflict(path: string, deleted: boolean) {
+  private onDiskConflict(doc: DocId, path: string, deleted: boolean) {
     const key = `disk-conflict:${path}`;
+    const conflict = { doc };
+    this.diskConflicts.set(path, conflict);
     if (deleted) {
       // Nothing on disk to load: saving recreates the file.
       notifications().notify({
@@ -2175,25 +2189,25 @@ export class EditorController implements SlotHost {
         : tx(
             "The file was replaced outside the IDE with content that can't be shown as text. Saving keeps the editor's version and overwrites the file.",
           ),
-      actions: forkDiskConflict.upstream
-        ? [
-            {
-              label: tx("Load Changes from Disk"),
-              run: () => {
-                const doc = this.manager.get(path)?.getMeta().doc;
-                if (doc === undefined || !this.manager.backend.reloadDiscarding) return;
-                this.manager.backend.reloadDiscarding(doc).catch((e: unknown) =>
-                  notifications().notify({
-                    level: "error",
-                    title: tx("Cannot reload from disk"),
-                    body: tx(e instanceof Error ? e.message : String(e)),
-                  }),
-                );
-              },
-            },
-            { label: tx("Keep Editor Changes"), run: () => {} },
-          ]
-        : undefined,
+      actions: [
+        {
+          label: tx("Load Changes from Disk"),
+          run: () => {
+            // From the Notifications tool window after a save: the edits since are not the conflict's.
+            if (this.diskConflicts.get(path) !== conflict) return;
+            const doc = this.manager.get(path)?.getMeta().doc;
+            if (doc === undefined || !this.manager.backend.reloadDiscarding) return;
+            this.manager.backend.reloadDiscarding(doc).catch((e: unknown) =>
+              notifications().notify({
+                level: "error",
+                title: tx("Cannot reload from disk"),
+                body: e instanceof Error ? e.message : String(e),
+              }),
+            );
+          },
+        },
+        { label: tx("Keep Editor Changes"), run: () => {} },
+      ],
     });
   }
   async reloadFromDisk(paths: string[]) {
@@ -2398,8 +2412,9 @@ export class EditorController implements SlotHost {
         if (isTextTab(tab)) {
           const slot = await this.ensureSlot(tabId);
           if (!slot) return false;
-          // A file changed on disk keeps the tab: the new window would show the disk version.
-          if (await slot.model.save("explicit")) return false;
+          // Autosave's check: a file changed on disk keeps the tab instead of being overwritten.
+          await slot.model.save("auto");
+          if (slot.model.getMeta().dirty) return false;
         }
         try {
           await call(commands.windowOpenFileInNewWindow(inProject ? project.root : null, path));
@@ -2631,14 +2646,9 @@ export class EditorController implements SlotHost {
     if (errors.length) throw combinedError(errors);
   }
 
-  /**
-   * Saves every dirty document. `overwriteActive` (the user's Save): the active editor's document
-   * may replace a file that changed on disk; every other document keeps such a file.
-   */
-  async saveAll(options: { overwriteActive?: boolean; skipUntitled?: boolean } = {}): Promise<void> {
-    const active = options.overwriteActive ? this.manager.get(this.activePath() ?? "") : undefined;
+  async saveAll(opts?: { skipUntitled?: boolean }): Promise<void> {
     const results = await Promise.allSettled([
-      this.manager.saveAll("explicit", active, options.skipUntitled),
+      this.manager.saveAll("explicit", opts?.skipUntitled),
       this.saveCustomDocuments(),
     ]);
     const errors = failures(results);
