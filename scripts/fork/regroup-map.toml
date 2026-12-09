@@ -134,8 +134,6 @@ globs = [
 name = "#291 存檔防護"
 about = "Guarded saves: disk conflict, byte comparison with disk, autosave of detached editors."
 globs = [
-  "src/editor/core/forkDiskConflict*",
-  "src/editor/core/diskConflict*",
   "src/editor/core/backend*",
   "src/editor/core/controller*",
   "src/editor/core/EditorWindow.tsx",
