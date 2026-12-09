@@ -155,7 +155,6 @@ mod tests;
 
 ide_command::domain!(
     doc:
-    doc_autosave,
     doc_close,
     doc_copy_as,
     doc_edit,
@@ -163,6 +162,7 @@ ide_command::domain!(
     doc_open_untitled,
     doc_reload_from_disk,
     doc_save,
+    doc_autosave,
     doc_save_all,
     doc_save_as,
     doc_snapshot,
