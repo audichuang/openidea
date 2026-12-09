@@ -127,6 +127,9 @@ const features: Array<[string, Activate]> = [
   ["remote-dev", remoteDev],
   ["mobile-pairing", mobilePairing],
 ];
+// Fork-owned features: src/features/fork.ts.
+import { forkFeatures } from "./fork";
+features.push(...forkFeatures);
 
 function activateAll(what: string, list: Array<[string, Activate]>): () => void {
   const disposers: Array<() => void> = [];
