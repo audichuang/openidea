@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { ClipPasteFile, ClipScanNode } from "@/bindings";
-import { defaultChecked, graft, pathsToCopy, totals } from "../clipCopyPick";
+import {
+  defaultChecked,
+  filterRoots,
+  graft,
+  largest,
+  leaves,
+  pathsToCopy,
+  pathMatcher,
+  sortBySize,
+  tallies,
+  totals,
+} from "../clipCopyPick";
 import { remapsAll } from "../clip";
 import { chosenFolder, destinationInput } from "../ClipDestinationDialog";
 
@@ -64,6 +75,40 @@ describe("copy picker selection", () => {
     expect(nm.collapsed).toBe(false);
     expect(next!.tokens).toBe((app.tokens ?? 0) + 300);
     expect(pathsToCopy([next!], new Set(["/p/app/node_modules/x.js"]))).toEqual(["/p/app/node_modules"]);
+  });
+});
+
+describe("copy picker browsing", () => {
+  it("tallies what is ticked against what each folder holds", () => {
+    const t = tallies([app], new Set(["/p/app/src/b.ts", "/p/app/node_modules"]));
+    expect(t.get("/p/app/src")).toEqual({ files: 2, bytes: 30, onFiles: 1, onBytes: 20 });
+    expect(t.get("/p/app")).toEqual({ files: 33, bytes: 935, onFiles: 31, onBytes: 920 });
+  });
+
+  it("filters by path words, globs on the path's end and exclusions", () => {
+    const names = (q: string) =>
+      filterRoots([app], q)
+        .flatMap(leaves)
+        .map((l) => l.name);
+    expect(names("SRC")).toEqual(["a.ts", "b.ts"]);
+    expect(names("*.ts")).toEqual(["a.ts", "b.ts"]);
+    expect(names("src !b.ts")).toEqual(["a.ts"]);
+    expect(names("node_modules")).toEqual(["node_modules"]);
+    expect(names("nothing")).toEqual([]);
+    expect(filterRoots([app], "  ")).toEqual([app]);
+    expect(pathMatcher("*.t?")!("app/x.ts")).toBe(true);
+    expect(pathMatcher("*.ts")!("app/x.tsx")).toBe(false);
+  });
+
+  it("ticks only the matches under a filtered folder", () => {
+    const [shown] = filterRoots([app], "a.ts");
+    expect(leaves(shown!).map((l) => l.path)).toEqual(["/p/app/src/a.ts"]);
+  });
+
+  it("ranks the largest files and folders and sorts the tree by size", () => {
+    expect(largest([app], "files", 2).map((r) => r.node.name)).toEqual(["b.ts", "a.ts"]);
+    expect(largest([app], "folders", 5).map((r) => r.node.name)).toEqual(["node_modules", "src"]);
+    expect(sortBySize([app])[0]!.children.map((c) => c.name)).toEqual(["node_modules", "src", ".env"]);
   });
 });
 

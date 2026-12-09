@@ -262,7 +262,14 @@
   color: var(--warning);
 }
 /* Copy picker: the tree of what a folder copy takes. */
+.pickContent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-4) 0;
+}
 .pickBody {
+  background: var(--bg-input);
   height: 55vh;
   min-height: 240px;
   display: flex;
@@ -281,6 +288,130 @@
 }
 .count[data-big] {
   color: var(--warning);
+}
+.matchNote {
+  margin-right: var(--space-1);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+}
+/* Copy picker rows never wrap: the size column stays, the name elides. */
+.nodeRow.pickRow {
+  flex-wrap: nowrap;
+}
+.pickToolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.pickFilter {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.pickSort {
+  margin-left: auto;
+}
+.rankPane {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.rankList {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: var(--space-1) var(--tree-inset, 12px);
+  list-style: none;
+  overflow: auto;
+}
+.rankList::-webkit-scrollbar {
+  width: 10px;
+}
+.rankList::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border: 2px solid transparent;
+  border-radius: 5px;
+  background-clip: content-box;
+}
+.rankList::-webkit-scrollbar-track {
+  background: transparent;
+}
+.rankRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: var(--h-list-row);
+  padding: 0 var(--space-2) 0 var(--space-1);
+  border-radius: var(--radius-selection);
+}
+.rankRow:hover {
+  background: var(--bg-tree-hover);
+}
+.rankRow > .sizeCell,
+.nodeRow > .sizeCell {
+  margin-left: auto;
+}
+/*
+ * A row's size with a bar of its share of the parent folder (or of the largest listed entry). The bar takes
+ * shades of the accent, not warning colours: a big entry is not an error, and --warning stays for a file
+ * over the large-copy limit.
+ */
+.sizeCell {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  --heat: var(--fg-faint);
+}
+.sizeCell[data-heat="mid"] {
+  --heat: var(--fg-muted);
+}
+.sizeCell[data-heat="warm"] {
+  --heat: color-mix(in srgb, var(--accent) 55%, var(--fg-muted));
+}
+.sizeCell[data-heat="hot"] {
+  --heat: var(--accent);
+}
+.sizeCell[data-excluded] {
+  --heat: var(--fg-faint);
+}
+.sizeCell > .count {
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.sizeCell > .count[data-part] {
+  color: var(--fg-secondary);
+}
+.sizeCell > .count[data-big] {
+  color: var(--warning);
+}
+.sizeBar {
+  flex: none;
+  width: 48px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--bg-progress-track);
+  overflow: hidden;
+}
+.sizeBar[data-empty] {
+  visibility: hidden;
+}
+.sizeBar > span {
+  display: block;
+  min-width: 2px;
+  height: 100%;
+  background: var(--heat);
+}
+.rankDir {
+  color: var(--fg-subtle);
+}
+.rankFoot {
+  flex: none;
+  padding: var(--space-1) var(--space-2);
+  border-top: 1px solid var(--border);
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
 }
 /* Change Destination: a folder the paste will create (a typo shows here). */
 .newFolder {

@@ -64,3 +64,131 @@ export function graft(roots: readonly ClipScanNode[], path: string, next: ClipSc
   };
   return roots.map(swap);
 }
+
+/** A folder's or leaf's file count and size, in all and in what is ticked. */
+export interface NodeTally {
+  files: number;
+  bytes: number;
+  onFiles: number;
+  onBytes: number;
+}
+
+/** Tallies of every node by path, in one walk, so each row reads its own without walking its subtree. */
+export function tallies(roots: readonly ClipScanNode[], checked: ReadonlySet<string>): Map<string, NodeTally> {
+  const out = new Map<string, NodeTally>();
+  const visit = (n: ClipScanNode): NodeTally => {
+    let t: NodeTally;
+    if (n.dir && !n.collapsed) {
+      t = { files: 0, bytes: 0, onFiles: 0, onBytes: 0 };
+      for (const c of n.children) {
+        const s = visit(c);
+        t.files += s.files;
+        t.bytes += s.bytes;
+        t.onFiles += s.onFiles;
+        t.onBytes += s.onBytes;
+      }
+    } else {
+      const on = checked.has(n.path);
+      const bytes = n.size ?? 0;
+      t = { files: n.files, bytes, onFiles: on ? n.files : 0, onBytes: on ? bytes : 0 };
+    }
+    out.set(n.path, t);
+    return t;
+  };
+  roots.forEach(visit);
+  return out;
+}
+
+const slashed = (p: string) => p.replace(/\\/g, "/");
+
+/** The path below the folder holding the root, as the filter and the largest lists show it. */
+export function relativePath(root: ClipScanNode, path: string): string {
+  const base = slashed(root.path);
+  return slashed(path).slice(base.lastIndexOf("/") + 1);
+}
+
+/**
+ * A filter query: words that must all appear in the relative path (case-insensitive); a word with `*` or
+ * `?` is a glob matched against the end of the path (`*.ts`), and `!word` excludes.
+ */
+export function pathMatcher(query: string): ((relative: string) => boolean) | null {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return null;
+  const tests = words.flatMap((w) => {
+    const not = w.startsWith("!");
+    const term = not ? w.slice(1) : w;
+    if (!term) return [];
+    let hit: (p: string) => boolean;
+    if (/[*?]/.test(term)) {
+      const glob = term
+        .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+        .replace(/\*/g, "[^/]*")
+        .replace(/\?/g, "[^/]");
+      const re = new RegExp(`(^|/)${glob}$`);
+      hit = (p) => re.test(p);
+    } else hit = (p) => p.includes(term);
+    return [not ? (p: string) => !hit(p) : hit];
+  });
+  if (!tests.length) return null;
+  return (relative) => {
+    const p = relative.toLowerCase();
+    return tests.every((t) => t(p));
+  };
+}
+
+/** `roots` cut down to the leaves whose relative path matches, and the folders holding them. */
+export function filterRoots(roots: readonly ClipScanNode[], query: string): readonly ClipScanNode[] {
+  const match = pathMatcher(query);
+  if (!match) return roots;
+  const out: ClipScanNode[] = [];
+  for (const root of roots) {
+    const keep = (n: ClipScanNode): ClipScanNode | null => {
+      if (!n.dir || n.collapsed) return match(relativePath(root, n.path)) ? n : null;
+      const children = n.children.flatMap((c) => keep(c) ?? []);
+      return children.length ? { ...n, children } : null;
+    };
+    const kept = keep(root);
+    if (kept) out.push(kept);
+  }
+  return out;
+}
+
+/** Folders that can open in a (filtered) tree: a filter shows every match without clicking down to it. */
+export function openFolders(roots: readonly ClipScanNode[]): string[] {
+  const out: string[] = [];
+  const visit = (n: ClipScanNode) => {
+    if (!n.dir || n.collapsed) return;
+    out.push(n.path);
+    n.children.forEach(visit);
+  };
+  roots.forEach(visit);
+  return out;
+}
+
+/** `roots` with every folder's children ordered by size, largest first. */
+export function sortBySize(roots: readonly ClipScanNode[]): ClipScanNode[] {
+  const sort = (n: ClipScanNode): ClipScanNode =>
+    n.dir && !n.collapsed ? { ...n, children: n.children.map(sort).sort((a, b) => (b.size ?? 0) - (a.size ?? 0)) } : n;
+  return roots.map(sort);
+}
+
+export interface Ranked {
+  node: ClipScanNode;
+  root: ClipScanNode;
+}
+
+/**
+ * The largest files, or the largest folders below the roots (caches and ignored folders included, nested
+ * folders each counted), largest first. Files inside folders not read yet are not listed.
+ */
+export function largest(roots: readonly ClipScanNode[], kind: "files" | "folders", limit: number): Ranked[] {
+  const out: Ranked[] = [];
+  for (const root of roots) {
+    const visit = (n: ClipScanNode) => {
+      if (kind === "files" ? !n.dir : n.dir && n !== root) out.push({ node: n, root });
+      if (n.dir && !n.collapsed) n.children.forEach(visit);
+    };
+    visit(root);
+  }
+  return out.sort((a, b) => (b.node.size ?? 0) - (a.node.size ?? 0)).slice(0, limit);
+}
