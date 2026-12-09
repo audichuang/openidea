@@ -191,11 +191,20 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
     if let Some(run) = &plugin_run {
         verify_plugin_run(host, window, run, None).await?;
     }
+    let adapter = config.adapter.clone();
     let server_port = debug_server_port(&config);
     let exception_classes = server_port.and_then(|port| exception_class_backend(host, window, port));
+    let has_exception_classes = exception_classes.is_some();
     let result = host.debugger.start_with_cancel(config, owner, custom, exception_classes, cancel).await;
     flush_output();
     if let Ok(id) = &result {
+        if let Some(note) = unsupported_exception_class_note(
+            &adapter,
+            has_exception_classes,
+            host.debugger.enabled_exception_class_count(),
+        ) {
+            agents.notes.push(note);
+        }
         let sink = host.window_sink(label);
         for note in &agents.notes {
             sink.emit(ide_core::IdeEvent::Debug {
@@ -333,6 +342,25 @@ fn exception_class_backend(
 fn is_jvm_launch(config: &LaunchConfig) -> bool {
     config.request == "launch"
         && matches!(config.adapter.as_str(), "java-debug" | ide_dap::kotlin::ADAPTER | ide_dap::adapter::JAVA_ANALYZER)
+}
+
+fn is_jvm_adapter(adapter: &str) -> bool {
+    matches!(
+        adapter,
+        "java-debug" | ide_dap::adapter::JAVA_ANALYZER | ide_dap::kotlin::ADAPTER | ide_dap::kotlin_lsp::ADAPTER
+    )
+}
+
+/// Console notice when a JVM session starts without an exception-class backend while enabled
+/// exception breakpoints on chosen classes are configured.
+fn unsupported_exception_class_note(adapter: &str, has_backend: bool, enabled_count: usize) -> Option<String> {
+    if has_backend || enabled_count == 0 || !is_jvm_adapter(adapter) {
+        return None;
+    }
+    Some(format!(
+        "Exception breakpoints on chosen classes are not supported by {adapter}; \
+         {enabled_count} will not stop this session. Use its Caught / Uncaught Exceptions filters, or debug with jdtls (java-debug)."
+    ))
 }
 
 /// `javaExec` from the launch extras, for gating contributed `vmOptions` on JetBrains Runtime.
@@ -1311,6 +1339,35 @@ mod tests {
             let mut config = launch("java-debug", "launch", serde_json::json!({"vmArgs": "-Dstdout.encoding=GBK"}));
             config.env.insert(key.into(), "-Dfile.encoding=GBK".into());
             assert_eq!(vm_args(&match_java_debug_encoding(config, true)), "-Dstdout.encoding=GBK");
+        }
+    }
+
+    #[test]
+    fn unsupported_exception_class_note_only_when_jvm_lacks_backend_with_enabled_breakpoints() {
+        // Session has an exception-class backend: no note.
+        assert_eq!(unsupported_exception_class_note("java-debug", true, 2), None);
+        assert_eq!(unsupported_exception_class_note(ide_dap::adapter::JAVA_ANALYZER, true, 2), None);
+
+        // No backend, but no enabled exception-class breakpoints: no note.
+        assert_eq!(unsupported_exception_class_note(ide_dap::adapter::JAVA_ANALYZER, false, 0), None);
+        assert_eq!(unsupported_exception_class_note("java-debug", false, 0), None);
+
+        // No backend and enabled breakpoints on a JVM adapter: emit note with exact count.
+        let note = unsupported_exception_class_note(ide_dap::adapter::JAVA_ANALYZER, false, 2).unwrap();
+        assert!(note.contains("java-analyzer"), "{note}");
+        assert!(note.contains("2 will not stop this session"), "{note}");
+        assert!(note.contains("Caught / Uncaught Exceptions"), "{note}");
+        assert!(note.contains("jdtls (java-debug)"), "{note}");
+
+        for adapter in [ide_dap::kotlin::ADAPTER, ide_dap::kotlin_lsp::ADAPTER] {
+            let note = unsupported_exception_class_note(adapter, false, 1).unwrap();
+            assert!(note.contains(adapter), "{note}");
+            assert!(note.contains("1 will not stop this session"), "{note}");
+        }
+
+        // Non-JVM adapters never get a Java exception-class note.
+        for adapter in ["debugpy", "js-debug", "codelldb", "delve"] {
+            assert_eq!(unsupported_exception_class_note(adapter, false, 3), None);
         }
     }
 }

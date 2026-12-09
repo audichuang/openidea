@@ -6,6 +6,7 @@ import {
   removeAllBreakpoints,
   useBreakpoints,
 } from "../breakpoints/store";
+import { useExceptionBreakpoints } from "../breakpoints/exceptions";
 import {
   handleDebugEvent,
   pinSession,
@@ -432,4 +433,17 @@ it("keeps a rerun tab in place and selected while its adapter starts", async () 
   await rerun;
   expect(tabIds()).toEqual([3, 2]);
   expect(useDebug.getState().active).toBe(3);
+});
+
+it("clears unsupported exception-class adapters when the live session terminates", async () => {
+  ipc.debugExceptionFilters.mockResolvedValueOnce({
+    status: "ok",
+    data: [{ session: 42, adapter: "java-analyzer", filters: [], classes: null }],
+  } as never);
+  await startSession({ ...config("launch"), adapter: "java-analyzer" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(useExceptionBreakpoints.getState().unsupportedClassAdapters).toEqual(["java-analyzer"]);
+
+  handleDebugEvent(42, { kind: "terminated" });
+  expect(useExceptionBreakpoints.getState().unsupportedClassAdapters).toEqual([]);
 });
