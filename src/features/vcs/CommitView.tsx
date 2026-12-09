@@ -673,24 +673,9 @@ export function nodeMenu(
     ...(staging ? [] : [{ kind: "separator" as const }, ...fileActions, ...stageActions]),
     { kind: "separator" },
     ...(inChangelist ? [{ kind: "action" as const, action: "vcs.changelist.new" }] : []),
-    ...(canExportPatch
-      ? [
-          {
-            kind: "action" as const,
-            action: "vcs.createPatch",
-            arg: patchSelection,
-            disabled: files.length > 0 && untracked.length === files.length,
-          },
-        ]
-      : []),
+    ...(canExportPatch ? [{ kind: "action" as const, action: "vcs.createPatch", arg: patchSelection }] : []),
     ...(canExportPatch ? [{ kind: "action" as const, action: "vcs.copyPatch", arg: patchSelection }] : []),
-    // IDEA: nothing to shelve or diff while only unversioned files are selected.
-    {
-      kind: "action",
-      action: "vcs.shelve",
-      arg: paths,
-      disabled: files.length > 0 && untracked.length === files.length,
-    },
+    { kind: "action", action: "vcs.shelve", arg: paths },
     ...(staging ? [] : [stash]),
     { kind: "separator" },
     {
@@ -1515,7 +1500,7 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
               staging &&
               repos.length > 1 &&
               n.type === "dir" &&
-              !!n.repo &&
+              !!n.repository &&
               n.group === repoCheckGroup;
             return (
               <span
@@ -1532,12 +1517,12 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
                     onToggle={() => toggle(selected.has(n.key) && selected.size > 1 ? selectedNodes() : [n])}
                   />
                 )}
-                {repoCheck && n.repo && (
+                {repoCheck && n.repository && (
                   <CheckMark
-                    checked={!excludedRoots.has(n.repo)}
+                    checked={!excludedRoots.has(n.repository)}
                     indeterminate={false}
                     label={tx`Include ${n.label} in commit`}
-                    onToggle={() => setStagingRootIncluded(n.repo!, excludedRoots.has(n.repo!))}
+                    onToggle={() => setStagingRootIncluded(n.repository!, excludedRoots.has(n.repository!))}
                   />
                 )}
                 {repo && (
@@ -1591,7 +1576,7 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
                 ) : (
                   <Icon name={fileIconName(n.label, n.path ?? null)} size={16} className={styles.icon} />
                 )}
-                {n.repo && <RepoSwatch root={n.repo} className={styles.treeSwatch} />}
+                {n.repository && <RepoSwatch root={n.repository} className={styles.treeSwatch} />}
                 {label}
                 {n.origin && <span className={styles.origin}>{n.origin}</span>}
                 {n.type !== "file" && (n.group !== "amend" || n.historicalFileCount !== undefined) && (

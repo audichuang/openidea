@@ -198,23 +198,9 @@ jobs:
           # runs inside Linux dev containers (ide-remote container_tunnel.rs), never on Windows.
           # A test that also fails in upstream's own Windows CI goes in this filter only until a rebase
           # brings upstream's fix (#252).
-          # repositories_in_folders_the_project_ignores_are_not_tracked (upstream PR 8692) expects "libs/kept"
-          # with a forward slash; it fails the same way on the pure upstream tree (control run 48010450016; upstream run 47993991165 at 04ab3c931) (#813).
-          - {
-              os: windows-latest,
-              partition: "1/3",
-              filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-agent) & test(=worktree::tests::repositories_in_folders_the_project_ignores_are_not_tracked)))",
-            }
-          - {
-              os: windows-latest,
-              partition: "2/3",
-              filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-agent) & test(=worktree::tests::repositories_in_folders_the_project_ignores_are_not_tracked)))",
-            }
-          - {
-              os: windows-latest,
-              partition: "3/3",
-              filter: "not ((package(ide-host) & test(/^relay::/)) | (package(ide-agent) & test(=worktree::tests::repositories_in_folders_the_project_ignores_are_not_tracked)))",
-            }
+          - { os: windows-latest, partition: "1/3", filter: "not (package(ide-host) & test(/^relay::/))" }
+          - { os: windows-latest, partition: "2/3", filter: "not (package(ide-host) & test(/^relay::/))" }
+          - { os: windows-latest, partition: "3/3", filter: "not (package(ide-host) & test(/^relay::/))" }
     # FORK_MACOS_RUNNER (a JSON label list) sends the macOS job to the self-hosted MacBook Pro runner
     # while hosted macOS runners cannot be had; a rerun reads it again (FORK.md Merge gate).
     # Never for a PR from another repo (upstream ci.yml's guard): the runner has the MacBook Pro user's own rights.

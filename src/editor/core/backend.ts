@@ -25,7 +25,6 @@ import {
   type TextChange,
 } from "@/platform/ipc";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { useRemote } from "@/platform/remote";
 
 import { EditorState } from "@codemirror/state";
 import { customRegions } from "./cm/regions";
@@ -98,25 +97,10 @@ export interface DocBackend {
   onLanguage?(handler: (e: { doc: DocId; language: string; uiMode: string | null }) => void): () => void;
   /** A reload from disk changed an open document's encoding, BOM or line ending. */
   onEncoding?(
-    handler: (e: { doc: DocId; encoding: string; hasBom: boolean; lineEnding: LineEnding | null }) => void,
+    handler: (e: { doc: DocId; encoding: string; hasBom: boolean; lineEnding: LineEnding }) => void,
   ): () => void;
   /** An open file was made read-only or writable outside the IDE. */
   onReadOnly?(handler: (e: { doc: DocId; readOnly: boolean }) => void): () => void;
-}
-
-/** Remote sessions whose server predates `doc_autosave`. */
-const withoutAutosave = new WeakSet<object>();
-
-/**
- * The remote server does not know the command (`rpc.rs` answers METHOD_NOT_FOUND). A server of
- * another version gets it as `unavailable`, wrapped by `older_server_error` in `remote_dev.rs`.
- */
-function missingRemoteCommand(e: unknown): boolean {
-  return (
-    e instanceof IpcError &&
-    (e.kind === "protocol" || e.kind === "unavailable") &&
-    e.message.includes("is not available remotely")
-  );
 }
 
 export const ipcBackend: DocBackend = {
@@ -128,20 +112,7 @@ export const ipcBackend: DocBackend = {
   close: async (doc) => void (await call(commands.docClose(doc))),
   edit: (doc, baseVersion, changes) => call(commands.docEdit(doc, baseVersion, { changes })),
   save: async (doc) => void (await call(commands.docSave(doc))),
-  autosave: async (doc) => {
-    const session = useRemote.getState().session;
-    if (!session || !withoutAutosave.has(session)) {
-      try {
-        return await call(commands.docAutosave(doc));
-      } catch (e) {
-        if (!session || !missingRemoteCommand(e)) throw e;
-        withoutAutosave.add(session);
-      }
-    }
-    // A released openidea-server has no guarded save: save as before it existed.
-    await call(commands.docSave(doc));
-    return true;
-  },
+  autosave: (doc) => call(commands.docAutosave(doc)),
   syncFromDisk: async () => void (await call(commands.docSyncFromDisk())),
   snapshot: (doc) => call(commands.docSnapshot(doc)),
   setLineEnding: async (doc, le) => void (await call(commands.docSetLineEnding(doc, le))),
@@ -165,7 +136,7 @@ export const ipcBackend: DocBackend = {
     return () => void listener.then((unlisten) => unlisten());
   },
   onLanguage: (h) => onIdeEvent("docLanguage", (e) => h(e)),
-  onEncoding: (h) => onIdeEvent("docEncoding", (e) => h({ ...e, lineEnding: e.lineEnding as LineEnding | null })),
+  onEncoding: (h) => onIdeEvent("docEncoding", (e) => h({ ...e, lineEnding: e.lineEnding as LineEnding })),
   onReadOnly: (h) => onIdeEvent("docReadOnly", (e) => h(e)),
 };
 

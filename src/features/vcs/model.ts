@@ -30,7 +30,7 @@ export function effectiveKind(fs: Pick<FileStatus, "staged" | "unstaged"> & { pa
   return null;
 }
 
-export function kindOf(k: ChangeKind): EffectiveKind {
+function kindOf(k: ChangeKind): EffectiveKind {
   return k === "untracked" ? "untracked" : k;
 }
 

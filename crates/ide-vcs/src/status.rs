@@ -380,8 +380,7 @@ fn cli_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
     let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
     let network = network_args(r);
     args.extend(network.iter().map(String::as_str));
-    // No index lock: no stat refresh write-back, so no index change for the watcher to report.
-    args.extend(["--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=all"]);
+    args.extend(["status", "--porcelain=v2", "-z", "--untracked-files=all"]);
     if !crate::execution_allowed() {
         args.push("--ignore-submodules=dirty");
     }
@@ -396,15 +395,7 @@ fn cli_status_paths(r: &Repo, ignored: &IgnoredNames, paths: &[String]) -> IdeRe
     let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
     let network = network_args(r);
     args.extend(network.iter().map(String::as_str));
-    // The same rules as the full read: no index lock.
-    args.extend([
-        "--no-optional-locks",
-        "--literal-pathspecs",
-        "status",
-        "--porcelain=v2",
-        "-z",
-        "--untracked-files=all",
-    ]);
+    args.extend(["--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all"]);
     if !crate::execution_allowed() {
         args.push("--ignore-submodules=dirty");
     }
