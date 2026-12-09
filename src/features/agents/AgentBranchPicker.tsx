@@ -11,6 +11,7 @@ import { call, commands } from "@/platform/ipc";
 import { Icon, Select, showContextMenu, type SelectOption } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import styles from "./AgentBranchPicker.module.css";
+import { writeClipboardText } from "@/platform/clipboard";
 
 const CREATE_PREFIX = "__create__:";
 
@@ -179,7 +180,7 @@ export function AgentBranchPicker({
             id: "copy-branch",
             label: "Copy Branch Name",
             icon: "copy",
-            run: () => void navigator.clipboard?.writeText(value),
+            run: () => void writeClipboardText(value),
           },
           ...(!taskId
             ? [

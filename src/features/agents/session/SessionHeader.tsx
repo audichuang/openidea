@@ -18,6 +18,7 @@ import { formatSentAt } from "../conversation";
 import { branchLabel, hasTaskTerminal, isBusy, statusLabel } from "../model";
 import { agentIcon, useAgents } from "../store";
 import { taskMenu } from "../taskActions";
+import { writeClipboardText } from "@/platform/clipboard";
 
 export function SessionHeader({
   task,
@@ -114,7 +115,7 @@ export function SessionHeader({
             className={styles.statusChip}
             title={tx`Worktree: ${task.cwd} (click to copy path)`}
             onClick={() => {
-              void navigator.clipboard?.writeText(task.cwd);
+              void writeClipboardText(task.cwd);
               notifications().notify({ level: "info", title: tx("Copied worktree path"), body: task.cwd });
             }}
           >
