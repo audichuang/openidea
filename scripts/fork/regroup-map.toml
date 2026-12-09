@@ -245,7 +245,7 @@ globs = [
 
 [[topic]]
 name = "Build、Run 與 Find"
-about = "Build output Find, console font loading, Find tool window."
+about = "Console font loading, Find tool window."
 globs = ["src/features/build/*", "src/features/run/*", "src/features/search/*", "src/features/build-tools/*"]
 
 [[topic]]
