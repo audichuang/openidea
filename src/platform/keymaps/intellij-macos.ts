@@ -67,6 +67,7 @@ export const intellijMacos: Record<string, string[]> = {
   // Find
   "find.inFile": ["Meta+F"],
   "agents.findInConversation": ["Meta+F"],
+  "build.findInOutput": ["Meta+F"],
   "find.replaceInFile": ["Meta+R"],
   "find.next": ["Meta+G"],
   "find.previous": ["Meta+Shift+G"],
@@ -436,6 +437,7 @@ export const intellijMacos: Record<string, string[]> = {
   "vcs.log.copyRevision": ["Meta+Alt+Shift+C"],
   "vcs.log.maximizeCommitMessage": [],
   "vcs.log.copyCommitSubject": [],
+  "clip.paste": ["Ctrl+Alt+Shift+V"],
   "vcs.log.goToRef": ["Meta+F"],
   "vcs.log.editMessage": ["F2", "Shift+F6"],
   "vcs.log.newBranch": ["Meta+Alt+N"],

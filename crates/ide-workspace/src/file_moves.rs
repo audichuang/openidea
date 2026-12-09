@@ -3,7 +3,7 @@
 //! file system operation. Undo moves the files back and reverts the edits.
 
 use crate::documents::Documents;
-use crate::history::LocalHistory;
+use crate::history::{LocalHistory, MoveHistory};
 pub use ide_core::FileMove;
 use ide_core::{FileEdit, IdeError, IdeResult, WorkspaceEdit};
 use parking_lot::Mutex;
@@ -32,6 +32,7 @@ struct MoveRecord {
     id: u32,
     moves: Vec<FileMove>,
     edited: Vec<EditedFile>,
+    history: Option<MoveHistory>,
 }
 
 /// Undo stack of file refactorings for one project.
@@ -125,6 +126,7 @@ impl FileMoves {
                 return Err(IdeError::invalid(format!("cannot move {} into itself", m.from.display())));
             }
         }
+        let _history_operation = history.map(LocalHistory::file_move_guard);
         let paths = edited_paths(edit);
         let mut before = Vec::with_capacity(paths.len());
         for p in &paths {
@@ -143,6 +145,13 @@ impl FileMoves {
             restore(documents, &paths, &before);
             return Err(e);
         }
+        let history = history.and_then(|h| match h.follow_moves_for_undo(moves, MoveHistory::default()) {
+            Ok((_, undo)) => Some(undo),
+            Err(e) => {
+                tracing::warn!("local history: {e}");
+                None
+            }
+        });
         let mut edited = Vec::with_capacity(paths.len());
         for (p, before) in paths.iter().zip(before) {
             let path = moved_path(p, moves);
@@ -155,7 +164,7 @@ impl FileMoves {
             *next
         };
         let mut records = self.records.lock();
-        records.push(MoveRecord { id, moves: moves.to_vec(), edited });
+        records.push(MoveRecord { id, moves: moves.to_vec(), edited, history });
         if records.len() > MAX_RECORDS {
             records.remove(0);
         }
@@ -174,7 +183,8 @@ impl FileMoves {
 
     /// Moves the files back and restores the edited files' text. Files changed
     /// since the refactoring keep their content and are reported as conflicts.
-    pub fn undo(&self, documents: &Documents, id: u32) -> IdeResult<UndoOutcome> {
+    /// `history` follows the moved-back files (the moves are all-or-nothing).
+    pub fn undo(&self, documents: &Documents, history: Option<&LocalHistory>, id: u32) -> IdeResult<UndoOutcome> {
         let record = {
             let mut records = self.records.lock();
             let i = records
@@ -183,11 +193,17 @@ impl FileMoves {
                 .ok_or_else(|| IdeError::not_found("the refactoring can no longer be undone"))?;
             records.remove(i)
         };
+        let _history_operation = history.map(LocalHistory::file_move_guard);
         let back: Vec<_> =
             record.moves.iter().rev().map(|m| FileMove { from: m.to.clone(), to: m.from.clone() }).collect();
         if let Err(e) = crate::file_ops::move_files(&back) {
             self.records.lock().push(record);
             return Err(e);
+        }
+        if let (Some(h), Some(undo)) = (history, record.history)
+            && let Err(e) = h.follow_moves_for_undo(&back, undo)
+        {
+            tracing::warn!("local history: {e}");
         }
         let mut outcome = UndoOutcome { moves: back.clone(), conflicts: Vec::new() };
         for f in &record.edited {
@@ -230,6 +246,41 @@ mod tests {
     }
 
     #[test]
+    fn undo_keeps_previous_destination_history_at_destination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let history = LocalHistory::open(&root.join(".history"), root).unwrap();
+        let docs = documents();
+        let moves = FileMoves::new();
+        let old = root.join("old");
+        let new = root.join("new");
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("child"), "current").unwrap();
+        history.record_event(&old.join("child"), "shared content", "source revision").unwrap();
+        history.record_event(&new.join("child"), "shared content", "previous destination revision").unwrap();
+        history.put_label(&new, "previous folder").unwrap();
+        let id = moves
+            .perform(
+                &docs,
+                Some(&history),
+                &[FileMove { from: old.as_path().into(), to: new.as_path().into() }],
+                &WorkspaceEdit::default(),
+                "Rename",
+                &apply(&docs),
+            )
+            .unwrap();
+        history.record_event(&new.join("child"), "updated", "after rename").unwrap();
+        moves.undo(&docs, Some(&history), id).unwrap();
+        let labels =
+            |dir: &Path| history.list(&dir.join("child")).unwrap().into_iter().map(|e| e.label).collect::<Vec<_>>();
+        assert!(labels(&new).contains(&"previous destination revision".to_string()));
+        assert!(labels(&new).contains(&"previous folder".to_string()));
+        assert!(!labels(&old).contains(&"previous destination revision".to_string()));
+        assert!(labels(&old).contains(&"source revision".to_string()));
+        assert!(labels(&old).contains(&"after rename".to_string()));
+    }
+
+    #[test]
     fn move_with_edits_and_undo() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -248,20 +299,54 @@ mod tests {
             }],
             ..Default::default()
         };
+        history.record(&root.join("a/util.ts"), "export const x = 1;\n", "Saved").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
         let id = moves.perform(&docs, Some(&history), &mv, &edit, "Move", &apply(&docs)).unwrap();
         assert!(root.join("b/util.ts").exists() && !root.join("a").exists());
         assert_eq!(fs::read_to_string(root.join("main.ts")).unwrap(), "import { x } from './b/util';\n");
         let snaps = history.list(&root.join("main.ts")).unwrap();
         assert_eq!(snaps[0].label, "Before refactoring: Move");
+        // The moved file's history follows it.
+        let moved: Vec<String> = history.list(&root.join("b/util.ts")).unwrap().into_iter().map(|e| e.label).collect();
+        assert_eq!(moved, vec!["Renaming a to b", "Saved"]);
+        assert!(history.list(&root.join("a/util.ts")).unwrap().is_empty());
         assert_eq!(moves.last(), Some(id));
 
-        let undone = moves.undo(&docs, id).unwrap();
+        let undone = moves.undo(&docs, None, id).unwrap();
         assert!(undone.conflicts.is_empty());
         assert_eq!(undone.moves, vec![FileMove { from: root.join("b").into(), to: root.join("a").into() }]);
         assert!(root.join("a/util.ts").exists() && !root.join("b").exists());
         assert_eq!(fs::read_to_string(root.join("main.ts")).unwrap(), "import { x } from './a/util';\n");
         assert!(!moves.can_undo(id));
-        assert!(moves.undo(&docs, id).is_err());
+        assert!(moves.undo(&docs, None, id).is_err());
+    }
+
+    #[test]
+    fn failed_undo_leaves_files_and_history_where_they_are() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub/A.txt"), "a").unwrap();
+        fs::write(root.join("B.txt"), "b").unwrap();
+        let docs = documents();
+        let history = LocalHistory::open(&root.join(".history"), root).unwrap();
+        history.record(&root.join("sub/A.txt"), "a", "Saved").unwrap();
+        history.record(&root.join("B.txt"), "b", "Saved").unwrap();
+        let moves = FileMoves::new();
+        let mv = vec![
+            FileMove { from: root.join("sub/A.txt").into(), to: root.join("A2.txt").into() },
+            FileMove { from: root.join("B.txt").into(), to: root.join("B2.txt").into() },
+        ];
+        let id = moves.perform(&docs, Some(&history), &mv, &WorkspaceEdit::default(), "Move", &apply(&docs)).unwrap();
+        // Undo cannot move A2 back because `sub` is now a file: nothing moves back,
+        // so the history stays with the moved files and the undo stays available.
+        fs::remove_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub"), "x").unwrap();
+        assert!(moves.undo(&docs, Some(&history), id).is_err());
+        assert!(root.join("B2.txt").exists() && root.join("A2.txt").exists() && !root.join("B.txt").exists());
+        assert!(!history.list(&root.join("B2.txt")).unwrap().is_empty());
+        assert!(history.list(&root.join("B.txt")).unwrap().is_empty());
+        assert!(moves.can_undo(id));
     }
 
     #[test]
@@ -291,7 +376,7 @@ mod tests {
         let id = moves.perform(&docs, None, &mv, &edit, "Rename", &apply(&docs)).unwrap();
         assert_eq!(fs::read_to_string(root.join("Bar.java")).unwrap(), "class Bar {}\n");
         fs::write(root.join("Use.java"), "Bar f; // edited\n").unwrap();
-        let undone = moves.undo(&docs, id).unwrap();
+        let undone = moves.undo(&docs, None, id).unwrap();
         assert_eq!(fs::read_to_string(root.join("Foo.java")).unwrap(), "class Foo {}\n");
         assert_eq!(undone.conflicts, vec![root.join("Use.java")]);
         assert_eq!(fs::read_to_string(root.join("Use.java")).unwrap(), "Bar f; // edited\n");
@@ -341,5 +426,117 @@ mod tests {
         assert_eq!(moved_path(Path::new("/p/a"), &mv), PathBuf::from("/p/b/a"));
         assert_eq!(moved_path(Path::new("/p/a/x.rs"), &mv), PathBuf::from("/p/b/a/x.rs"));
         assert_eq!(moved_path(Path::new("/p/ab"), &mv), PathBuf::from("/p/ab"));
+    }
+
+    #[test]
+    fn move_history_waits_for_reference_edits_before_watcher_reads() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let from = root.join("a.txt");
+        let to = root.join("b.txt");
+        fs::write(&from, "before").unwrap();
+        let docs = documents();
+        let history = Arc::new(LocalHistory::open(&root.join(".history"), root).unwrap());
+        history.record(&from, "before", "Saved").unwrap();
+        let edit = WorkspaceEdit {
+            files: vec![FileEdit::Edit {
+                path: from.as_path().into(),
+                version: None,
+                edits: vec![TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 6)), new_text: "after".into() }],
+            }],
+            ..Default::default()
+        };
+        let (start, ready) = mpsc::channel();
+        let (entered, entering) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        let watcher_history = history.clone();
+        let watcher_from = from.clone();
+        let watcher = std::thread::spawn(move || {
+            ready.recv().unwrap();
+            entered.send(()).unwrap();
+            watcher_history.record_external_changes(&[watcher_from], &[], 500);
+            done.send(()).unwrap();
+        });
+        let moves = FileMoves::new();
+        moves
+            .perform(
+                &docs,
+                Some(&history),
+                &[FileMove { from: from.as_path().into(), to: to.as_path().into() }],
+                &edit,
+                "Rename",
+                &|edit| {
+                    docs.apply_file_move_edits(edit)?;
+                    start.send(()).unwrap();
+                    entering.recv().unwrap();
+                    // The watcher has begun processing the edit, while the move
+                    // deliberately stays in its intermediate state.
+                    let _ = finished.recv_timeout(Duration::from_millis(250));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        watcher.join().unwrap();
+        assert!(history.list(&from).unwrap().is_empty());
+        let labels: Vec<_> = history.list(&to).unwrap().into_iter().map(|entry| entry.label).collect();
+        println!("watcher during perform edits: {labels:?}");
+        assert_eq!(fs::read_to_string(&to).unwrap(), "after");
+        assert!(!labels.iter().any(|label| label == "Deleted" || label == "External change"));
+    }
+
+    #[test]
+    fn native_watcher_waits_for_move_history_before_snapshotting() {
+        use ide_vfs::Watcher;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        fs::create_dir(&root).unwrap();
+        let root = dunce::canonicalize(&root).unwrap();
+        let history = Arc::new(LocalHistory::open(&tmp.path().join("history"), &root).unwrap());
+        let from = root.join("a.txt");
+        let to = root.join("b.txt");
+        fs::write(&from, "content").unwrap();
+        history.record(&from, "content", "Saved").unwrap();
+        let (entered, entering) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        let callback_history = history.clone();
+        let callback_from = from.clone();
+        let watcher = Watcher::start(
+            &root,
+            Vec::new(),
+            Arc::new(|_| {}),
+            Box::new(move |batch| {
+                let changed: Vec<_> = batch.created.iter().chain(&batch.modified).cloned().collect();
+                let moved = batch.removed.contains(&callback_from);
+                if moved {
+                    entered.send(()).unwrap();
+                }
+                callback_history.record_external_changes(&changed, &batch.removed, 500);
+                if moved {
+                    done.send(()).unwrap();
+                }
+            }),
+        )
+        .unwrap();
+        assert!(watcher.polling().is_none(), "requires real native watcher");
+        let moving = history.file_move_guard();
+        fs::rename(&from, &to).unwrap();
+        entering.recv_timeout(Duration::from_secs(5)).unwrap();
+        let completed = finished.recv_timeout(Duration::from_millis(250)).is_ok();
+        history.follow_moves(&[FileMove { from: from.as_path().into(), to: to.as_path().into() }]).unwrap();
+        drop(moving);
+        if !completed {
+            finished.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        drop(watcher);
+        assert!(history.list(&from).unwrap().is_empty());
+        let labels: Vec<_> = history.list(&to).unwrap().into_iter().map(|entry| entry.label).collect();
+        println!("native watcher during move: {labels:?}");
+        assert_eq!(labels, vec!["Renaming a.txt to b.txt", "Saved"]);
     }
 }

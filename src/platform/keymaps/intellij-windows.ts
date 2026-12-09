@@ -68,6 +68,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Find
   "find.inFile": ["Ctrl+F"],
   "agents.findInConversation": ["Ctrl+F"],
+  "build.findInOutput": ["Ctrl+F"],
   "find.replaceInFile": ["Ctrl+R"],
   "find.next": ["F3", "Ctrl+L"],
   "find.previous": ["Shift+F3", "Ctrl+Shift+L"],
@@ -434,6 +435,7 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.log.copyRevision": ["Ctrl+Alt+Shift+C"],
   "vcs.log.maximizeCommitMessage": [],
   "vcs.log.copyCommitSubject": [],
+  "clip.paste": ["Ctrl+Alt+Shift+V"],
   "vcs.log.goToRef": ["Ctrl+F"],
   "vcs.log.editMessage": ["F2", "Shift+F6"],
   "vcs.log.newBranch": ["Ctrl+Alt+N"],
