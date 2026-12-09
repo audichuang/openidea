@@ -4,17 +4,18 @@ use crate::{
     windows::{self, WindowsState},
 };
 use ide_core::{IdeError, IdeEvent, IdeResult};
+use ide_workspace::window_groups::{PlannedGroup, SavedGroup, WindowGroup, groups_to_save, restore_plan};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 #[cfg(not(target_os = "macos"))]
 mod frames;
 
-type Group = ide_workspace::window_groups::WindowGroup;
+type Group = WindowGroup;
 
 fn is_project_window(app: &AppHandle, label: &str) -> bool {
     let state = app.state::<AppState>();
@@ -165,10 +166,21 @@ fn native_select(app: &AppHandle, group: &Group, to: &WebviewWindow) -> IdeResul
     let members = group.members.iter().filter_map(|m| app.get_webview_window(m)).collect();
     let anchor = app.get_webview_window(&group.selected).unwrap_or_else(|| to.clone());
     to.unminimize().map_err(|e| IdeError::internal(e.to_string()))?;
-    crate::macos::sync_tab_group(members, &anchor, to).map_err(|e| IdeError::internal(e.to_string()))
+    crate::macos::sync_tab_group(members, &anchor, to)
+}
+
+/// Waits until `members` can join `anchor`'s native tab group; checked before the model changes, so
+/// a refusal leaves the groups as they were.
+#[cfg(target_os = "macos")]
+fn wait_until_tabbable(app: &AppHandle, members: &[String], anchor: &str) -> IdeResult<()> {
+    let Some(anchor) = app.get_webview_window(anchor) else { return Ok(()) };
+    let members = members.iter().filter_map(|m| app.get_webview_window(m)).collect();
+    crate::macos::wait_until_tabbable(members, &anchor)
 }
 
 pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
+    #[cfg(target_os = "macos")]
+    wait_until_tabbable(app, &[new_window.to_owned()], anchor)?;
     let state = app.state::<WindowsState>();
     let rollback = {
         let mut groups = state.groups.lock();
@@ -318,6 +330,10 @@ pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
             }
         }
     }
+    // Fork: `select` refuses a tab join for `SETTLE` after a window left full screen, later than the
+    // wait above ends; wait for it before the model changes, as `join` does, so a refusal leaves no half-merged group.
+    #[cfg(target_os = "macos")]
+    wait_until_tabbable(app, &members, caller)?;
     state.groups.lock().merge(members, caller)?;
     select(app, caller, caller)
 }
@@ -662,130 +678,525 @@ fn finish_cohort_visuals(
     }
 }
 
-/// Window labels in creation order: `main`, then `project-1`, `project-2`, ….
-fn labels_in_order(app: &AppHandle) -> Vec<String> {
-    let mut labels: Vec<String> = app.webview_windows().into_keys().collect();
-    labels.sort_by_key(|l| (l != "main", l.rsplit('-').next().and_then(|n| n.parse::<u32>().ok()), l.clone()));
-    labels
+/// macOS, main thread, before a quit closes any window: records `main`'s fullscreen state and the
+/// window groups (once quitting, `persist` writes nothing).
+#[cfg(target_os = "macos")]
+pub fn save_before_quit(app: &AppHandle) {
+    windows::save_main_fullscreen(app);
+    if let Err(e) = tauri::async_runtime::block_on(persist(app)) {
+        tracing::warn!("cannot save window groups: {}", e.message);
+    }
 }
 
-/// Saves the open project windows (groups and single windows) for "Reopen projects on startup".
-/// Nothing is written while quitting, so the windows open at quit are the ones reopened.
+/// Makes `members` one group, in that order, showing `selected`. `caller` anchors it: on macOS
+/// the others join its native tab group, keeping its frame and fullscreen Space.
+fn group_windows(app: &AppHandle, members: Vec<String>, caller: &str, selected: &str) -> IdeResult<()> {
+    let members = open_members(members, caller, selected, |label| app.get_webview_window(label).is_some())?;
+    // Elsewhere fullscreen puts each window in a separate Space; leave it before grouping.
+    #[cfg(not(target_os = "macos"))]
+    for label in &members {
+        if let Some(window) = app.get_webview_window(label) {
+            window.set_fullscreen(false).map_err(|e| IdeError::internal(e.to_string()))?;
+        }
+    }
+    app.state::<WindowsState>().groups.lock().merge(members, caller)?;
+    select(app, caller, selected)
+}
+
+/// `members` still open. A window reopened for a group can close while the restore waits on a
+/// fullscreen transition; its label must not enter the model, where the next window given that
+/// label would count as a member.
+fn open_members(
+    members: Vec<String>,
+    caller: &str,
+    selected: &str,
+    open: impl Fn(&str) -> bool,
+) -> IdeResult<Vec<String>> {
+    let members: Vec<String> = members.into_iter().filter(|label| open(label)).collect();
+    if members.len() < 2 || !members.iter().any(|m| m == caller) || !members.iter().any(|m| m == selected) {
+        return Err(IdeError::not_found("A window of the group has closed"));
+    }
+    Ok(members)
+}
+
+const SAVED_GROUPS: &str = "window-groups.json";
+
+fn read_saved(path: &Path) -> IdeResult<Vec<SavedGroup>> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| IdeError::invalid(e.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The grouped windows in a fullscreen Space, by label. Read before taking the save lock: on macOS
+/// this asks the main thread, which `save_before_quit` blocks while it saves.
+fn fullscreen_members(app: &AppHandle, groups: &[WindowGroup]) -> HashSet<String> {
+    let windows: Vec<_> =
+        groups.iter().flat_map(|g| &g.members).filter_map(|label| app.get_webview_window(label)).collect();
+    #[cfg(target_os = "macos")]
+    let fullscreen = crate::macos::in_fullscreen_any_thread(windows.clone());
+    #[cfg(not(target_os = "macos"))]
+    let fullscreen: Vec<_> = windows.iter().map(|w| w.is_fullscreen().unwrap_or(false)).collect();
+    windows.iter().zip(fullscreen).filter(|(_, on)| *on).map(|(w, _)| w.label().to_owned()).collect()
+}
+
 pub async fn persist(app: &AppHandle) -> IdeResult<()> {
     let state = app.state::<WindowsState>();
-    let mut previous = state.groups_persist.lock().await;
+    let open = state.groups.lock().groups().to_vec();
+    let fullscreen = fullscreen_members(app, &open);
+    let _write = state.groups_persist.lock().await;
     if state.quitting() {
         return Ok(());
     }
-    let host = app.state::<AppState>();
-    let path = host.config_dir.join("window-groups.json");
-    if previous.is_none() {
-        *previous = Some(read_session(path.clone()).await);
-    }
     let groups = state.groups.lock().groups().to_vec();
-    let windows = labels_in_order(app);
-    let project_of = |label: &str| {
-        if let Some(path) = windows::window_project_path(app, label) {
-            return Some(path);
-        }
-        // Taken its launch, not finished opening: keep the remote location or local folder.
-        state.pending(label).and_then(|launch| {
-            launch
-                .remote
-                .as_ref()
-                .map(|remote| PathBuf::from(crate::remote_dev::remote_location(&remote.target, &remote.path)))
-                .or_else(|| launch.project.clone().map(Into::into))
+    let host = app.state::<AppState>();
+    let restored = state.groups_restore_done.load(Ordering::SeqCst)
+        || !host.global_settings.effective().general.reopen_last_project;
+    // Only a project that opened: one declined at its trust prompt stays launched but is not reopened.
+    let opened: Vec<_> = windows::project_window_labels(app)
+        .into_iter()
+        .filter_map(|label| windows::window_project_path(app, &label).map(|project| (label, project)))
+        .collect();
+    // A restored member may still be opening its project, or have failed to: saved as launched.
+    let current = snapshot(
+        &groups,
+        &opened,
+        restored,
+        |label| {
+            // A remote window keeps its remote location; one still connecting, the one it launched with.
+            let connecting = || {
+                let remote = state.pending(label)?.remote?;
+                Some(PathBuf::from(crate::remote_dev::remote_location(&remote.target, &remote.path)))
+            };
+            state.saved_project(label, windows::window_project_path(app, label).or_else(connecting))
+        },
+        &fullscreen,
+    );
+    let unrestored = state.groups_unrestored.lock().clone();
+    let open_count = current.len();
+    let path = host.config_dir.join(SAVED_GROUPS);
+    let written = tauri::async_runtime::spawn_blocking(move || {
+        let not_reopened = if restored {
+            unrestored
+        } else {
+            match read_saved(&path) {
+                Ok(saved) => saved,
+                // Saving now would drop the groups that could not be read.
+                Err(e) => {
+                    tracing::warn!("cannot read saved window groups: {}", e.message);
+                    return Ok(None);
+                }
+            }
+        };
+        let groups = groups_to_save(current, not_reopened);
+        let bytes = serde_json::to_vec(&groups).map_err(|e| IdeError::internal(e.to_string()))?;
+        ide_vfs::write_atomic(&path, &bytes).map(|_| Some(groups))
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))??;
+    // Only the failed groups just kept stay: one whose project was opened in a group since is gone.
+    if restored && let Some(mut written) = written {
+        *state.groups_unrestored.lock() = written.split_off(open_count);
+    }
+    Ok(())
+}
+
+/// The open groups as saved, then, once the saved groups were `restored`, each `opened` window
+/// (label, the project it holds) outside a group as a group of one. Before, `main` may hold a
+/// project of a saved group not reopened yet: saving it alone would replace that group.
+/// `resolve`: the project a member window holds or was launched with.
+fn snapshot(
+    groups: &[WindowGroup],
+    opened: &[(String, PathBuf)],
+    restored: bool,
+    resolve: impl Fn(&str) -> Option<PathBuf>,
+    fullscreen: &HashSet<String>,
+) -> Vec<SavedGroup> {
+    groups
+        .iter()
+        .filter_map(|group| {
+            // Left out: a member holding no project and not launched with one.
+            let kept: Vec<_> =
+                group.members.iter().enumerate().filter_map(|(i, label)| Some((i, resolve(label)?))).collect();
+            // One left reopens as a plain window, as when tabs leave a group.
+            if kept.is_empty() {
+                return None;
+            }
+            // A dropped shown tab passes to the next one, else the last, as `WindowGroups::detach`.
+            let shown = group.members.iter().position(|l| l == &group.selected).unwrap_or(0);
+            let selected = kept.iter().position(|(i, _)| *i >= shown).unwrap_or(kept.len() - 1);
+            Some(SavedGroup {
+                selected,
+                // Every tab shares the group's Space, the dropped ones too.
+                fullscreen: group.members.iter().any(|l| fullscreen.contains(l)),
+                projects: kept.into_iter().map(|(_, project)| project).collect(),
+            })
         })
-    };
-    let Some(saved) = ide_workspace::window_groups::session(&groups, &windows, project_of) else {
-        return Ok(());
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        let bytes = serde_json::to_vec(&saved).map_err(|e| IdeError::internal(e.to_string()))?;
-        ide_vfs::write_atomic(&path, &bytes).map(|_| ())
-    })
-    .await
-    .map_err(|e| IdeError::internal(e.to_string()))?
+        .chain(
+            opened
+                .iter()
+                .filter(|(label, _)| restored && !groups.iter().any(|g| g.members.contains(label)))
+                .map(|(_, project)| SavedGroup { projects: vec![project.clone()], selected: 0, fullscreen: false }),
+        )
+        .collect()
 }
 
-/// The saved session; empty when there is none or it can't be read.
-async fn read_session(path: PathBuf) -> Vec<ide_workspace::window_groups::SavedWindows> {
-    let read = tauri::async_runtime::spawn_blocking(move || match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    })
-    .await
-    .map_err(|e| e.to_string())
-    .and_then(|r| r);
-    read.unwrap_or_else(|e| {
-        tracing::warn!("cannot read the saved windows: {e}");
-        Vec::new()
-    })
-}
-
+/// Reopens every saved window group once `main` knows its startup project: the group holding that
+/// project around `main`, every other one in new windows. Also when `main` stays on welcome, as
+/// IntelliJ reopens every project open at exit; later projects opened in `main` restore nothing.
 pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
     if caller != "main" {
         return Ok(());
     }
     let state = app.state::<WindowsState>();
     let host = app.state::<AppState>();
-    // A remote window has no local project. Leave the flag clear until this window has
-    // one, so the call that runs once the connection is up can still restore its siblings.
-    let Some(root) = windows::window_project_path(app, caller) else {
-        return Ok(());
+    let project = host.opened_project(caller);
+    let reopen = match &project {
+        Some(project) => project.settings.effective().general.reopen_last_project,
+        None => host.global_settings.effective().general.reopen_last_project,
     };
-    let settings = ide_host::ops::project::settings_get(&host.host, caller);
-    if !settings.general.reopen_last_project || state.groups_restored.swap(true, Ordering::SeqCst) {
+    if restore_gate(&state, reopen) != RestoreGate::Restore {
         return Ok(());
     }
-    let saved = {
-        let mut previous = state.groups_persist.lock().await;
-        if previous.is_none() {
-            *previous = Some(read_session(host.config_dir.join("window-groups.json")).await);
-        }
-        previous.clone().unwrap_or_default()
-    };
-    // The caller's own group first (it already shows one of its projects), then every other
-    // group and single window that was open at quit. Missing folders are skipped.
-    let owns = |group: &ide_workspace::window_groups::SavedWindows| {
-        group.projects.iter().any(|path| windows::same_saved_project(path, &root))
-    };
-    let order = saved.iter().filter(|group| owns(group)).chain(saved.iter().filter(|group| !owns(group)));
-    for group in order {
-        let mut labels = Vec::new();
-        let mut selected = None;
-        for path in &group.projects {
-            let label = if windows::same_saved_project(path, &root) {
-                Some(caller.to_owned())
-            } else {
-                match windows::reopen_saved_window(app, path) {
-                    Ok(Some(w)) => Some(w.label().to_owned()),
-                    Ok(None) => None,
-                    Err(e) => {
-                        tracing::warn!("cannot reopen {}: {e}", path.display());
-                        None
-                    }
-                }
-            };
-            if let Some(label) = label {
-                if group.projects.get(group.selected) == Some(path) {
-                    selected = Some(label.clone());
-                }
-                labels.push(label);
-            }
-        }
-        if labels.len() > 1 {
-            let selected = selected.unwrap_or_else(|| labels[0].clone());
-            state.groups.lock().merge(labels, &selected)?;
-            select(app, &selected, &selected)?;
-        }
+    // A remote `main` holds its remote location (`wsl://…`), the form `persist` saved it in.
+    let root = windows::window_project_path(app, caller);
+    // Unreadable saved groups: not done, so saving leaves them on disk.
+    let failed = restore_groups(app, caller, root.as_deref()).await?;
+    *state.groups_unrestored.lock() = failed;
+    state.groups_restore_done.store(true, Ordering::SeqCst);
+    // Saves made while reopening kept the groups not reopened yet; now the open ones are complete.
+    if let Err(e) = persist(app).await {
+        tracing::warn!("cannot save window groups: {}", e.message);
     }
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum RestoreGate {
+    /// The saved groups are reopened now.
+    Restore,
+    /// Reopening is off for this launch: saving may overwrite the saved groups.
+    Off,
+    /// An earlier call already decided.
+    Decided,
+}
+
+/// Only `main`'s first call per launch decides, the setting as it is then included: `main` calls
+/// again whenever its project changes.
+fn restore_gate(state: &WindowsState, reopen: bool) -> RestoreGate {
+    if state.groups_restored.swap(true, Ordering::SeqCst) {
+        return RestoreGate::Decided;
+    }
+    if !reopen {
+        state.groups_restore_done.store(true, Ordering::SeqCst);
+        return RestoreGate::Off;
+    }
+    RestoreGate::Restore
+}
+
+/// Returns the groups that failed to reopen.
+async fn restore_groups(app: &AppHandle, caller: &str, root: Option<&Path>) -> IdeResult<Vec<SavedGroup>> {
+    let path = app.state::<AppState>().config_dir.join(SAVED_GROUPS);
+    let saved = tauri::async_runtime::spawn_blocking(move || read_saved(&path))
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))??;
+    let root = root.map(|root| saved_form(&saved, root));
+    // A remote location reopens as a remote launch; a missing local folder is left out.
+    let plan = restore_plan(&saved, root, |path| windows::saved_project_launch(path).is_some());
+    if plan.is_empty() {
+        return Ok(Vec::new());
+    }
+    // `create_main_window` may have just started this window's fullscreen animation; tabs moved
+    // into a window during one are lost.
+    let main_fullscreen = match app.get_webview_window(caller) {
+        Some(window) => {
+            wait_fullscreen_transition(app, &window).await;
+            // `main`'s group takes its saved fullscreen state (`SavedGroup::fullscreen`), not the
+            // one `main` reopened in (`main-window-fullscreen.json`): leave it before tabs move in.
+            let fullscreen = in_fullscreen(app, &window);
+            let leave = plan.iter().any(|g| g.main && g.grouped() && g.fullscreen_change(fullscreen) == Some(false));
+            if leave {
+                if let Err(e) = window.set_fullscreen(false) {
+                    tracing::warn!("cannot reopen a window group out of full screen: {e}");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                wait_fullscreen_transition(app, &window).await;
+            }
+            fullscreen && !leave
+        }
+        None => false,
+    };
+    // Every group is merged before any enters fullscreen, so no tab moves during a transition.
+    let (mut fullscreen, mut failed) = (Vec::new(), Vec::new());
+    for group in &plan {
+        match restore_group(app, caller, root, group).await {
+            Ok(Some(selected)) if group.fullscreen_change(main_fullscreen) == Some(true) => fullscreen.push(selected),
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!("cannot reopen a window group: {}", e.message);
+                failed.push(SavedGroup {
+                    projects: group.projects.clone(),
+                    selected: group.selected,
+                    fullscreen: group.fullscreen,
+                });
+            }
+        }
+    }
+    for label in fullscreen {
+        let Some(window) = app.get_webview_window(&label) else { continue };
+        wait_fullscreen_transition(app, &window).await;
+        if let Err(e) = window.set_fullscreen(true) {
+            tracing::warn!("cannot reopen a window group in full screen: {e}");
+            continue;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        wait_fullscreen_transition(app, &window).await;
+    }
+    Ok(failed)
+}
+
+/// `root` as `saved` holds it: a WSL share and the `wsl://` location of that folder are one project.
+fn saved_form<'a>(saved: &'a [SavedGroup], root: &'a Path) -> &'a Path {
+    saved.iter().flat_map(|g| &g.projects).find(|p| windows::same_saved_project(p, root)).map_or(root, PathBuf::as_path)
+}
+
+/// Opens `group`'s projects (`root` in `caller`) and tabs them together; returns the shown tab.
+async fn restore_group(
+    app: &AppHandle,
+    caller: &str,
+    root: Option<&Path>,
+    group: &PlannedGroup,
+) -> IdeResult<Option<String>> {
+    let mut labels = Vec::new();
+    for path in &group.projects {
+        let label = if group.main && root.is_some_and(|root| windows::same_saved_project(path, root)) {
+            caller.to_owned()
+        } else {
+            windows::reopen_saved_window(app, path)?
+                .ok_or_else(|| IdeError::not_found(format!("{} no longer exists", path.display())))?
+                .label()
+                .to_owned()
+        };
+        labels.push(label);
+    }
+    if !group.grouped() {
+        return Ok(None);
+    }
+    let anchor = if group.main { caller.to_owned() } else { labels[0].clone() };
+    let selected = labels[group.selected].clone();
+    // macOS refuses to tab windows mid fullscreen transition. `main` can still be entering the
+    // fullscreen it reopened in (slower than usual at a busy launch, #212), or start only now.
+    wait_transitions(app, &labels).await;
+    // A member shown straight from the desktop into the anchor's fullscreen Space keeps its windowed
+    // frame there (#821); a tab switched to inside the group fills the Space. So show the anchor first.
+    let shown = if app.get_webview_window(&anchor).is_some_and(|w| in_fullscreen(app, &w)) {
+        anchor.clone()
+    } else {
+        selected.clone()
+    };
+    if let Err(e) = group_windows(app, labels.clone(), &anchor, &shown) {
+        if !any_in_transition(app, &labels) {
+            return Err(e);
+        }
+        wait_transitions(app, &labels).await;
+        group_windows(app, labels, &anchor, &shown)?;
+    }
+    if shown != selected
+        && let Err(e) = select(app, &anchor, &selected)
+    {
+        tracing::warn!("cannot show the saved tab of a reopened window group: {}", e.message);
+    }
+    Ok(Some(selected))
+}
+
+async fn wait_transitions(app: &AppHandle, labels: &[String]) {
+    for label in labels {
+        if let Some(window) = app.get_webview_window(label) {
+            wait_fullscreen_transition(app, &window).await;
+        }
+    }
+}
+
+fn any_in_transition(_app: &AppHandle, _labels: &[String]) -> bool {
+    #[cfg(target_os = "macos")]
+    return _labels
+        .iter()
+        .filter_map(|label| _app.get_webview_window(label))
+        .any(|window| crate::macos::fullscreen_transition(&window));
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Whether `window`'s group is in fullscreen once grouped. Elsewhere than on macOS grouping leaves
+/// fullscreen (`group_windows`).
+fn in_fullscreen(_app: &AppHandle, _window: &tauri::WebviewWindow) -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::macos::in_fullscreen_any_thread(vec![_window.clone()]).first().copied().unwrap_or(false);
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Waits for `window` to finish entering or leaving fullscreen: until the transition settles, or
+/// is taken as stuck.
+async fn wait_fullscreen_transition(_app: &AppHandle, _window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    for _ in 0..crate::macos::TRANSITION_WAIT.as_millis() / 100 {
+        if !crate::macos::fullscreen_transition(_window) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn main_root_takes_the_saved_form_of_its_project() {
+        let saved = [SavedGroup {
+            projects: vec![PathBuf::from("/alpha"), PathBuf::from("wsl://Ubuntu/home/me/app")],
+            selected: 0,
+            fullscreen: false,
+        }];
+        assert_eq!(saved_form(&saved, Path::new("wsl://Ubuntu/home/me/app/")), Path::new("wsl://Ubuntu/home/me/app"));
+        assert_eq!(saved_form(&saved, Path::new("/alpha")), Path::new("/alpha"));
+        assert_eq!(saved_form(&saved, Path::new("/other")), Path::new("/other"));
+    }
+
+    #[test]
+    fn grouping_leaves_out_windows_closed_meanwhile() {
+        let labels = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let open = |closed: &'static [&'static str]| move |label: &str| !closed.contains(&label);
+        assert_eq!(open_members(labels(&["a", "b", "c"]), "a", "c", open(&["b"])).unwrap(), labels(&["a", "c"]));
+        assert!(open_members(labels(&["a", "b"]), "a", "a", open(&["b"])).is_err());
+        assert!(open_members(labels(&["a", "b", "c"]), "a", "b", open(&["b"])).is_err());
+        assert!(open_members(labels(&["a", "b", "c"]), "a", "b", open(&["a"])).is_err());
+    }
+
+    #[test]
+    fn restore_gate_decides_once_per_launch() {
+        let state = WindowsState::default();
+        assert_eq!(restore_gate(&state, true), RestoreGate::Restore);
+        assert_eq!(restore_gate(&state, true), RestoreGate::Decided);
+    }
+
+    // Turning the setting on later and opening a project in `main` must not pop every old group
+    // up mid-session.
+    #[test]
+    fn restore_gate_off_at_startup_stays_off() {
+        let state = WindowsState::default();
+        assert_eq!(restore_gate(&state, false), RestoreGate::Off);
+        assert!(state.groups_restore_done.load(Ordering::SeqCst));
+        assert_eq!(restore_gate(&state, true), RestoreGate::Decided);
+        assert_eq!(restore_gate(&state, false), RestoreGate::Decided);
+    }
+
+    fn group(members: &[&str], selected: &str) -> WindowGroup {
+        WindowGroup { members: members.iter().map(|m| (*m).to_owned()).collect(), selected: selected.to_owned() }
+    }
+
+    fn saved(projects: &[&str], selected: usize, fullscreen: bool) -> SavedGroup {
+        SavedGroup { projects: projects.iter().map(PathBuf::from).collect(), selected, fullscreen }
+    }
+
+    /// Member `x` holds project `/x`, except those in `failed`.
+    fn resolver(failed: &[&str]) -> impl Fn(&str) -> Option<PathBuf> {
+        let failed: Vec<String> = failed.iter().map(|f| (*f).to_owned()).collect();
+        move |label| (!failed.iter().any(|f| f == label)).then(|| PathBuf::from(format!("/{label}")))
+    }
+
+    fn set(labels: &[&str]) -> HashSet<String> {
+        labels.iter().map(|l| (*l).to_owned()).collect()
+    }
+
+    // A member holding no project and launched with none (a welcome window joined through the
+    // system tab bar) leaves its group in the saved state; the rest is still saved, fullscreen
+    // included.
+    #[test]
+    fn snapshot_drops_a_member_that_holds_no_project() {
+        let groups = [group(&["a", "b", "c"], "a"), group(&["d", "e"], "e"), group(&["f", "g"], "f")];
+        let current = snapshot(&groups, &[], true, resolver(&["b", "f"]), &set(&["a", "d"]));
+        // `f`'s group keeps one project: reopened as a plain window, not a group.
+        assert_eq!(current, [saved(&["/a", "/c"], 0, true), saved(&["/d", "/e"], 1, true), saved(&["/g"], 0, false)]);
+    }
+
+    // The shown tab failed: the one after it is shown, as when a tab leaves the group.
+    #[test]
+    fn snapshot_moves_the_selection_off_a_dropped_member() {
+        let groups = [group(&["a", "b", "c"], "b"), group(&["d", "e", "f"], "f")];
+        let current = snapshot(&groups, &[], true, resolver(&["b", "f"]), &set(&[]));
+        assert_eq!(current, [saved(&["/a", "/c"], 1, false), saved(&["/d", "/e"], 1, false)]);
+    }
+
+    // A member still opening its project (launch pending or taken) stays in its group.
+    #[test]
+    fn snapshot_keeps_a_member_still_opening_its_project() {
+        let groups = [group(&["a", "b"], "b")];
+        let opening = |label: &str| Some(PathBuf::from(format!("/{label}")));
+        assert_eq!(snapshot(&groups, &[], true, opening, &set(&["b"])), [saved(&["/a", "/b"], 1, true)]);
+    }
+
+    // A restored member whose project failed to open (or whose trust prompt was cancelled) keeps
+    // the project it was launched with: its group is still saved, so the healthy member reopens
+    // with it next launch and the failed one is retried (a missing folder is skipped then).
+    #[test]
+    fn snapshot_keeps_a_member_whose_launch_did_not_open() {
+        let st = WindowsState::default();
+        for label in ["a", "b"] {
+            let launch =
+                windows::Launch { project: Some(PathBuf::from(format!("/{label}")).into()), ..Default::default() };
+            st.set_launch(label, launch);
+            st.take_launch(label);
+            st.launch_settled(label, label == "a");
+        }
+        let held = |label: &str| (label == "a").then(|| PathBuf::from("/a"));
+        let current = snapshot(&[group(&["a", "b"], "b")], &[], true, |l| st.saved_project(l, held(l)), &set(&["a"]));
+        assert_eq!(current, [saved(&["/a", "/b"], 1, true)]);
+    }
+
+    // A project window outside any group is saved as a group of one, so it reopens as a plain
+    // window (#170); a grouped one is saved once.
+    #[test]
+    fn snapshot_keeps_project_windows_outside_a_group() {
+        let groups = [group(&["a", "b"], "b")];
+        let opened = ["main", "a", "b", "c"].map(|l| (l.to_owned(), PathBuf::from(format!("/{l}"))));
+        let current = snapshot(&groups, &opened, true, resolver(&[]), &set(&["c"]));
+        assert_eq!(current, [saved(&["/a", "/b"], 1, false), saved(&["/main"], 0, false), saved(&["/c"], 0, false)]);
+    }
+
+    // At launch `main` reopens a project of a saved group before the restore runs: saving `main`
+    // alone then must not replace that group.
+    #[test]
+    fn snapshot_before_restore_keeps_the_saved_group_holding_main() {
+        let opened = [("main".to_owned(), PathBuf::from("/x"))];
+        let current = snapshot(&[], &opened, false, resolver(&[]), &set(&[]));
+        let on_disk = vec![saved(&["/x", "/y"], 1, false)];
+        assert_eq!(groups_to_save(current, on_disk), [saved(&["/x", "/y"], 1, false)]);
+    }
+
+    // Before the restore has run, saved groups not reopened yet stay saved, also when a member
+    // that left a group held one of their projects.
+    #[test]
+    fn snapshot_keeps_the_saved_groups_not_reopened_yet() {
+        let groups = [group(&["a", "b"], "a"), group(&["c", "d", "e"], "c")];
+        let current = snapshot(&groups, &[], true, resolver(&["e"]), &set(&["c"]));
+        let on_disk = vec![saved(&["/x", "/y"], 1, true), saved(&["/e", "/z"], 0, false)];
+        assert_eq!(
+            groups_to_save(current, on_disk),
+            [
+                saved(&["/a", "/b"], 0, false),
+                saved(&["/c", "/d"], 0, true),
+                saved(&["/x", "/y"], 1, true),
+                saved(&["/e", "/z"], 0, false),
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod join_rollback_tests {
     use super::{prepare_join, rollback_join};
     use ide_workspace::window_groups::WindowGroups;
 

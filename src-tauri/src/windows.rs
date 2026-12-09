@@ -33,6 +33,8 @@ use tauri::{AppHandle, Emitter, Manager, Theme, WebviewWindow, WebviewWindowBuil
 
 /// Tells a window that a pending launch is waiting for it.
 pub const LAUNCH_EVENT: &str = "openidea://launch";
+/// Tells a window that it now records the project reopened on the next launch (`main` closed).
+pub const SESSION_OWNER_EVENT: &str = "openidea://session-owner";
 const MAIN: &str = "main";
 const PREFIX: &str = "project-";
 const CASCADE: f64 = 28.0;
@@ -317,19 +319,59 @@ pub(crate) fn reopen_saved_window(app: &AppHandle, path: &Path) -> IdeResult<Opt
     Ok(Some(create_restored_window(app, path.to_path_buf())?))
 }
 
+/// macOS: whether `main` reopens in fullscreen, kept here instead of by window-state. tao keeps
+/// every tab a fullscreen group has shown marked fullscreen (AppKit only tells the tab that entered
+/// or left), so window-state would reopen a group the user took out of fullscreen in fullscreen,
+/// and reopen each restored group member in a fullscreen Space of its own, which merging into a
+/// group refuses. Read from AppKit, group-aware; a group's other tabs join `main`'s Space. Only
+/// a first guess while `main`'s project is unknown: once it is, the saved group holding it
+/// decides (`SavedGroup::fullscreen`, `window_groups::restore`).
+#[cfg(target_os = "macos")]
+const MAIN_FULLSCREEN: &str = "main-window-fullscreen.json";
+
+/// Records whether `main` is in fullscreen (main thread; when Quit starts, or `main` closes).
+#[cfg(target_os = "macos")]
+pub fn save_main_fullscreen(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(MAIN) else { return };
+    let fullscreen = crate::macos::in_fullscreen(&window);
+    let Ok(dir) = ide_host::data_dirs::config_dir(&app.config().identifier) else { return };
+    let bytes = serde_json::to_vec(&fullscreen).unwrap_or_default();
+    if let Err(e) = std::fs::create_dir_all(&dir)
+        .map_err(IdeError::from)
+        .and_then(|_| ide_vfs::write_atomic(&dir.join(MAIN_FULLSCREEN), &bytes).map(|_| ()))
+    {
+        tracing::warn!("cannot save the main window's fullscreen state: {}", e.message);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn main_was_fullscreen(app: &AppHandle) -> bool {
+    let Ok(dir) = ide_host::data_dirs::config_dir(&app.config().identifier) else { return false };
+    std::fs::read(dir.join(MAIN_FULLSCREEN)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(false)
+}
+
 #[derive(Default)]
 pub struct WindowsState {
     pub groups: Mutex<ide_workspace::window_groups::WindowGroups>,
+    /// `main` has decided whether this launch reopens the saved window groups, and started if so.
     pub groups_restored: AtomicBool,
-    /// Serialises writes of the saved session. Holds the previous run's session once read: it is
-    /// read before this run first overwrites the file, so restoring still sees it.
-    pub groups_persist: tokio::sync::Mutex<Option<Vec<ide_workspace::window_groups::SavedWindows>>>,
+    /// ... and has finished: until then saving keeps the saved groups not reopened yet. Stays
+    /// unset when the saved groups could not be read, so saving never overwrites them.
+    pub groups_restore_done: AtomicBool,
+    /// The saved groups the restore failed to reopen, kept in what is saved.
+    pub groups_unrestored: Mutex<Vec<ide_workspace::window_groups::SavedGroup>>,
+    pub groups_persist: tokio::sync::Mutex<()>,
     launches: Mutex<HashMap<String, Launch>>,
     /// A taken launch still owns its window until the frontend finishes opening it.
     opening: Mutex<HashMap<String, Launch>>,
     cli: Mutex<cli::Queue>,
+    /// The project each window took a launch for, until it opens a project: still opening it, or
+    /// it failed to open (or its trust prompt was cancelled) and is retried next launch.
+    launched: Mutex<HashMap<String, PathBuf>>,
     /// Most recently focused window label (menu events go there).
     last_focused: Mutex<Option<String>>,
+    /// The window recording the project reopened on the next launch, see [`SessionOwner`].
+    session_owner: Mutex<SessionOwner>,
     /// Set by Quit while windows close in parallel.
     quitting: AtomicBool,
     /// Keep the macOS app alive in the Dock after the last window closes (`closeWithoutWelcome`
@@ -568,6 +610,9 @@ impl WindowsState {
         if launch.project.is_some() || launch.remote.is_some() || !launch.files.is_empty() || launch.diff.is_some() {
             self.opening.lock().insert(label.to_owned(), launch.clone());
         }
+        if let Some(project) = launch.project.clone() {
+            self.launched.lock().insert(label.to_owned(), project.into());
+        }
         Some(launch)
     }
 
@@ -599,6 +644,30 @@ impl WindowsState {
         opening.get(label).or_else(|| launches.get(label)).cloned()
     }
 
+    /// The project `label` took a launch for and has not opened: still opening, failed, or cancelled.
+    pub(crate) fn launched(&self, label: &str) -> Option<PathBuf> {
+        self.launched.lock().get(label).cloned()
+    }
+
+    /// `label`'s frontend is done with the launch it took. A project it did not open stays
+    /// launched, so the window group saves it and the next launch retries it.
+    pub fn launch_settled(&self, label: &str, opened: bool) {
+        if opened {
+            self.forget_launch(label);
+        }
+    }
+
+    /// `label` explicitly closed its project: nothing to retry.
+    pub fn forget_launch(&self, label: &str) {
+        self.launched.lock().remove(label);
+    }
+
+    /// The project saved for window-group member `label`: the one it `holds`, else the one it is
+    /// launched with (pending, opening, or failed to open).
+    pub fn saved_project(&self, label: &str, holds: Option<PathBuf>) -> Option<PathBuf> {
+        holds.or_else(|| self.pending(label).and_then(|l| l.project).map(Into::into)).or_else(|| self.launched(label))
+    }
+
     pub fn focused(&self, label: &str) {
         *self.last_focused.lock() = Some(label.to_owned());
     }
@@ -616,10 +685,37 @@ impl WindowsState {
             launches.remove(label);
             opening.remove(label);
         }
+        self.forget_launch(label);
         let mut last = self.last_focused.lock();
         if last.as_deref() == Some(label) {
             *last = None;
         }
+    }
+
+    /// Whether `label` records the project reopened on the next launch.
+    pub fn owns_session(&self, label: &str) -> bool {
+        match &*self.session_owner.lock() {
+            SessionOwner::Main => label == MAIN,
+            SessionOwner::Window(owner) => owner == label,
+            SessionOwner::Nobody => false,
+        }
+    }
+
+    /// Once the window holding the session is gone, the first of `remaining` (project windows in
+    /// label order) takes it over; returns that window, or `None` while the holder is still open.
+    pub fn hand_over_session(&self, remaining: &[String]) -> Option<String> {
+        let mut owner = self.session_owner.lock();
+        let held = match &*owner {
+            SessionOwner::Main => Some(MAIN),
+            SessionOwner::Window(label) => Some(label.as_str()),
+            SessionOwner::Nobody => None,
+        };
+        if held.is_some_and(|held| remaining.iter().any(|l| l == held)) {
+            return None;
+        }
+        let heir = remaining.first().cloned();
+        *owner = heir.clone().map_or(SessionOwner::Nobody, SessionOwner::Window);
+        heir
     }
 
     pub fn last_focused(&self) -> Option<String> {
@@ -645,6 +741,32 @@ impl WindowsState {
 
     pub fn quitting(&self) -> bool {
         self.quitting.load(Ordering::SeqCst)
+    }
+}
+
+/// Who records the project reopened on the next launch: `main` while it is open (restored group
+/// members open theirs after it and must not replace it), then a window left when it closed.
+#[derive(Default)]
+enum SessionOwner {
+    #[default]
+    Main,
+    Window(String),
+    /// Every window closed; the next one opened takes over.
+    Nobody,
+}
+
+/// Hands the session to a remaining window once its holder closed (`closed`, which may still be
+/// listed while being destroyed). Not while quitting: windows close one by one, `main` first,
+/// and the project `main` held is the one to reopen.
+pub fn hand_over_session(app: &AppHandle, closed: Option<&str>) {
+    let state = app.state::<WindowsState>();
+    if state.quitting() {
+        return;
+    }
+    let remaining: Vec<_> =
+        project_window_labels(app).into_iter().filter(|label| Some(label.as_str()) != closed).collect();
+    if let Some(heir) = state.hand_over_session(&remaining) {
+        let _ = app.emit_to(&heir, SESSION_OWNER_EVENT, ());
     }
 }
 
@@ -1132,8 +1254,8 @@ pub fn continue_quit(app: &AppHandle, closed: Option<&str>) {
 pub fn find_project_window(app: &AppHandle, root: &Path) -> Option<WebviewWindow> {
     let state = app.try_state::<AppState>()?;
     app.webview_windows().into_iter().filter(|(label, _)| auxiliary_parent(label).is_none()).find_map(|(label, w)| {
-        let project = state.project(&label).ok()?;
-        (project.root == root && !project.light).then_some(w)
+        let project = state.opened_project(&label)?;
+        (project.root == root).then_some(w)
     })
 }
 
@@ -1161,7 +1283,7 @@ pub fn target_window(app: &AppHandle) -> Option<WebviewWindow> {
     sorted_labels(windows.keys().map(String::as_str)).first().and_then(|l| windows.get(l)).cloned()
 }
 
-fn window_config(app: &AppHandle) -> IdeResult<WindowConfig> {
+pub(crate) fn window_config(app: &AppHandle) -> IdeResult<WindowConfig> {
     app.config()
         .app
         .windows
@@ -1183,6 +1305,23 @@ pub fn frame_color(appearance: &AppearanceSettings, os_dark: bool) -> Color {
     builtin_frame(theme)
         .or_else(|| builtin_frame(if sync && os_dark { "dark" } else { "light" }))
         .unwrap_or(Color(0xe9, 0xea, 0xee, 0xff))
+}
+
+/// The appearance native chrome takes, mirroring `nativeAppearance` in theme.ts: the
+/// theme's light / dark base, or the OS one (`None`) under "Sync with OS".
+fn native_theme(appearance: &AppearanceSettings) -> Option<Theme> {
+    // On Linux tao turns any theme into GTK's "prefer dark" flag (None means light), which would
+    // override the user's GTK setting; leave it untouched there.
+    if cfg!(target_os = "linux") || appearance.sync_with_os || appearance.theme == "system" {
+        return None;
+    }
+    // Built-in dark themes (BUILTIN_THEMES in platform/themes.ts); anything else resolves light,
+    // as `resolveThemeId` does.
+    Some(if matches!(appearance.theme.as_str(), "dark" | "dark-hc" | "solarized-dark" | "one-dark") {
+        Theme::Dark
+    } else {
+        Theme::Light
+    })
 }
 
 /// A `#rgb` / `#rrggbb` / `#rrggbbaa` colour sent by the UI (Tauri's own parser).
@@ -1209,6 +1348,8 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
         config.background_color = Some(color);
     } else if let Some(a) = &appearance {
         config.background_color = Some(frame_color(a, false));
+        // Native chrome (macOS window tabs) takes the theme's base before the page applies it.
+        config.theme = native_theme(a);
     }
     #[cfg(target_os = "linux")]
     let show_after_build = crate::linux_window_state::prepare(app, &mut config);
@@ -1235,6 +1376,8 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
         crate::macos::install_webview_key_handlers(&window);
         crate::page_swipe::install(&window);
     }
+    #[cfg(target_os = "macos")]
+    crate::macos::keep_full_screen_on_escape();
     apply_zoom(app, &window);
     #[cfg(target_os = "macos")]
     align_titlebar(app, &window, app.try_state::<WindowsState>().is_some_and(|w| w.opens_project(window.label())));
@@ -1311,7 +1454,12 @@ fn initial_titlebar_height(a: &AppearanceSettings, opens_project: bool) -> f64 {
 
 /// The first window (`create: false` in tauri.conf.json so it can take the theme's colour).
 pub fn create_main_window(app: &AppHandle) -> IdeResult<WebviewWindow> {
-    build_project_window(app, window_config(app)?)
+    let window = build_project_window(app, window_config(app)?)?;
+    #[cfg(target_os = "macos")]
+    if main_was_fullscreen(app) {
+        let _ = window.set_fullscreen(true);
+    }
+    Ok(window)
 }
 
 /// Creates a new project window; `project` is opened by its frontend on load.
@@ -1351,17 +1499,9 @@ fn create_window_for(
     restoring: bool,
     tab_anchor: Option<&str>,
 ) -> IdeResult<WebviewWindow> {
-    let explicit_tab = if restoring { None } else { tab_anchor.and_then(|label| app.get_webview_window(label)) };
-    #[cfg(target_os = "macos")]
-    let tab_target = if restoring {
-        None
-    } else if explicit_tab.is_some() {
-        explicit_tab
-    } else {
-        crate::macos::new_project_tab_target(app, &launch)?
-    };
-    #[cfg(not(target_os = "macos"))]
-    let tab_target = explicit_tab;
+    // Only the user's choice ("Open project in: New tab") groups a new window; the macOS system
+    // tab preference does not.
+    let tab_target = if restoring { None } else { tab_anchor.and_then(|label| app.get_webview_window(label)) };
     // The label is free only until the window exists, so concurrent opens take turns.
     let creating = CREATING.lock();
     let windows = app.webview_windows();
@@ -1399,6 +1539,8 @@ fn create_window_for(
         let _ = app.run_on_main_thread(move || JOINING_GROUP.lock().retain(|l| *l != joined));
     }
     let window = window?;
+    // Opened after every window closed: it holds the session (its frontend asks on startup).
+    hand_over_session(app, None);
     if let Some(target) = tab_target {
         match crate::window_groups::join(app, target.label(), window.label()) {
             Ok(()) => {
@@ -1937,6 +2079,7 @@ fn launch_for(path: PathBuf, is_dir: bool) -> Launch {
 
 /// Second instance launched: focus this one and open its path argument.
 pub fn on_second_instance(app: &AppHandle, args: Vec<String>, cwd: String) {
+    tracing::info!(?args, "another launch handed its arguments to this instance");
     if app.state::<WindowsState>().cli.lock().push(args, cwd) {
         drain_cli(app);
     }
@@ -3151,6 +3294,41 @@ mod tests {
         assert_eq!(frame_color(&a, true), Color(0x26, 0x28, 0x2c, 0xff));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_theme_is_left_to_gtk_on_linux() {
+        let mut a = AppearanceSettings::default();
+        for id in ["light", "dark", "system"] {
+            a.theme = id.into();
+            assert_eq!(native_theme(&a), None, "{id}");
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn native_theme_pins_the_theme_base_unless_following_the_os() {
+        let mut a = AppearanceSettings::default();
+        for (id, expected) in [
+            ("light", Theme::Light),
+            ("solarized-light", Theme::Light),
+            ("one-light", Theme::Light),
+            ("dark", Theme::Dark),
+            ("dark-hc", Theme::Dark),
+            ("solarized-dark", Theme::Dark),
+            ("one-dark", Theme::Dark),
+            ("unknown-theme", Theme::Light),
+        ] {
+            a.theme = id.into();
+            assert_eq!(native_theme(&a), Some(expected), "{id}");
+        }
+        a.theme = "dark".into();
+        a.sync_with_os = true;
+        assert_eq!(native_theme(&a), None);
+        a.sync_with_os = false;
+        a.theme = "system".into();
+        assert_eq!(native_theme(&a), None);
+    }
+
     #[test]
     fn additional_palettes_keep_native_startup_and_os_preferences_in_sync() {
         for (id, color) in
@@ -3922,6 +4100,47 @@ mod tests {
         st.set_launch("project-1", Launch { project: Some("/p".into()), ..Default::default() });
         assert_eq!(st.take_launch("project-1").and_then(|l| l.project), Some("/p".into()));
         assert_eq!(st.take_launch("project-1"), None);
+    }
+
+    // A taken project launch stays launched until the window opens a project: a failed or cancelled
+    // one is retried next launch with its window group.
+    #[test]
+    fn a_taken_project_launch_stays_until_opened() {
+        let st = WindowsState::default();
+        st.set_launch("project-1", Launch { project: Some("/p".into()), ..Default::default() });
+        st.set_launch("project-2", Launch { files: vec!["/x/a.txt".into()], ..Default::default() });
+        st.take_launch("project-1");
+        st.take_launch("project-2");
+        assert_eq!(st.launched("project-1"), Some(p("/p")));
+        assert_eq!(st.launched("project-2"), None);
+        st.launch_settled("project-1", false);
+        assert_eq!(st.launched("project-1"), Some(p("/p")));
+        assert_eq!(st.saved_project("project-1", None), Some(p("/p")));
+        assert_eq!(st.saved_project("project-1", Some(p("/q"))), Some(p("/q")));
+        st.launch_settled("project-1", true);
+        assert_eq!(st.launched("project-1"), None);
+        st.set_launch("project-3", Launch { project: Some("/q".into()), ..Default::default() });
+        assert_eq!(st.saved_project("project-3", None), Some(p("/q")));
+        st.take_launch("project-3");
+        st.forget("project-3");
+        assert_eq!(st.launched("project-3"), None);
+    }
+
+    // `main` holds the session while open; once it closes the first window left takes over, and
+    // once every window closed the next one opened does.
+    #[test]
+    fn the_session_passes_from_main_to_a_remaining_window() {
+        let st = WindowsState::default();
+        assert!(st.owns_session("main") && !st.owns_session("project-1"));
+        assert_eq!(st.hand_over_session(&s(&["main", "project-1"])), None);
+        assert_eq!(st.hand_over_session(&s(&["project-1", "project-2"])).as_deref(), Some("project-1"));
+        assert!(st.owns_session("project-1") && !st.owns_session("main"));
+        assert_eq!(st.hand_over_session(&s(&["project-1", "project-3"])), None);
+        assert_eq!(st.hand_over_session(&s(&["project-2"])).as_deref(), Some("project-2"));
+        assert_eq!(st.hand_over_session(&[]), None);
+        assert!(!st.owns_session("project-2"));
+        assert_eq!(st.hand_over_session(&s(&["project-4"])).as_deref(), Some("project-4"));
+        assert!(st.owns_session("project-4"));
     }
 
     #[test]

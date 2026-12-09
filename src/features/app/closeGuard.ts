@@ -108,6 +108,8 @@ export interface CloseInput {
 export interface CloseDeps {
   ask: Ask;
   saveAll: () => Promise<void>;
+  /** Documents still unsaved after `saveAll`: their files changed on disk and were kept. */
+  unsavedAfterSave?: () => number;
   disableConfirmExit: () => Promise<void>;
   disableConfirmTerminate: () => Promise<void>;
   disableConfirmTerminateAgents?: () => Promise<void>;
@@ -205,8 +207,15 @@ export async function decideClose(input: CloseInput, deps: CloseDeps): Promise<b
         ],
         icon: "warning",
       });
-      if (r.button === "save") await deps.saveAll();
-      else if (r.button === "discard") {
+      if (r.button === "save") {
+        await deps.saveAll();
+        if ((deps.unsavedAfterSave?.() ?? 0) > 0)
+          throw new Error(
+            tx(
+              "Some files changed on disk and were not saved. Save them from their editors or reload them, then close again.",
+            ),
+          );
+      } else if (r.button === "discard") {
         await session?.discard();
         await deps.discardChanges?.();
       } else return false;
@@ -233,6 +242,7 @@ const defaultDeps: CloseDeps = {
   saveAll: async () => {
     await maybeEditorService()?.saveAll();
   },
+  unsavedAfterSave: () => maybeEditorService()?.dirtyDocumentIds?.().length ?? 0,
   prepareClose: async () => maybeEditorService()?.prepareClose?.(),
   disableConfirmExit: async () => {
     const r = await commands.settingsSet("global", "general.confirmExit", "false");
@@ -352,7 +362,14 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   let frozen: (() => void) | undefined;
   const acquirePromptTurn = async () => {
     if (!promptHeld) {
-      promptHeld = await commands.windowBeginPrompt();
+      // Fork: a peer's dialog may hold the turn for long, and a tab returning to Welcome closes its
+      // project right after it without asking again: an edit made meanwhile would be lost.
+      const thaw = freezeInput();
+      try {
+        promptHeld = await commands.windowBeginPrompt();
+      } finally {
+        thaw();
+      }
       batchAborted = !promptHeld;
     }
     return promptHeld;
