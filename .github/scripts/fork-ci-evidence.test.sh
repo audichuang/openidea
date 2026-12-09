@@ -159,6 +159,9 @@ check "no Windows Rust tests job listed" 1
 reset; run 1 push develop completed success 1
 jobs 1 1 "Scope=success" "Clippy (ubuntu-22.04)=skipped" "Fork CI release gate=success" "Fork CI passed=success"
 check "docs-only develop push with a green release gate" 1
+reset; run 1 push rebase/v1 completed success 1; jobs 1 1 "${GREEN[@]}"
+run 2 push develop completed cancelled 1; green_but "Rust tests (ubuntu-22.04)=cancelled"; jobs 2 1 "${GB[@]}"
+check "cancelled run with no failed job beside a green run" 0
 reset; run 1 push rebase/v1 completed success 1; green_without "Rust tests (windows-latest 1/3)"; jobs 1 1 "${GB[@]}"
 check "one Windows shard not listed" 1
 # A rerun of the macOS job resets its clippy step; the first attempt's success stands.

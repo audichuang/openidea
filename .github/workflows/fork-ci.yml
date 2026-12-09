@@ -663,8 +663,10 @@ jobs:
       - env:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: |
+          # Not for a cancelled job: the script reads each job itself, and a run someone cancelled
+          # (a newer push, a freed macOS runner) must not count as a red one against its commit.
           echo "$RESULTS"
-          ! grep -Eq '"(failure|cancelled)"' <<< "$RESULTS"
+          ! grep -q '"failure"' <<< "$RESULTS"
 
   passed:
     name: Fork CI passed
