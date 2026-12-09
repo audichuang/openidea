@@ -136,6 +136,10 @@ export function activateEmbeddedDocuments() {
       do await save();
       // oxlint-disable-next-line no-await-in-loop -- then hands off what that save skipped
       while (await handOffNew());
+      // fork: text typed while the last save was being written is still unsaved, and releasing the
+      // documents would drop it (the check of f36f3ba15f, now after the handoff): the window stays.
+      const unsaved = [...manager.byId.values()].filter((model) => !handed.has(model) && model.getMeta().dirty);
+      if (unsaved.length) throw notSaved(unsaved.map((model) => model.path).join(", "));
     },
     async dispose() {
       _provideDocumentAttacher(null);

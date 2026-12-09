@@ -207,3 +207,41 @@ it("rejects Save while a document whose file changed on disk stays unsaved, so a
     await documents.dispose();
   }
 });
+
+// fork: upstream's close releases the documents after its last save, whatever was typed meanwhile.
+it("keeps a closing window open while text typed during its save is unsaved", async () => {
+  _resetLanguages();
+  const documents = activateEmbeddedDocuments();
+  const backend = ipcBackend as MemoryBackend;
+  const doc = await attachDocument("/p/a.txt");
+  const view = new EditorView({ doc: doc.text(), extensions: [doc.extension] });
+  const save = backend.save;
+  try {
+    view.dispatch({ changes: { from: 0, insert: "first " } });
+    let typed = false;
+    backend.save = async (...args) => {
+      const saved = await save.apply(backend, args);
+      if (!typed) {
+        typed = true;
+        view.dispatch({ changes: { from: 0, insert: "second " } });
+      }
+      return saved;
+    };
+    const refused = await documents.saveAndHandOff("main", documents.save).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(isNotSaved(refused)).toBe(true);
+    expect(String(refused)).toContain("/p/a.txt");
+    expect(documents.dirty()).toBe(true);
+    // Closing again saves what was typed.
+    await documents.saveAndHandOff("main", documents.save);
+    expect(backend.files.get("/p/a.txt")).toMatch(/^second first /);
+    expect(documents.dirty()).toBe(false);
+  } finally {
+    backend.save = save;
+    view.destroy();
+    doc.release();
+    await documents.dispose();
+  }
+});
