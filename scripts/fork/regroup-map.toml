@@ -206,7 +206,7 @@ globs = [
 
 [[topic]]
 name = "Java 工具鏈"
-about = "jdtls JVM flags, Lombok wrapper detection, Java run command line."
+about = "Project JDK pin, Java run command line."
 globs = ["crates/ide-sdk/*", "crates/ide-run/*", "src/features/settings/languages/*"]
 
 [[topic]]
