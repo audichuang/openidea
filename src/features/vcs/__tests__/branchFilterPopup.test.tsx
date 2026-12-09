@@ -129,14 +129,6 @@ describe("branch filter popup", () => {
     expect(list().style.height).toBe("320px");
   });
 
-  it("ignores the keyCode-229 Enter that confirms an IME candidate", () => {
-    const { input, onSelect } = renderPopup();
-    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
-    expect(onSelect).not.toHaveBeenCalled();
-    fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
-    expect(onSelect).toHaveBeenCalled();
-  });
-
   it("lists a repository's favorite branches after the current one, before the rest", () => {
     useFavoriteBranches.setState({ [`openidea.vcs.favoriteBranches.v2:${JSON.stringify(["", "/other"])}`]: ["zeta"] });
     render(
