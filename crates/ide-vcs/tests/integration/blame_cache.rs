@@ -385,109 +385,165 @@ fn a_textconv_driver_does_not_shift_the_blamed_lines() {
     assert_eq!(lines, [first.as_str(), second.as_str(), uncommitted().as_str()]);
 }
 
-/// fork: Git splits lines at `\n` only, the gutter's line diff also at a lone `\r`, so Git blames
-/// such text itself, at the commit the revision resolved to.
+fn commits_with(repo: &Repo, path: &Path, text: Option<&str>, ignore_whitespace: bool) -> Vec<String> {
+    let options = ide_core::workflow_settings::GitAnnotateSettings { ignore_whitespace, ..Default::default() };
+    repo.blame_with_options(path, text, None, UTF8.into(), options).unwrap().into_iter().map(|l| l.commit).collect()
+}
+
+// The editor ends a line at a lone `\r` too, Git doesn't: each of the editor's lines gets the
+// commit of the Git line it is part of.
+
 #[test]
-fn a_lone_carriage_return_keeps_each_line_on_its_commit() {
+fn a_lone_carriage_return_gives_each_editor_line_its_commit() {
+    let fx = Fixture::new();
+    let first = fx.commit("cr.txt", "a\rb\nc\nd\n", "first");
+    let second = fx.commit("cr.txt", "a\rb\nC\nd\n", "second");
+    let repo = fx.repo();
+    let path = fx.dir.join("cr.txt");
+    let expected = [first.clone(), first.clone(), second, first];
+    assert_eq!(commits(&repo, &path, None), expected);
+    assert_eq!(commits(&repo, &path, Some("a\nb\nC\nd\n")), expected);
+    assert_eq!(commits_with(&repo, &path, Some("a\nb\nC\nd\n"), false), expected);
+    assert_eq!(commits_with(&repo, &path, Some("a\nb\nC\nd\n"), true), expected);
+    assert_eq!(fx.blames(), 2, "the revision once with and once without -w");
+}
+
+#[test]
+fn edited_lines_after_a_lone_carriage_return_keep_their_place() {
+    let fx = Fixture::new();
+    let first = fx.commit("cr.txt", "a\nb\nc\rd\n", "first");
+    let second = fx.commit("cr.txt", "a\nB\nc\rd\n", "second");
+    let repo = fx.repo();
+    let path = fx.dir.join("cr.txt");
+    assert_eq!(
+        commits(&repo, &path, Some("A\nB\nc\nd\n")),
+        [uncommitted(), second.clone(), first.clone(), first.clone()]
+    );
+    assert_eq!(commits(&repo, &path, Some("a\nB\nc\nD\n")), [first.clone(), second, first, uncommitted()]);
+
     let fx = Fixture::new();
     let first = fx.commit("cr.txt", "a\rb\nc\n", "first");
     let repo = fx.repo();
     let path = fx.dir.join("cr.txt");
     std::fs::write(&path, "a\rB\nc\n").unwrap();
-    assert_eq!(commits(&repo, &path, None), [uncommitted(), first.clone()]);
+    assert_eq!(commits(&repo, &path, None), [first.clone(), uncommitted(), first]);
+}
 
+#[test]
+fn editor_lines_with_a_lone_carriage_return_point_at_their_line_in_the_commit() {
     let fx = Fixture::new();
-    let first = fx.commit("mixed.txt", "a\nb\nc\rd\n", "first");
-    let second = fx.commit("mixed.txt", "a\nB\nc\rd\n", "second");
+    fx.commit("cr.txt", "a\rb\nc\nd\n", "first");
     let repo = fx.repo();
-    let path = fx.dir.join("mixed.txt");
-    assert_eq!(commits(&repo, &path, Some("A\nB\nc\rd\n")), [uncommitted(), second.clone(), first.clone()]);
-    assert_eq!(commits(&repo, &path, Some("a\nB\nc\rD\n")), [first, second.clone(), uncommitted()]);
-    // The revision once, then each text with `--contents` at that commit, not at the name HEAD.
-    let log = std::fs::read_to_string(&fx.log).unwrap();
-    let contents: Vec<_> = log.lines().filter(|line| line.contains("--contents")).collect();
-    assert_eq!((log.lines().count(), contents.len()), (3, 2));
-    assert!(contents.iter().all(|line| line.contains(&format!("--contents - {second} --"))), "{log}");
+    let origins = |ignore_whitespace| {
+        let options = ide_core::workflow_settings::GitAnnotateSettings { ignore_whitespace, ..Default::default() };
+        let lines = repo.blame_with_options(&fx.dir.join("cr.txt"), None, None, UTF8.into(), options).unwrap();
+        lines.into_iter().map(|l| l.origin_line).collect::<Vec<_>>()
+    };
+    assert_eq!(origins(false), [Some(0), Some(1), Some(2), Some(3)]);
+    assert_eq!(origins(true), [Some(0), Some(1), Some(2), Some(3)]);
+
+    // With `-w`, `a\rb` stays the commit's `ab`: both point at it.
+    let fx = Fixture::new();
+    let first = fx.commit("cr.txt", "ab\nnext\n", "first");
+    fx.commit("cr.txt", "a\rb\nnext\n", "second");
+    let repo = fx.repo();
+    let options = ide_core::workflow_settings::GitAnnotateSettings { ignore_whitespace: true, ..Default::default() };
+    let lines = repo.blame_with_options(&fx.dir.join("cr.txt"), None, None, UTF8.into(), options).unwrap();
+    let lines = lines.into_iter().map(|l| (l.commit, l.origin_line)).collect::<Vec<_>>();
+    assert_eq!(lines, [(first.clone(), Some(0)), (first.clone(), Some(0)), (first, Some(1))]);
 }
 
-fn commits_with(
-    repo: &Repo,
-    path: &Path,
-    text: Option<&str>,
-    encoding: &'static encoding_rs::Encoding,
-    ignore_whitespace: bool,
-) -> Vec<String> {
-    let options = ide_core::workflow_settings::GitAnnotateSettings { ignore_whitespace, ..Default::default() };
-    repo.blame_with_options(path, text, None, encoding.into(), options).unwrap().into_iter().map(|l| l.commit).collect()
-}
-
-fn commit_bytes(fx: &Fixture, rel: &str, bytes: &[u8], message: &str) -> String {
-    std::fs::write(fx.dir.join(rel), bytes).unwrap();
+/// UTF-16LE puts the `0x00` after a `\n` on the next Git line, so Git's lines are not the
+/// decoded ones there: no line may take a commit it isn't from.
+#[test]
+fn utf16_with_a_lone_carriage_return_gives_no_line_a_wrong_commit() {
+    let fx = Fixture::new();
+    let le = |text: &str| {
+        [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<u8>>()
+    };
+    std::fs::write(fx.dir.join("le.txt"), le("a\rb\nc\n")).unwrap();
     git(&fx.dir, &["add", "-A"]);
-    git(&fx.dir, &["commit", "-q", "-m", message]);
-    git(&fx.dir, &["rev-parse", "HEAD"])
+    git(&fx.dir, &["commit", "-q", "-m", "first"]);
+    let first = git(&fx.dir, &["rev-parse", "HEAD"]);
+    std::fs::write(fx.dir.join("le.txt"), le("a\rb\nC\n")).unwrap();
+    git(&fx.dir, &["commit", "-q", "-am", "second"]);
+    let second = git(&fx.dir, &["rev-parse", "HEAD"]);
+    let repo = fx.repo();
+    let lines: Vec<String> = repo
+        .blame(&fx.dir.join("le.txt"), None, None, encoding_rs::UTF_16LE)
+        .unwrap()
+        .into_iter()
+        .map(|l| l.commit)
+        .collect();
+    assert_eq!(lines[..2], [first.as_str(), second.as_str()]);
+    assert!(lines.get(2).is_none_or(|c| *c == second), "{lines:?}");
 }
 
-fn utf16be(text: &str) -> Vec<u8> {
-    text.encode_utf16().flat_map(u16::to_be_bytes).collect()
-}
-
-/// fork: a character the text holds where the file has a lone `\r` is an edit, as Git sees it.
+/// fork #902: blame of a revision with a lone `\r` at the revision, not with the working tree's
+/// line endings.
 #[test]
-fn a_character_in_place_of_a_lone_carriage_return_is_uncommitted() {
+fn annotating_a_revision_with_a_lone_cr_ignores_the_working_trees_line_endings() {
+    let fx = Fixture::new();
+    let first = fx.commit("f.txt", "first\nsecond\nthird\rfourth\nlast\n", "first");
+    let path = fx.dir.join("f.txt");
+    std::fs::write(&path, "first\rSECOND\rthird\rfourth\rlast\r").unwrap();
+    let repo = fx.repo();
+    for ignore_whitespace in [false, true] {
+        let options = ide_core::workflow_settings::GitAnnotateSettings { ignore_whitespace, ..Default::default() };
+        let text = "first\nsecond\nthird\nfourth\nlast\n";
+        let lines = repo.blame_with_options(&path, Some(text), Some(&first), UTF8.into(), options).unwrap();
+        let lines: Vec<_> = lines.into_iter().map(|l| l.commit).collect();
+        assert_eq!(lines, vec![first.clone(); 5], "-w {ignore_whitespace}");
+    }
+}
+
+/// fork #902: unchanged CRLF lines of a file mixing CRLF, LF and a lone `\r` stay committed.
+#[test]
+fn a_file_mixing_crlf_lf_and_a_lone_cr_keeps_its_unchanged_lines() {
+    let fx = Fixture::new();
+    let first = fx.commit("f.txt", "prefix\r\nsecond\r\na\rb\nlast\r\n", "first");
+    let repo = fx.repo();
+    let path = fx.dir.join("f.txt");
+    let expected = [first.clone(), first.clone(), first.clone(), first.clone(), uncommitted()];
+    for ignore_whitespace in [false, true] {
+        let lines = commits_with(&repo, &path, Some("prefix\nsecond\na\nb\nLAST\n"), ignore_whitespace);
+        assert_eq!(lines, expected, "-w {ignore_whitespace}");
+    }
+}
+
+/// fork #902: unsaved text the file's encoding can't hold still gets a blame.
+#[test]
+fn a_lone_cr_file_with_text_its_encoding_cannot_hold_is_blamed() {
+    let fx = Fixture::new();
+    let first = fx.commit("f.txt", "one\ntwo\nthree\rfour\n", "first");
+    let repo = fx.repo();
+    let text = Some("one\ntwo\nthree\nfour\u{1F600}\n");
+    let lines = repo.blame(&fx.dir.join("f.txt"), text, None, encoding_rs::WINDOWS_1252).unwrap();
+    let lines: Vec<_> = lines.into_iter().map(|l| l.commit).collect();
+    assert_eq!(lines, [first.clone(), first.clone(), first, uncommitted()]);
+}
+
+/// fork #902: Git before 2.41 refuses `--contents` with a revision; a lone `\r` needs no such
+/// call.
+#[test]
+fn a_lone_cr_is_mapped_without_git_blame_contents() {
     let fx = Fixture::new();
     let first = fx.commit("cr.txt", "a\rb\nc\n", "first");
+    let old_git = fx.dir.parent().unwrap().join("old-git");
+    std::fs::write(
+        &old_git,
+        format!(
+            "#!/bin/sh\ncase \" $* \" in *' --contents '*) echo \"$*\" >> '{log}'; echo 'fatal: cannot use --contents with final commit object name' >&2; exit 128;; esac\nexec '{git}' \"$@\"\n",
+            log = fx.log.display(),
+            git = fx.wrapper.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&old_git, std::fs::Permissions::from_mode(0o755)).unwrap();
     let repo = fx.repo();
-    let lines = commits_with(&repo, &fx.dir.join("cr.txt"), Some("a\u{E000}b\nc\n"), UTF8, false);
-    assert_eq!(lines, [uncommitted(), first]);
-
-    // A lone `\r` typed into a file without one stays in the text Git blames.
-    let fx = Fixture::new();
-    let first = fx.commit("lf.txt", "ab\nc\n", "first");
-    let repo = fx.repo();
-    let lines = commits_with(&repo, &fx.dir.join("lf.txt"), Some("a\rb\nc\n"), UTF8, false);
-    assert_eq!(lines, [uncommitted(), first]);
-
-    // The editor's `\n` text of a CRLF file holding a lone `\r` goes to Git with CRLF.
-    let fx = Fixture::new();
-    let first = fx.commit("crlf.txt", "a\r\nb\rc\r\nd\r\n", "first");
-    let repo = fx.repo();
-    let lines = commits_with(&repo, &fx.dir.join("crlf.txt"), Some("a\nb\nc\nd2\n"), UTF8, false);
-    assert_eq!(lines, [first, uncommitted(), uncommitted(), uncommitted()]);
-}
-
-/// fork: `-w` treats a lone `\r` inside a line as whitespace, like Git.
-#[test]
-fn ignoring_whitespace_a_lone_carriage_return_inside_a_line_is_whitespace() {
-    let fx = Fixture::new();
-    let first = fx.commit("cr.txt", "a\rb\nc\n", "first");
-    let repo = fx.repo();
-    let lines = commits_with(&repo, &fx.dir.join("cr.txt"), Some("a b\nc\n"), UTF8, true);
-    assert_eq!(lines, [first.clone(), first]);
-}
-
-/// fork: Git splits UTF-16 text at every `0x0A` byte, also one inside a character (U+0A95), so
-/// its lines are not the decoded ones; a lone `\r` is there too.
-#[test]
-fn utf16_with_a_lone_carriage_return_keeps_each_line_on_its_commit() {
-    let fx = Fixture::new();
-    let first = commit_bytes(&fx, "be.txt", &utf16be("a\u{0A95}\rx\nb\nc\n"), "first");
-    let second = commit_bytes(&fx, "be.txt", &utf16be("a\u{0A95}\rx\nB\nc\n"), "second");
-    std::fs::write(fx.dir.join("be.txt"), utf16be("aZ\rx\nB\nc\n")).unwrap();
-    let repo = fx.repo();
-    let lines = commits_with(&repo, &fx.dir.join("be.txt"), None, encoding_rs::UTF_16BE, false);
-    assert_eq!(lines, [uncommitted(), second, first]);
-}
-
-/// fork: as above without a lone `\r`: U+4E0A ends in a `0x0A` byte, so Git blames more lines
-/// than the decoded text has.
-#[test]
-fn utf16_whose_blame_has_other_lines_keeps_each_line_on_its_commit() {
-    let fx = Fixture::new();
-    let first = commit_bytes(&fx, "be.txt", &utf16be("a\u{4E0A}x\nb\nc\n"), "first");
-    let second = commit_bytes(&fx, "be.txt", &utf16be("a\u{4E0A}x\nB\nc\n"), "second");
-    std::fs::write(fx.dir.join("be.txt"), utf16be("aZx\nB\nc\n")).unwrap();
-    let repo = fx.repo();
-    let lines = commits_with(&repo, &fx.dir.join("be.txt"), None, encoding_rs::UTF_16BE, false);
-    assert_eq!(lines, [uncommitted(), second, first]);
+    repo.set_git_executable(Some(&old_git));
+    let path = fx.dir.join("cr.txt");
+    assert_eq!(commits(&repo, &path, Some("a\nB\nc\n")), [first.clone(), uncommitted(), first.clone()]);
+    assert_eq!(commits(&repo, &path, Some("A\nB\nc\n")), [uncommitted(), uncommitted(), first]);
+    assert_eq!(fx.blames(), 1, "{}", std::fs::read_to_string(&fx.log).unwrap());
 }

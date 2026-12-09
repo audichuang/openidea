@@ -231,18 +231,13 @@ pub(crate) fn blame(
     let blamed = revision_blame(r, (history, &given, revision), &args)?;
     // The blob git blamed, not another spelling of the name the editor gave.
     let base = crate::repo::blob_at(&r.gix()?, history, &blamed.commit)?.unwrap_or_default();
+    // In an ASCII-compatible encoding, a `\r` byte is a `\r`.
+    if encoding.charset.is_ascii_compatible() && *blamed.lone_cr.get_or_init(|| has_lone_cr(&base)) {
+        let base = decode(&base, encoding);
+        return lone_cr_blame(r, history, &blamed.lines, (&base, &text), encoding, options);
+    }
     let base = decode(&base, encoding);
     let kept = &blamed.lines;
-    // fork: a lone `\r`, or a blame whose lines aren't the decoded ones (Git splits at every
-    // `0x0A` byte, also inside a UTF-16 character), would shift the mapped lines: let Git blame
-    // the text itself, at the commit blamed above.
-    if crate::execution_allowed()
-        && (has_lone_cr(&base) || has_lone_cr(&text) || kept.len() != base.split_inclusive('\n').count())
-        && let Some(lines) =
-            contents_blame(r, &rel, (history, &given, &blamed.commit), current_text, &text, encoding, &args)?
-    {
-        return Ok(finish_blame(lines, line_count));
-    }
     let mut lines = Vec::with_capacity(line_count);
     let mut old = 0;
     for hunk in blame_hunks(&base, &text, options.ignore_whitespace) {
@@ -254,60 +249,64 @@ pub(crate) fn blame(
     Ok(finish_blame(lines, line_count))
 }
 
-fn has_lone_cr(text: &str) -> bool {
-    let bytes = text.as_bytes();
+fn has_lone_cr(bytes: &[u8]) -> bool {
     bytes.iter().enumerate().any(|(i, &b)| b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))
 }
 
-/// fork: `git blame --contents` of the editor's text at `commit`; `None` when Git (before 2.41)
-/// cannot combine `--contents` with a revision.
-#[allow(clippy::too_many_arguments)]
-fn contents_blame(
+/// [`blame`]'s mapping for a revision with a lone `\r`. The editor ends a line there and Git
+/// doesn't: each of the editor's lines takes the commit of the Git line it is part of, and for Show
+/// Diff its line in that commit's file.
+fn lone_cr_blame(
     r: &Repo,
-    rel: &str,
-    (history, given, commit): (&str, &str, &str),
-    current_text: Option<&str>,
-    text: &str,
+    history: &str,
+    kept: &[BlameLine],
+    (base, text): (&str, &str),
     encoding: TextEncoding,
-    args: &[String],
-) -> IdeResult<Option<Vec<BlameLine>>> {
-    let disk = match std::fs::read(r.abs_path(rel)) {
-        Ok(bytes) => bytes,
-        Err(_) if current_text.is_some() => Vec::new(),
-        Err(error) => return Err(error.into()),
+    options: GitAnnotateSettings,
+) -> IdeResult<Vec<BlameLine>> {
+    let editor_lines = |text: &str| crate::diff::normalize_eol(text).split_inclusive('\n').count();
+    let expanded = base
+        .split_inclusive('\n')
+        .zip(kept)
+        .flat_map(|(line, blamed)| (0..editor_lines(line) as u32).map(move |k| (blamed, k)))
+        .collect::<Vec<_>>();
+    let repo = r.gix()?;
+    // Each attributed commit's file, as the editor line each of its Git lines starts at.
+    let mut starts = std::collections::HashMap::<&str, Option<Vec<u32>>>::new();
+    let mut extend = |lines: &mut Vec<BlameLine>, from: usize, to: usize| {
+        for &(line, k) in &expanded[from.min(expanded.len())..to.min(expanded.len())] {
+            let origin = match (line.origin_line, &line.origin_path) {
+                (Some(origin), None) => {
+                    let starts = starts.entry(&line.commit).or_insert_with(|| {
+                        let file = crate::repo::blob_at(&repo, history, &line.commit).ok().flatten()?;
+                        let mut starts = vec![0];
+                        for line in decode(&file, encoding).split_inclusive('\n') {
+                            starts.push(starts.last().unwrap() + editor_lines(line) as u32);
+                        }
+                        Some(starts)
+                    });
+                    let at = |i: u32| starts.as_ref()?.get(i as usize).copied();
+                    match (at(origin), at(origin + 1)) {
+                        // A Git line split into fewer lines there (`-w`) ends at its last one.
+                        (Some(start), Some(end)) => Some(start + k.min(end - start - 1)),
+                        _ => Some(origin),
+                    }
+                }
+                (origin, _) => origin,
+            };
+            lines.push(BlameLine { origin_line: origin, ..line.clone() });
+        }
     };
-    let disk_text = decode(&disk, encoding);
-    let contents = if crate::diff::normalize_eol(text) == crate::diff::normalize_eol(&disk_text) {
-        disk
-    } else {
-        let crlf = disk_text.matches("\r\n").count();
-        let lf = disk_text.matches('\n').count() - crlf;
-        // Text that kept its own line endings, or a file mixing `\n` with `\r`, keeps the text's:
-        // one ending for all would join or split Git's lines.
-        let eol = match (crlf > 0, has_lone_cr(&disk_text), lf > 0) {
-            _ if text.contains('\r') => None,
-            (true, _, false) => Some("\r\n"),
-            (false, true, false) => Some("\r"),
-            (false, false, _) => Some("\n"),
-            _ => None,
-        };
-        let text = match eol {
-            Some(eol) => crate::diff::normalize_eol(text).replace('\n', eol),
-            None => text.to_owned(),
-        };
-        encode(&text, encoding, has_bom(&disk, encoding))?
-    };
-    let ignore = ignore_revs_args(r);
-    let mut command: Vec<_> = args.iter().chain(&ignore).map(String::as_str).collect();
-    command.extend(["--no-textconv", "--contents", "-", commit, "--", history]);
-    let out = cli::run_raw(r.root(), &command, Some(&contents))?;
-    if out.code == Some(0) {
-        return Ok(Some(crate::blame::parse_porcelain(&out.stdout_str(), r.root(), given)));
+    let line_count = editor_lines(text);
+    let mut lines = Vec::with_capacity(line_count);
+    let mut old = 0;
+    for hunk in blame_hunks(base, text, options.ignore_whitespace) {
+        extend(&mut lines, old, hunk.old_start as usize);
+        lines.extend(uncommitted_lines(hunk.lines as usize));
+        old = (hunk.old_start + hunk.old_lines) as usize;
     }
-    if String::from_utf8_lossy(&out.stderr).contains("cannot use --contents") {
-        return Ok(None);
-    }
-    Err(cli::failure(&command, &out.stderr, &out.stdout, out.code))
+    extend(&mut lines, old, usize::MAX);
+    Ok(finish_blame(lines, line_count))
 }
 
 fn finish_blame(mut lines: Vec<BlameLine>, line_count: usize) -> Vec<BlameLine> {
@@ -384,7 +383,11 @@ fn revision_blame(
         let args = [options, textconv, path].concat();
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();
         let out = cli::run_cancellable(r.root(), &args, cancel)?;
-        Ok(crate::blame::Blamed { commit, lines: crate::blame::parse_porcelain(&out.stdout_str(), r.root(), given) })
+        Ok(crate::blame::Blamed {
+            commit,
+            lines: crate::blame::parse_porcelain(&out.stdout_str(), r.root(), given),
+            lone_cr: Default::default(),
+        })
     })
 }
 

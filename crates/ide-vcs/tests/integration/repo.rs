@@ -894,11 +894,11 @@ fn blame_follows_head_and_line_endings() {
     let bom = fx.commit_all("bom");
     let lines = repo.blame(&fx.path("bom.txt"), Some("one\nTWO\nthree\n"), None, encoding_rs::UTF_8).unwrap();
     assert_eq!(lines.iter().map(|l| l.commit == bom).collect::<Vec<_>>(), [true, false, true]);
-    // A lone CR is one line for git: blamed by git itself, as before the cache.
+    // A lone CR ends an editor line, not a Git one: each editor line gets an entry.
     fx.write("cr.txt", "a\rb\nc\n");
     let cr = fx.commit_all("lone cr");
     let lines = repo.blame(&fx.path("cr.txt"), None, None, encoding_rs::UTF_8).unwrap();
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 3);
     assert!(lines.iter().all(|l| l.commit == cr));
 }
 
