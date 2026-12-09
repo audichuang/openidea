@@ -113,10 +113,6 @@ pub(super) fn load_scopes(root: &Path, scopes: &[Scope]) -> BuildModel {
     combined
 }
 
-pub(super) fn load_project(project: &Project, config: &Path) -> IdeResult<BuildModel> {
-    Ok(load_scopes(&project.root, &scopes(project, config)?))
-}
-
 pub(super) fn selected(scope: &Scope, window_root: &Path, tool: BuildTool, dir: Option<&str>) -> bool {
     let Some(dir) = dir else { return true };
     match tool {

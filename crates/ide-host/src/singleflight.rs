@@ -29,6 +29,8 @@ struct State<K, V> {
 struct Flight<K, V> {
     key: K,
     result: Mutex<Option<V>>,
+    /// Set (under `state`) once its leader returns or panics.
+    finished: std::sync::atomic::AtomicBool,
 }
 
 impl<K, V> Default for Singleflight<K, V> {
@@ -56,6 +58,23 @@ impl<K: Eq, V: Clone> Singleflight<K, V> {
     where
         F: FnOnce() -> V,
     {
+        self.run_with(key_fn, f, false)
+    }
+
+    /// Like [`Self::run`], but a caller whose key differs from the active flight's starts its own
+    /// at once instead of waiting for it, as a caller without the singleflight would; the
+    /// active flight's callers still get its result.
+    pub(crate) fn run_newest<F>(&self, key_fn: impl Fn(u64) -> K, f: F) -> V
+    where
+        F: FnOnce() -> V,
+    {
+        self.run_with(key_fn, f, true)
+    }
+
+    fn run_with<F>(&self, key_fn: impl Fn(u64) -> K, f: F, newest: bool) -> V
+    where
+        F: FnOnce() -> V,
+    {
         let mut f = Some(f);
         loop {
             let observed_epoch = self.epoch();
@@ -65,9 +84,11 @@ impl<K: Eq, V: Clone> Singleflight<K, V> {
                 drop(state);
                 continue;
             }
-            if let Some(flight) = state.running.clone() {
+            if let Some(flight) = state.running.clone()
+                && (!newest || flight.key == key)
+            {
                 let matching = flight.key == key;
-                while state.running.as_ref().is_some_and(|r| Arc::ptr_eq(r, &flight)) {
+                while !flight.finished.load(std::sync::atomic::Ordering::Relaxed) {
                     self.done.wait(&mut state);
                 }
                 drop(state);
@@ -76,7 +97,7 @@ impl<K: Eq, V: Clone> Singleflight<K, V> {
                 }
                 continue;
             }
-            let flight = Arc::new(Flight { key, result: Mutex::new(None) });
+            let flight = Arc::new(Flight { key, result: Mutex::new(None), finished: Default::default() });
             state.running = Some(flight.clone());
             drop(state);
 
@@ -97,6 +118,7 @@ struct LeaderGuard<'a, K, V> {
 impl<K, V> Drop for LeaderGuard<'_, K, V> {
     fn drop(&mut self) {
         let mut state = self.sf.state.lock();
+        self.flight.finished.store(true, std::sync::atomic::Ordering::Relaxed);
         if state.running.as_ref().is_some_and(|r| Arc::ptr_eq(r, self.flight)) {
             state.running = None;
         }
@@ -405,6 +427,35 @@ mod tests {
         });
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(max_active.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn newest_starts_a_caller_with_another_key_at_once() {
+        let sf: Singleflight<u64, u64> = Singleflight::default();
+        let started = Barrier::new(2);
+        let release = Barrier::new(2);
+
+        std::thread::scope(|s| {
+            let old = s.spawn(|| {
+                sf.run_newest(
+                    |_| 1,
+                    || {
+                        started.wait();
+                        release.wait();
+                        1
+                    },
+                )
+            });
+            started.wait();
+            let joined = s.spawn(|| sf.run_newest(|_| 1, || 99));
+            std::thread::sleep(Duration::from_millis(20));
+            // Runs while the old flight is still held: waiting for it would deadlock here.
+            assert_eq!(sf.run_newest(|_| 2, || 2), 2);
+            std::thread::sleep(Duration::from_millis(20));
+            release.wait();
+            assert_eq!(old.join().unwrap(), 1);
+            assert_eq!(joined.join().unwrap(), 1, "a caller with the old key still shares the old flight");
+        });
     }
 
     #[test]

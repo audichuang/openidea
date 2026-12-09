@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 
 type RunConfigsFlight = crate::singleflight::Singleflight<u64, IdeResult<Vec<ide_run::RunConfig>>>;
 type VcsStatusFlight = crate::singleflight::Singleflight<crate::ops::vcs::VcsStatusKey, IdeResult<Vec<FileStatus>>>;
+type BuildModelFlight =
+    crate::singleflight::Singleflight<crate::ops::build::BuildModelKey, IdeResult<Arc<ide_build::BuildModel>>>;
 type LibrariesFlight = crate::singleflight::StreamSingleflight<
     (u64, String),
     Vec<ide_sdk::libraries::LibraryGroup>,
@@ -127,6 +129,8 @@ pub struct Project {
     pub(crate) run_configs_flight: Arc<RunConfigsFlight>,
     /// Coalesces overlapping full `vcs_status` walks for this project.
     pub(crate) vcs_status_flight: Arc<VcsStatusFlight>,
+    /// Coalesces overlapping `build_model` loads for this project.
+    pub(crate) build_model_flight: Arc<BuildModelFlight>,
     /// Coalesces overlapping `sdk_project_libraries` streams for this project.
     pub(crate) libraries_flight: Arc<LibrariesFlight>,
     /// Keeps `ide_sdk::libraries` watcher-backed caches active while `watcher` is healthy.
@@ -631,12 +635,14 @@ impl Host {
         let files_events_active = Arc::new(AtomicBool::new(true));
         let run_configs_flight: Arc<RunConfigsFlight> = Arc::default();
         let vcs_status_flight: Arc<VcsStatusFlight> = Arc::default();
+        let build_model_flight: Arc<BuildModelFlight> = Arc::default();
         let libraries_flight: Arc<LibrariesFlight> = Arc::default();
         let library_watch: Arc<Mutex<Option<ide_sdk::libraries::WatchedLibraryRoot>>> = Arc::default();
         let watcher = {
             let files_events_active = files_events_active.clone();
             let run_configs_flight = run_configs_flight.clone();
             let vcs_status_flight = vcs_status_flight.clone();
+            let build_model_flight = build_model_flight.clone();
             let libraries_flight = libraries_flight.clone();
             let library_watch = library_watch.clone();
             let window = window.to_owned();
@@ -670,6 +676,11 @@ impl Host {
                 excludes.clone(),
                 sink.clone(),
                 Box::new(move |batch| {
+                    // First: `FsChanged` for this batch is already out, and a build model asked for
+                    // after it must not join a load that read the build files before.
+                    if !(batch.created.is_empty() && batch.modified.is_empty() && batch.removed.is_empty()) {
+                        build_model_flight.invalidate();
+                    }
                     let changed: Vec<PathBuf> = batch.created.iter().chain(&batch.modified).cloned().collect();
                     ide_sdk::libraries::invalidate_watched_paths(
                         &root,
@@ -966,6 +977,7 @@ impl Host {
                     Some(&kotlin_bridge),
                     Some(&phpstan),
                     &repos,
+                    &build_model_flight,
                 )?;
                 Some((r.clone(), w))
             })
@@ -1058,6 +1070,7 @@ impl Host {
             plots_watch: Mutex::default(),
             run_configs_flight,
             vcs_status_flight,
+            build_model_flight,
             libraries_flight,
             _library_watch: library_watch,
             files_events_active,
@@ -1497,6 +1510,7 @@ impl Host {
             plots_watch: Mutex::default(),
             run_configs_flight: Arc::default(),
             vcs_status_flight: Arc::default(),
+            build_model_flight: Arc::default(),
             libraries_flight: Arc::default(),
             _library_watch: Arc::default(),
             files_events_active: Arc::new(AtomicBool::new(false)),
@@ -1586,6 +1600,7 @@ impl Project {
     pub(crate) fn invalidate_scans(&self) {
         self.run_configs_flight.invalidate();
         self.vcs_status_flight.invalidate();
+        self.build_model_flight.invalidate();
         self.libraries_flight.invalidate();
     }
 
@@ -2459,6 +2474,7 @@ impl Project {
                 self.kotlin_bridge.as_ref(),
                 self.phpstan.as_ref(),
                 &self.repos,
+                &self.build_model_flight,
             ) {
                 watchers.push((r, w));
             }
@@ -2819,8 +2835,10 @@ fn content_root_watcher(
     kotlin_bridge: Option<&Arc<crate::kotlin_bridge::KotlinBridge>>,
     phpstan: Option<&Arc<crate::phpstan::Phpstan>>,
     repos: &Arc<RwLock<Repos>>,
+    build_model_flight: &Arc<BuildModelFlight>,
 ) -> Option<Watcher> {
     let (kotlin_bridge, phpstan, repos) = (kotlin_bridge.cloned(), phpstan.cloned(), Arc::downgrade(repos));
+    let build_model_flight = build_model_flight.clone();
     let (index, documents, history, lsp) = (index.clone(), documents.clone(), history.clone(), lsp.clone());
     let (root, events) = (dir.to_path_buf(), sink.clone());
     Watcher::start(
@@ -2828,6 +2846,10 @@ fn content_root_watcher(
         excludes.to_vec(),
         sink.clone(),
         Box::new(move |batch| {
+            // A module of the project's reactor may live here (`<module>../service</module>`).
+            if !(batch.created.is_empty() && batch.modified.is_empty() && batch.removed.is_empty()) {
+                build_model_flight.invalidate();
+            }
             let changed: Vec<PathBuf> = batch.created.iter().chain(&batch.modified).cloned().collect();
             let (ignored, ignored_gone) = ignored_changes(batch);
             index.ignore_rules_changed(&batch.ignore_rules);

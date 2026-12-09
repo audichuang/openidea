@@ -301,15 +301,65 @@ pub async fn build_model(host: &Host, window: &str) -> IdeResult<BuildModel> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     let config = host.config_dir.clone();
-    blocking(move || load_project(&project, &config)).await
+    blocking(move || shared_model(&project, &config).map(Arc::unwrap_or_clone)).await
 }
 
-/// The project's build model. Each load hands the source encodings of its Maven modules
-/// to the document layer, so the editor follows the POMs as they are now.
-fn load_project(project: &Project, config: &Path) -> IdeResult<BuildModel> {
-    let model = workspace::load_project(project, config)?;
-    apply_source_encodings(project, &model);
-    Ok(model)
+type FileStamp = (PathBuf, Option<(Option<std::time::SystemTime>, u64)>);
+
+/// The epoch of `Project::build_model_flight`, then what a load reads outside the project's
+/// folders, where no watcher batch bumps it: each build root with its settings (as JSON) and
+/// Maven user `settings.xml`, and the sync caches (`maven.json`, `gradle.json`, those of a
+/// workspace member, ...) that a sync or a profile choice rewrites.
+pub(crate) type BuildModelKey = (u64, Vec<(String, FileStamp)>, Vec<FileStamp>);
+
+fn file_stamp(path: PathBuf) -> FileStamp {
+    let stamp = std::fs::metadata(&path).ok().map(|m| (m.modified().ok(), m.len()));
+    (path, stamp)
+}
+
+fn build_model_key(scopes: &IdeResult<Vec<workspace::Scope>>, epoch: u64) -> BuildModelKey {
+    let (mut roots, mut files) = (Vec::new(), Vec::new());
+    for s in scopes.iter().flatten() {
+        let settings = serde_json::to_string(&(&s.root, &s.settings)).unwrap_or_default();
+        let user = ide_build::maven::user_settings_file(&s.root, &s.settings.languages.java.maven);
+        roots.push((settings, file_stamp(user.unwrap_or_default())));
+        // Where `ide_build` keeps them: the scope's cache, `gradle/<build>` and `sbt[/<build>]`.
+        let builds = |dir: PathBuf| {
+            let mut dirs: Vec<PathBuf> =
+                std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            dirs.sort();
+            dirs
+        };
+        let dirs = [s.cache.clone(), s.cache.join("sbt")].into_iter();
+        for dir in dirs.chain(builds(s.cache.join("gradle"))).chain(builds(s.cache.join("sbt"))) {
+            for name in ["maven.json", "maven-profiles.json", "gradle.json", "sbt.json"] {
+                files.push(file_stamp(dir.join(name)));
+            }
+        }
+    }
+    (epoch, roots, files)
+}
+
+/// The project's build model; callers that overlap (the Project view, the build tool windows,
+/// an opening project's source encodings) share one load. Each load hands the source encodings
+/// of its Maven modules to the document layer, so the editor follows the POMs as they are now.
+fn shared_model(project: &Project, config: &Path) -> IdeResult<Arc<BuildModel>> {
+    // Read on every try: a caller that waited for an older load then loads what its key says.
+    let scopes = std::cell::RefCell::new(Ok(Vec::new()));
+    project.build_model_flight.run_newest(
+        |epoch| {
+            let current = workspace::scopes(project, config);
+            let key = build_model_key(&current, epoch);
+            *scopes.borrow_mut() = current;
+            key
+        },
+        || {
+            let scopes = scopes.replace(Ok(Vec::new()))?;
+            let model = workspace::load_scopes(&project.root, &scopes);
+            apply_source_encodings(project, &model);
+            Ok(Arc::new(model))
+        },
+    )
 }
 
 /// The source encodings for a project that is opening. A project without a Maven build
@@ -318,7 +368,7 @@ pub(crate) fn load_source_encodings(project: &Project, config: &Path) -> IdeResu
     let scopes = workspace::scopes(project, config)?;
     let maven = |s: &workspace::Scope| ide_build::maven::has_projects(&s.root, &s.settings.languages.java.maven);
     if scopes.iter().any(maven) {
-        apply_source_encodings(project, &workspace::load_scopes(&project.root, &scopes));
+        shared_model(project, config)?;
     }
     Ok(())
 }
@@ -2511,5 +2561,95 @@ mod cmake_reset_tests {
         // Nothing left to delete: not an error, and no build type.
         assert_eq!(reset_cmake_cache(build).unwrap(), "");
         assert_eq!(reset_cmake_cache(&build.join("never-configured")).unwrap(), "");
+    }
+}
+
+#[cfg(test)]
+mod build_model_flight_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// Runs a load through the flight that returns an empty model once `release` fires.
+    fn hold_flight(
+        project: &Project,
+        config: &Path,
+        started: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    ) -> IdeResult<Arc<BuildModel>> {
+        project.build_model_flight.run(
+            |epoch| build_model_key(&workspace::scopes(project, config), epoch),
+            || {
+                started.send(()).unwrap();
+                release.recv().unwrap();
+                Ok(Arc::new(BuildModel::default()))
+            },
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_load_joins_the_running_one_unless_the_sync_cache_changed_since() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>",
+        )
+        .unwrap();
+        let host = Arc::new(Host::new(crate::HostConfig {
+            local_data_dir: base.join("local"),
+            ..crate::HostConfig::for_test(&base)
+        }));
+        let project = host.open_project("main", &root).unwrap();
+        host.set_project_trust(&root, true, false).await.unwrap();
+        assert!(build_model(&host, "main").await.unwrap().maven.is_some());
+
+        // A load that overlaps a running one gets its result (the held flight's empty model).
+        let (started, on_start) = mpsc::channel();
+        let (release, on_release) = mpsc::channel();
+        let p = project.clone();
+        let config = host.config_dir.clone();
+        let leader = std::thread::spawn(move || hold_flight(&p, &config, started, on_release));
+        on_start.recv().unwrap();
+        let joined = tokio::spawn({
+            let host = host.clone();
+            async move { build_model(&host, "main").await }
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        release.send(()).unwrap();
+        assert!(leader.join().unwrap().unwrap().maven.is_none());
+        assert!(joined.await.unwrap().unwrap().maven.is_none(), "an overlapping load shares the running one");
+
+        // A sync (or a profile choice) rewrites the cache outside the project: a load after it
+        // reads the build files again, without waiting for the running one.
+        let (started, on_start) = mpsc::channel();
+        let (release, on_release) = mpsc::channel();
+        let p = project.clone();
+        let config = host.config_dir.clone();
+        let leader = std::thread::spawn(move || hold_flight(&p, &config, started, on_release));
+        on_start.recv().unwrap();
+        ide_build::save_maven_profiles(&project.build_cache_dir(), &["extra".into()]).unwrap();
+        let fresh = tokio::spawn({
+            let host = host.clone();
+            async move { build_model(&host, "main").await }
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        release.send(()).unwrap();
+        assert!(leader.join().unwrap().unwrap().maven.is_none());
+        assert!(fresh.await.unwrap().unwrap().maven.is_some(), "a load after the cache changed is not joined");
+
+        // The IDE's own build output under the cache is not something a load reads.
+        let scopes = workspace::scopes(&project, &host.config_dir);
+        let before = build_model_key(&scopes, 0);
+        for file in ["java-build/_root/out/g.a/classes/A.class", "artifacts/staging/app/web.json"] {
+            let path = project.build_cache_dir().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"output").unwrap();
+        }
+        assert!(build_model_key(&scopes, 0) == before);
+
+        host.close_project("main");
+        host.wait_detached_closes();
     }
 }
