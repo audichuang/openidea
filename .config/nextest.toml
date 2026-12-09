@@ -75,11 +75,13 @@ filter = """
 """
 threads-required = "num-cpus"
 
-# A hung test on the macOS runner used to hold the whole job until its 100-minute timeout. The slowest
-# normal macOS test in Fork CI run 47722854929 (v0.1.58) took 143 s (ide-coverage's
-# gradle_init_script_configures_each_project); 10 minutes is 4.2× that.
-# The svn and ide-host integration overrides above match first and keep their 5 minutes.
+# A hung test used to hold the whole job until its timeout: 100 minutes on macOS, and 60 on Linux
+# when ide-agent's reconcile_interrupted_… hung in Fork CI run 48254586952 (#932). The slowest normal
+# tests: 143 s on macOS (run 47722854929, ide-coverage's gradle_init_script_configures_each_project)
+# and 180-240 s on a slow Windows runner (run 48240705917, ide-clip's fuzz_the_summary_… and ide-vcs's
+# random_histories_…); 10 minutes is 2.5× the slowest. With --retries 1 a hung test costs 20 minutes,
+# inside every job's limit. The svn and ide-host integration overrides above match first and keep
+# their 5 minutes.
 [[profile.default.overrides]]
-platform = 'cfg(target_os = "macos")'
 filter = 'all()'
 slow-timeout = { period = "60s", terminate-after = 10 }

@@ -166,10 +166,14 @@ export function codeSoftWraps(on: boolean, indent: boolean): Extension {
 }
 // One value per state, so reconfiguring to the same wraps is a no-op.
 const WRAPS: Extension = [EditorView.lineWrapping];
-// An inline-block inherits the line's negative `text-indent` and would draw its text left of
-// its box (diff word highlights, inlay hints); only the line itself hangs.
-const UNINDENTED_INLINES = EditorView.baseTheme({ ".cm-line *": { textIndent: "0" } });
-const WRAPS_INDENTED: Extension = [EditorView.lineWrapping, wrapIndent, hangsWrappedLines.of(true), UNINDENTED_INLINES];
+const WRAPS_INDENTED: Extension = [
+  EditorView.lineWrapping,
+  wrapIndent,
+  hangsWrappedLines.of(true),
+  // An inline-block inherits the line's negative `text-indent` and would draw its text left of
+  // its box (diff word highlights, inlay hints); only the line itself hangs.
+  EditorView.baseTheme({ ".cm-line *": { textIndent: "0" } }),
+];
 
 // --- whitespace ---------------------------------------------------------------
 

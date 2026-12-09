@@ -44,7 +44,6 @@ globs = [
   "src/features/vcs/CommitView*",
   "src/features/project-tree/contextMenu*",
   "src/features/project-tree/roots.test.ts",
-  "src/features/templates/__tests__/create.test.ts",
 ]
 
 [[topic]]
@@ -205,19 +204,8 @@ globs = [
 
 [[topic]]
 name = "Java 工具鏈"
-about = "jdtls JVM flags, Lombok wrapper detection, Java run command line."
+about = "Project JDK pin, Java run command line."
 globs = ["crates/ide-sdk/*", "crates/ide-run/*", "src/features/settings/languages/*"]
-
-[[topic]]
-name = "遠端開發相容"
-about = "Compatibility with older openidea-server versions."
-globs = [
-  "src-tauri/src/remote_dev.rs",
-  "src/platform/remote*",
-  "crates/ide-host/src/rpc.rs",
-  "crates/ide-host/tests/remote_channel_end.rs",
-  "crates/ide-jsonrpc/*",
-]
 
 [[topic]]
 name = "輸入法與文字欄位"
@@ -243,7 +231,7 @@ globs = [
 
 [[topic]]
 name = "Build、Run 與 Find"
-about = "Build output Find, console font loading, Find tool window."
+about = "Console font loading, Find tool window."
 globs = ["src/features/build/*", "src/features/run/*", "src/features/search/*", "src/features/build-tools/*"]
 
 [[topic]]

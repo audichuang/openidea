@@ -47,9 +47,10 @@ const plugin = ViewPlugin.fromClass(
   { decorations: (p) => p.decorations },
 );
 
-const customTagTheme = EditorView.baseTheme({
-  ".cm-customTagName, .cm-customTagName *": { color: "var(--syn-custom-tag, var(--syn-tag))" },
-});
-
 /** Colours component tag names in a template (the syntax highlighting's tag span inside included). */
-export const customTagNames = [plugin, customTagTheme];
+export const customTagNames = [
+  plugin,
+  EditorView.baseTheme({
+    ".cm-customTagName, .cm-customTagName *": { color: "var(--syn-custom-tag, var(--syn-tag))" },
+  }),
+];

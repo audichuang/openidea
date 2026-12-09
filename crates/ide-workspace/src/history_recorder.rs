@@ -135,7 +135,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    /// A batch whose history recording is still waiting (here on an IDE move)
+    /// A batch whose history recording is still waiting (here held busy)
     /// must not hold back the next batch's document reload.
     #[test]
     fn open_documents_reload_while_history_is_busy() {
@@ -171,7 +171,7 @@ mod tests {
         .unwrap();
         assert!(watcher.polling().is_none(), "requires real native watcher");
 
-        let moving = history.file_move_guard();
+        let moving = history.hold_busy();
         fs::write(&busy, "busy, changed").unwrap();
         let first = batches.recv_timeout(Duration::from_secs(5)).expect("first batch");
         assert!(first.contains(&busy), "{first:?}");
@@ -220,7 +220,7 @@ mod tests {
         let file = root.join("a.txt");
         let history = Arc::new(LocalHistory::open(&root.join(".history"), &root).unwrap());
         let recorder = ExternalChangeRecorder::new(history.clone(), 500);
-        let moving = history.file_move_guard();
+        let moving = history.hold_busy();
         fs::write(&file, "one").unwrap();
         recorder.record(std::slice::from_ref(&file), &[]);
         drop(moving);

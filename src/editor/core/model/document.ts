@@ -943,7 +943,7 @@ export class DocumentManager {
         (() => {}),
       this.backend.onEncoding?.((e) =>
         this.modelsOf(e.doc).forEach((m) =>
-          m.setMeta({ encoding: e.encoding, hasBom: e.hasBom, lineEnding: e.lineEnding ?? m.getMeta().lineEnding }),
+          m.setMeta({ encoding: e.encoding, hasBom: e.hasBom, lineEnding: e.lineEnding }),
         ),
       ) ?? (() => {}),
       this.backend.onReadOnly?.((e) => this.modelsOf(e.doc).forEach((m) => m.onBackendReadOnly(e.readOnly))) ??

@@ -895,7 +895,7 @@ fn external_reload_tells_the_editor_the_new_encoding_and_line_ending() {
             _ => None,
         })
         .collect();
-    assert_eq!(seen, [("utf-16le".to_owned(), true, Some("lf".to_owned()))]);
+    assert_eq!(seen, [("utf-16le".to_owned(), true, "lf".to_owned())]);
 
     // A reload that changes none of them stays quiet.
     fs::write(&path, ide_vfs::encode("a\nb\nc\n", "utf-16le", true).unwrap()).unwrap();
@@ -945,7 +945,7 @@ fn assert_reload_takes_the_line_separator(reload: impl Fn(&Fixture, &DocumentInf
             IdeEvent::DocEncoding { doc, line_ending, .. } if *doc == info.id => Some(line_ending.clone()),
             _ => None,
         });
-        assert_eq!(announced.flatten().as_deref(), Some(expected.name()), "{after:?}");
+        assert_eq!(announced.as_deref(), Some(expected.name()), "{after:?}");
         // Converting every line back is a change the user never made.
         f.docs.edit(info.id, snapshot.version, change(0, 0, "// ")).unwrap();
         f.docs.save(info.id).unwrap();
