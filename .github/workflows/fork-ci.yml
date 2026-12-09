@@ -650,6 +650,22 @@ jobs:
           path: playwright-report/
           retention-days: 7
 
+  # What a release waits for (.github/scripts/fork-ci-evidence.sh, FORK.md Release, #932): every job but
+  # the macOS Rust tests and E2E. `test` is not in needs, since its macOS leg would hold this job for
+  # an hour; the script reads the other legs and the macOS clippy step from the API. This job is there
+  # to show the jobs below all finished: a run that has only started lists few jobs, all of them green.
+  release-gate:
+    name: Fork CI release gate
+    if: ${{ always() && !startsWith(github.event.head_commit.message, 'auto-rebase lock') }}
+    needs: [scope, upstream-ci, precheck, clippy, server, plugins, deny, frontend-static, catalog, frontend-test]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          ! grep -Eq '"(failure|cancelled)"' <<< "$RESULTS"
+
   passed:
     name: Fork CI passed
     if: ${{ always() && !startsWith(github.event.head_commit.message, 'auto-rebase lock') }}
