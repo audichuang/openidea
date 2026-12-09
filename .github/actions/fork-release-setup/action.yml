@@ -41,11 +41,12 @@ runs:
     - uses: pnpm/action-setup@v4
       with: { version: 11 }
     # Why no pnpm cache on Windows: pnpm installs on the Dev Drive, so the store setup-node
-    # recorded on C: never exists and its post step fails the job.
+    # recorded on C: never exists and its post step fails the job. Not on the self-hosted runner
+    # either: its store is elsewhere, and the post step fails the same way.
     - uses: actions/setup-node@v4
       with:
         node-version: 22
-        cache: ${{ runner.os != 'Windows' && 'pnpm' || '' }}
+        cache: ${{ runner.os != 'Windows' && runner.environment != 'self-hosted' && 'pnpm' || '' }}
     - uses: dtolnay/rust-toolchain@stable
       with: { targets: "${{ inputs.target }}" }
     # The cargo registry only; target/ is in the rolling target cache below.
