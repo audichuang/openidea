@@ -37,19 +37,6 @@ pub async fn window_open_project(
     Ok(outcome)
 }
 
-/// [`window_open_project`] into a new tab of this window's group ("Open project in: New tab").
-#[desktop_command(trust = trusted)]
-#[tauri::command]
-#[specta::specta]
-pub async fn window_open_project_tab(
-    app: AppHandle,
-    window: WebviewWindow,
-    path: PathBuf,
-    files: Vec<PathBuf>,
-) -> IdeResult<OpenOutcome> {
-    window_open_project(app, window, path, true, files, true).await
-}
-
 /// Loose `files` opened from a window without a local project: a file inside a local project
 /// open in some window goes to that window, the others to the LightEdit window (this one,
 /// another, or a new one from a remote project window). Returns the files this window opens
@@ -1200,7 +1187,6 @@ ide_command::desktop_domain!(
     window_open_new_project,
     window_open_files,
     window_open_project,
-    window_open_project_tab,
     window_open_projects,
     window_open_remote,
     window_open_settings,

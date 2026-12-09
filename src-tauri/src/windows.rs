@@ -1508,9 +1508,17 @@ fn create_window_for(
     restoring: bool,
     tab_anchor: Option<&str>,
 ) -> IdeResult<WebviewWindow> {
-    // Only the user's choice ("Open project in: New tab") groups a new window; the macOS system
-    // tab preference does not.
-    let tab_target = if restoring { None } else { tab_anchor.and_then(|label| app.get_webview_window(label)) };
+    let explicit_tab = if restoring { None } else { tab_anchor.and_then(|label| app.get_webview_window(label)) };
+    #[cfg(target_os = "macos")]
+    let tab_target = if restoring {
+        None
+    } else if explicit_tab.is_some() {
+        explicit_tab
+    } else {
+        crate::macos::new_project_tab_target(app, &launch)?
+    };
+    #[cfg(not(target_os = "macos"))]
+    let tab_target = explicit_tab;
     // The label is free only until the window exists, so concurrent opens take turns.
     let creating = CREATING.lock();
     let windows = app.webview_windows();
