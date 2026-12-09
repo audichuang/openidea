@@ -45,6 +45,17 @@ export function blockOf(text: string, [from, to]: readonly [number, number]): st
     .join("");
 }
 
+type LegacyBlockHistorySummary = Omit<BlockHistorySummary, "rest"> & {
+  revisions: Omit<BlockRevisionSummary, "ranges">[];
+};
+
+function normalizeSummary(history: BlockHistorySummary | LegacyBlockHistorySummary): BlockHistorySummary {
+  if ("rest" in history) return history;
+  // Older fork servers include the prefetched rows in revisions and omit line ranges.
+  const { anchor, head, diffs, revisions } = history;
+  return { anchor, head, diffs, rest: revisions.slice(diffs.length).map((row) => ({ ...row, ranges: null })) };
+}
+
 /** The rows of the list: Local Changes when the block differs from HEAD, then the commits. */
 export function historyRows(history: BlockHistorySummary, current: string): HistoryRow[] {
   const rows: HistoryRow[] = [
@@ -135,7 +146,9 @@ export function SelectionHistoryEditor({ input }: { input: EditorInput }) {
             };
             return { history, hasHead: headLines !== null };
           }
-          const history = await call(commands.vcsBlockHistorySummary(request, data.path, data.text, data.lines));
+          const history = normalizeSummary(
+            await call(commands.vcsBlockHistorySummary(request, data.path, data.text, data.lines)),
+          );
           return { history, hasHead: history.anchor !== null };
         },
         ({ history, hasHead }) => {
@@ -385,7 +398,8 @@ export function SelectionHistoryEditor({ input }: { input: EditorInput }) {
             <T>History for Selection</T>
           </span>
           <span className={styles.range} title={range}>
-            {range}
+            <span className={styles.file}>{baseName(data.path)}</span>
+            {`:${from + 1}-${to + 1}`}
           </span>
         </div>
         {error ? (
