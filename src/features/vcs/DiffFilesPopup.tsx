@@ -10,13 +10,13 @@ import { create } from "zustand";
 import type { FileStatus } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { fileIconName, Icon, IconButton, Popup, Tree, showContextMenu, type PopupAnchor, type TreeHandle } from "@/ui";
+import { fileIconName, IconButton, Popup, Tree, showContextMenu, type PopupAnchor, type TreeHandle } from "@/ui";
 import { DEFAULT_LIST_NAME } from "./changelists";
 import { chainChangeTree, type ChainFile, type ChangeNode } from "./changes";
 import { useChangeModules } from "./changeModules";
 import { diffTitle, type DiffData } from "./diffInput";
 import { fileCount, KIND_COLOR, rootOf } from "./model";
-import { RepoColor } from "./RepoColor";
+import { RepoSwatch } from "./RepoSwatch";
 import { statusOf, useVcs } from "./store";
 import styles from "./DiffEditor.module.css";
 
@@ -207,18 +207,19 @@ export function DiffFilesPopup({
         getLabel={nodeLabel}
         getChildren={(n) => (n.type === "file" ? undefined : n.children)}
         isExpandable={(n) => n.type !== "file"}
-        renderIcon={(n) =>
-          n.repository ? (
-            <RepoColor root={n.repository} fallback={<Icon name="folder" size={16} />} />
-          ) : n.module ? (
-            <Icon name="module" size={16} />
-          ) : n.type === "group" ? null : (
-            <Icon name={n.type === "dir" ? "folder" : fileIconName(n.label, n.path ?? null)} size={16} />
-          )
+        getIcon={(n) =>
+          n.repository || n.type === "dir"
+            ? "folder"
+            : n.module
+              ? "module"
+              : n.type === "group"
+                ? undefined
+                : fileIconName(n.label, n.path ?? null)
         }
         getColor={(n) => (n.type === "file" && n.kind ? KIND_COLOR[n.kind] : undefined)}
         getDetail={(n) => (
           <span className={styles.filesPopupDetail}>
+            {n.repository && <RepoSwatch root={n.repository} />}
             {n.type === "file"
               ? n.detail
               : n.module && n.detail
