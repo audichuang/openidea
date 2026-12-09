@@ -195,4 +195,4 @@ Per `pr`'s hard rule: upstream `SECURITY.md` asks for a private advisory. The fo
 
 ## Evidence
 
-Keep drafts, A/B logs and screenshots in the main checkout under `.agent-work/<topic>/` (git-excluded, survives reboots), with a `TODO.md` saying where to resume. Upstream acceptance research: `.agent-work/upstream-prs/maintainer-acceptance.md`.
+Keep drafts, A/B logs and screenshots in the main checkout under `.agent-work/<topic>/` (git-excluded, survives reboots), with a `TODO.md` saying where to resume. Every count the body cites (runs per arm, samples per run, failing tests) must match a log saved there: Fable sent upstream PR 8961 back once for six counts that the logs did not show. Upstream acceptance research: `.agent-work/upstream-prs/maintainer-acceptance.md`.
