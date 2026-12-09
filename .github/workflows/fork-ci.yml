@@ -83,7 +83,7 @@ jobs:
       - uses: actions/checkout@v5
       - run: |
           # Port upstream's ci.yml edits into this file, then update the pin.
-          pin=7b40fe03bea45766e41dc2c6d716b3f54100b66a843dbfaf3a2ff7fdd45f348c
+          pin=27379176707a3d7c6b74cf9047242a2e7f1ebadd3e85d0cf9a01c64065b832f9
           sha=$(sha256sum .github/workflows/ci.yml | cut -d' ' -f1)
           [ "$sha" = "$pin" ] || { echo "::error::upstream ci.yml changed ($sha); port it into fork-ci.yml and update the pin"; exit 1; }
 
@@ -474,10 +474,10 @@ jobs:
       - run: cargo build --locked -p ide-host --bin openidea-server --target x86_64-unknown-linux-musl
       - run: target/x86_64-unknown-linux-musl/debug/openidea-server --version
 
-  # The plugin SDK, the official plugins and the test fixtures build in their own workspaces (the
-  # root excludes them), so the jobs above don't see them. Ported from upstream's ci.yml `plugins`.
+  # The plugin SDK and the test fixtures build in their own workspaces (the root excludes them),
+  # so the jobs above don't see them. Ported from upstream's ci.yml `plugins`.
   plugins:
-    name: Plugins (SDK, official, fixtures)
+    name: Plugins (SDK, fixtures)
     needs: scope
     if: needs.scope.outputs.rust == 'true'
     timeout-minutes: 30
@@ -498,7 +498,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for dir in sdk/rust/openidea-plugin plugins/official/*/ crates/ide-plugin/tests/fixtures/*/; do
+          for dir in sdk/rust/openidea-plugin crates/ide-plugin/tests/fixtures/*/; do
             [ -f "$dir/Cargo.toml" ] || continue
             echo "::group::$dir"
             cargo fmt --check --manifest-path "$dir/Cargo.toml"
@@ -507,26 +507,8 @@ jobs:
             cargo test --locked --manifest-path "$dir/Cargo.toml"
             echo "::endgroup::"
           done
-      - uses: pnpm/action-setup@v5
-        with: { version: 11 }
-      - uses: actions/setup-node@v5
-        with: { node-version: 22, package-manager-cache: false }
-      # Plugin web pages (`web-src/`, their own pnpm projects): typecheck and test.
-      - name: Web pages typecheck and test
-        shell: bash
-        run: |
-          set -euo pipefail
-          for dir in plugins/official/*/web-src/; do
-            [ -f "$dir/package.json" ] || continue
-            echo "::group::$dir"
-            pnpm --dir "$dir" install --frozen-lockfile --ignore-workspace
-            pnpm --dir "$dir" exec tsc --noEmit
-            pnpm --dir "$dir" test
-            echo "::endgroup::"
-          done
       # The host's tests run the checked-in components: they must be built from these sources.
-      # Web pages aren't checked in: this builds them and checks the result.
-      - name: Checked-in components are up to date, web pages build
+      - name: Checked-in components are up to date
         run: plugins/build.sh --check
 
   deny:
