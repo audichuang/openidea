@@ -17,6 +17,7 @@ import { isWebMode } from "./platform/webBridge";
 import { installMiddleClickPasteGuard, installWebKitClipboardGuard } from "./platform/webkitClipboard";
 import { installMacCmdInputGuard } from "./platform/webkitCmdInput";
 import { prefetchLazyComponents } from "./ui";
+import { installFullscreenEscapeGuard } from "./workbench/fullscreenEscape";
 import { installFullscreenDragGuard, installWindowDrag, trackFullscreen } from "./workbench/window-drag";
 
 export type Activate = () => void | (() => void);
@@ -77,6 +78,9 @@ export async function installCommonWindowBoot(): Promise<void> {
   }
   installFormFactor();
   installLongPressContextMenu();
+  // Every window can enter full screen. Installed here, before any feature's key handlers, so it
+  // wraps the Escape they see.
+  installFullscreenEscapeGuard();
   installPointerFocus();
   installLinkClicks();
   installImeKeyGuard();

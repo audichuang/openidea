@@ -1,67 +1,25 @@
 //! macOS project tabs: native window tab groups behind the page's own tab bar.
-use crate::windows::{Launch, WindowsState};
+use crate::windows::WindowsState;
 use ide_core::{IdeError, IdeResult};
-use ide_workspace::window_groups::{TabbingPreference, should_group_new_project};
 use objc2::{
     MainThreadMarker, msg_send,
     rc::Retained,
-    runtime::{AnyClass, AnyObject, Bool, Imp, Sel},
+    runtime::{AnyClass, AnyObject, Bool, Imp, ProtocolObject, Sel},
     sel,
 };
 use objc2_app_kit::{
     NSAnimationContext, NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindow,
-    NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWindowUserTabbingPreference,
+    NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask,
 };
-use objc2_foundation::{NSObjectProtocol, NSRange, NSRect};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol, NSRange, NSRect};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     ffi::CStr,
     sync::{OnceLock, mpsc::SyncSender},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager, WebviewWindow};
-
-fn tabbing_preference(app: &AppHandle) -> IdeResult<TabbingPreference> {
-    fn read(mtm: MainThreadMarker) -> TabbingPreference {
-        match NSWindow::userTabbingPreference(mtm) {
-            NSWindowUserTabbingPreference::Always => TabbingPreference::Always,
-            NSWindowUserTabbingPreference::InFullScreen => TabbingPreference::InFullScreen,
-            _ => TabbingPreference::Manually,
-        }
-    }
-    if let Some(mtm) = MainThreadMarker::new() {
-        return Ok(read(mtm));
-    }
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    app.run_on_main_thread(move || {
-        let _ = tx.send(read(MainThreadMarker::new().expect("AppKit main thread")));
-    })
-    .map_err(|e| IdeError::internal(e.to_string()))?;
-    rx.recv().map_err(|e| IdeError::internal(e.to_string()))
-}
-
-/// Capture before building the new window, which takes focus itself.
-pub fn new_project_tab_target(app: &AppHandle, launch: &Launch) -> IdeResult<Option<WebviewWindow>> {
-    let windows = app.webview_windows();
-    let active = windows
-        .values()
-        .find(|w| w.is_focused().unwrap_or(false))
-        .cloned()
-        .or_else(|| app.state::<WindowsState>().last_focused().and_then(|label| windows.get(&label).cloned()));
-    let active = active.and_then(|w| {
-        let label = crate::windows::auxiliary_parent(w.label()).unwrap_or(w.label());
-        windows.get(label).cloned()
-    });
-    let active = active.filter(|w| {
-        let host = app.state::<crate::state::AppState>();
-        host.project(w.label()).is_ok_and(|p| !p.light) || host.remote_dev.get(w.label()).is_some()
-    });
-    let fullscreen = active.as_ref().is_some_and(|w| w.is_fullscreen().unwrap_or(false));
-    let light_edit = launch.project.is_none() && launch.remote.is_none();
-    Ok(should_group_new_project(tabbing_preference(app)?, fullscreen, active.is_some(), light_edit)
-        .then_some(active)
-        .flatten())
-}
 
 /// Runs `f` on the main thread before returning, so it takes effect before what the caller does next.
 fn on_main<R: Send + 'static>(window: &WebviewWindow, f: impl FnOnce() -> R + Send + 'static) -> tauri::Result<R> {
@@ -112,6 +70,37 @@ fn same_group(a: &NSWindow, b: &NSWindow) -> bool {
     match (a.tabGroup(), b.tabGroup()) {
         (Some(a), Some(b)) => Retained::as_ptr(&a) == Retained::as_ptr(&b),
         _ => false,
+    }
+}
+
+/// Why `members` outside `anchor`'s tab group cannot join it now. Moving a window between tab groups
+/// while either is in a fullscreen transition, or the window is in a fullscreen Space of its own,
+/// makes `addTabbedWindow` raise an Objective-C exception, which aborts the app. Main thread only.
+fn tab_join_blocked(members: &[WebviewWindow], anchor: &WebviewWindow) -> Option<&'static str> {
+    let anchor = native(anchor)?;
+    let joining: Vec<_> =
+        members.iter().filter_map(native).filter(|w| !std::ptr::eq(*w, anchor) && !same_group(anchor, w)).collect();
+    ide_workspace::window_groups::tab_join_blocker(
+        group_moving(anchor),
+        joining.iter().map(|w| (in_fullscreen_space(w), group_moving(w))),
+    )
+}
+
+/// Waits until `members` can join `anchor`'s tab group (see [`tab_join_blocked`]), at most
+/// [`TRANSITION_WAIT`]; on the main thread, where transitions progress, it cannot wait.
+pub fn wait_until_tabbable(members: Vec<WebviewWindow>, anchor: &WebviewWindow) -> IdeResult<()> {
+    let deadline = Instant::now() + TRANSITION_WAIT;
+    loop {
+        let (joining, target) = (members.clone(), anchor.clone());
+        let blocked = on_main(anchor, move || tab_join_blocked(&joining, &target))
+            .map_err(|e| IdeError::internal(e.to_string()))?;
+        match blocked {
+            None => return Ok(()),
+            Some(why) if MainThreadMarker::new().is_some() || Instant::now() >= deadline => {
+                return Err(IdeError::invalid(why));
+            }
+            Some(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
     }
 }
 
@@ -235,6 +224,19 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
         );
         return false;
     };
+    // A tab joining a fullscreen group makes AppKit size every hidden tab to the screen. tao takes
+    // a tab that enters full screen at that size for a zoomed window and zooms it once the group
+    // leaves full screen, so the group came back filling the screen: keep their windowed frames.
+    let windowed: Vec<_> = if in_fullscreen_space(anchor_window) {
+        members
+            .iter()
+            .filter_map(native)
+            .filter(|w| !w.styleMask().contains(NSWindowStyleMask::FullScreen))
+            .map(|w| (w, w.frame()))
+            .collect()
+    } else {
+        Vec::new()
+    };
     without_animation(|| {
         // Joining into a new tab's desktop window would take the existing group out of full screen.
         for member in members.iter().filter(|m| m.label() != anchor.label()) {
@@ -243,6 +245,9 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
             {
                 anchor_window.addTabbedWindow_ordered(window, NSWindowOrderingMode::Above);
             }
+        }
+        for (window, frame) in windowed {
+            window.setFrame_display(frame, false);
         }
         if let Some(group) = shown.tabGroup()
             && group
@@ -282,23 +287,23 @@ fn complete_pending_tab_switch(
     pending.finish(|webview| set_window_occlusion_detection_enabled(webview, true));
 }
 
-/// Adds `members` to the existing anchor's native tab group and shows `selected`.
+/// Adds `members` to the existing anchor's native tab group and shows `selected`; refused while a
+/// member cannot join it ([`tab_join_blocked`]).
 ///
 /// Background project tabs keep their web views attached. Before showing an occluded tab,
 /// give WebKit a bounded wait to present its next frame at the incoming window size.
-pub fn sync_tab_group(
-    members: Vec<WebviewWindow>,
-    anchor: &WebviewWindow,
-    selected: &WebviewWindow,
-) -> tauri::Result<()> {
+pub fn sync_tab_group(members: Vec<WebviewWindow>, anchor: &WebviewWindow, selected: &WebviewWindow) -> IdeResult<()> {
     let anchor = anchor.clone();
     let target = selected.clone();
     if MainThreadMarker::new().is_some() {
         cancel_pending_tab_switch();
+        if let Some(why) = tab_join_blocked(&members, &anchor) {
+            return Err(IdeError::invalid(why));
+        }
         if switch_tab_group_now(&members, &anchor, &target) {
             return Ok(());
         }
-        return Err(tauri::Error::WindowNotFound);
+        return Err(IdeError::not_found("Window closed"));
     }
 
     let members_for_setup = members.clone();
@@ -306,12 +311,15 @@ pub fn sync_tab_group(
     let target_for_setup = target.clone();
     let outcome = on_main(selected, move || {
         cancel_pending_tab_switch();
+        if let Some(why) = tab_join_blocked(&members_for_setup, &anchor_for_setup) {
+            return Err(IdeError::invalid(why));
+        }
         let Some(shown) = native(&target_for_setup) else {
             tracing::debug!(
                 target = target_for_setup.label(),
                 "cannot sync native tab group without the target window"
             );
-            return PrewarmOutcome::MissingNative;
+            return Ok(PrewarmOutcome::MissingNative);
         };
         let Some(anchor_window) = native(&anchor_for_setup) else {
             tracing::debug!(
@@ -319,7 +327,7 @@ pub fn sync_tab_group(
                 target = target_for_setup.label(),
                 "cannot sync native tab group without the anchor window"
             );
-            return PrewarmOutcome::MissingNative;
+            return Ok(PrewarmOutcome::MissingNative);
         };
         let all_grouped = members_for_setup.iter().all(|m| native(m).is_some_and(|w| same_group(anchor_window, w)));
         let occluded = !shown.occlusionState().contains(NSWindowOcclusionState::Visible);
@@ -355,26 +363,28 @@ pub fn sync_tab_group(
                 unsafe {
                     let _: () = msg_send![&*webview, _doAfterNextPresentationUpdate: &*block];
                 }
-                return PrewarmOutcome::Waiting { generation, rx: done_rx };
+                return Ok(PrewarmOutcome::Waiting { generation, rx: done_rx });
             }
         }
 
         if switch_tab_group_now(&members_for_setup, &anchor_for_setup, &target_for_setup) {
-            PrewarmOutcome::Switched
+            Ok(PrewarmOutcome::Switched)
         } else {
-            PrewarmOutcome::MissingNative
+            Ok(PrewarmOutcome::MissingNative)
         }
-    })?;
+    })
+    .map_err(|e| IdeError::internal(e.to_string()))??;
 
     if matches!(&outcome, PrewarmOutcome::MissingNative) {
-        return Err(tauri::Error::WindowNotFound);
+        return Err(IdeError::not_found("Window closed"));
     }
     if let PrewarmOutcome::Waiting { generation, rx } = outcome
         && rx.recv_timeout(TAB_PREWARM_TIMEOUT).is_err()
     {
         on_main(selected, move || {
             complete_pending_tab_switch(generation, &members, &anchor, &target);
-        })?;
+        })
+        .map_err(|e| IdeError::internal(e.to_string()))?;
     }
     Ok(())
 }
@@ -445,6 +455,123 @@ pub fn hide_tab_bar(window: &NSWindow) {
             }
         }
     });
+}
+
+/// Fullscreen transitions by `NSWindow` address: when the last one started, and when it ended
+/// (`None` while running). AppKit animates them with a snapshot window, so neither the window's
+/// frame nor its fullscreen style shows one in progress; only the will/did notifications do.
+#[derive(Clone, Copy)]
+struct Transition {
+    started: std::time::Instant,
+    ended: Option<std::time::Instant>,
+}
+
+thread_local! {
+    static TRANSITIONS: RefCell<HashMap<usize, Transition>> = RefCell::default();
+    static TRANSITION_OBSERVERS: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// After a transition has ended AppKit still settles the window (moving a tab out of a group in
+/// `DidExitFullScreen` raises NSInternalInconsistencyException). A transition still running after
+/// `STUCK` is taken as over: its window may have closed without an end notification.
+const SETTLE: Duration = Duration::from_millis(300);
+const STUCK: Duration = Duration::from_secs(5);
+/// Longest a window counts as in a fullscreen transition (`in_fullscreen_transition`).
+pub const TRANSITION_WAIT: Duration = STUCK.saturating_add(SETTLE);
+
+/// Starts tracking every window's fullscreen transitions (main thread, once at startup).
+pub fn observe_fullscreen_transitions(_mtm: MainThreadMarker) {
+    let names = unsafe {
+        [
+            (objc2_app_kit::NSWindowWillEnterFullScreenNotification, false),
+            (objc2_app_kit::NSWindowDidEnterFullScreenNotification, true),
+            (objc2_app_kit::NSWindowWillExitFullScreenNotification, false),
+            (objc2_app_kit::NSWindowDidExitFullScreenNotification, true),
+        ]
+    };
+    for (name, ends) in names {
+        let block = block2::RcBlock::new(move |notification: std::ptr::NonNull<NSNotification>| {
+            let Some(window) = (unsafe { notification.as_ref() }).object() else { return };
+            let key = Retained::as_ptr(&window) as usize;
+            let now = std::time::Instant::now();
+            TRANSITIONS.with_borrow_mut(|transitions| {
+                if ends {
+                    let started = transitions.get(&key).map_or(now, |t| t.started);
+                    transitions.insert(key, Transition { started, ended: Some(now) });
+                } else {
+                    transitions.insert(key, Transition { started: now, ended: None });
+                }
+            });
+        });
+        let observer = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(name),
+                None,
+                None,
+                &block,
+            )
+        };
+        TRANSITION_OBSERVERS.with_borrow_mut(|observers| observers.push(observer));
+    }
+}
+
+fn in_fullscreen_transition(window: &NSWindow) -> bool {
+    let key = window as *const NSWindow as usize;
+    TRANSITIONS.with_borrow(|transitions| match transitions.get(&key) {
+        Some(Transition { ended: Some(ended), .. }) => ended.elapsed() < SETTLE,
+        Some(Transition { started, ended: None }) => started.elapsed() < STUCK,
+        None => false,
+    })
+}
+
+/// Whether `window` is entering or leaving fullscreen.
+pub fn fullscreen_transition(window: &WebviewWindow) -> bool {
+    let target = window.clone();
+    on_main(window, move || native(&target).is_some_and(in_fullscreen_transition)).unwrap_or(false)
+}
+
+/// Whether `window`, or the tab its group shows, is entering or leaving fullscreen. Main thread
+/// only.
+pub fn group_in_fullscreen_transition(window: &WebviewWindow) -> bool {
+    native(window).is_some_and(group_moving)
+}
+
+fn group_moving(window: &NSWindow) -> bool {
+    in_fullscreen_transition(window)
+        || window.tabGroup().and_then(|g| g.selectedWindow()).is_some_and(|w| in_fullscreen_transition(&w))
+}
+
+/// The labels of the other windows in `window`'s tab group. Main thread only.
+pub fn tab_mates(app: &AppHandle, window: &WebviewWindow) -> Vec<String> {
+    let Some(group) = native(window).and_then(|native| native.tabGroup()) else { return Vec::new() };
+    let tabs = group.windows();
+    app.webview_windows()
+        .into_values()
+        .filter(|w| w.label() != window.label())
+        .filter(|w| native(w).is_some_and(|n| tabs.iter().any(|t| std::ptr::eq(&*t, n))))
+        .map(|w| w.label().to_owned())
+        .collect()
+}
+
+/// A tab shares its group's Space, which the selected tab's fullscreen style tells: a hidden tab
+/// that has been shown keeps that style after the group shows another tab, even out of full screen.
+fn in_fullscreen_space(window: &NSWindow) -> bool {
+    let fullscreen = |w: &NSWindow| w.styleMask().contains(NSWindowStyleMask::FullScreen);
+    window.tabGroup().and_then(|g| g.selectedWindow()).map_or_else(|| fullscreen(window), |w| fullscreen(&w))
+}
+
+/// Whether `window` is in a fullscreen Space, itself or as a tab of a fullscreen group. Main
+/// thread only.
+pub fn in_fullscreen(window: &WebviewWindow) -> bool {
+    native(window).is_some_and(in_fullscreen_space)
+}
+
+/// Which of `windows` are in a fullscreen Space (see [`in_fullscreen`]), from any thread.
+pub fn in_fullscreen_any_thread(windows: Vec<WebviewWindow>) -> Vec<bool> {
+    let Some(first) = windows.first().cloned() else { return Vec::new() };
+    let count = windows.len();
+    on_main(&first, move || windows.iter().map(in_fullscreen).collect()).unwrap_or_else(|_| vec![false; count])
 }
 
 type ShouldTerminate = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> usize;
@@ -662,6 +789,30 @@ pub fn install_webview_key_handlers(window: &WebviewWindow) {
         }
     });
 }
+
+/// Escape that reaches the window itself (its own first responder: no click in the page yet after
+/// entering full screen) arrives as `cancelOperation:`, on which NSWindow leaves full screen. The
+/// IDE's windows answer it with nothing; View › Appearance › Toggle Full Screen (⌃⌘F) leaves it.
+/// Escape the page leaves unhandled is kept by `fullscreenEscape.ts`.
+pub fn keep_full_screen_on_escape() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let Some(class) = AnyClass::get(c"TaoWindow") else {
+            tracing::warn!("no TaoWindow class: Escape leaves full screen");
+            return;
+        };
+        let imp: Imp = std::mem::transmute(ignore_cancel_operation as CancelOperation);
+        let class = class as *const AnyClass as *mut AnyClass;
+        let added = objc2::ffi::class_addMethod(class, objc2::sel!(cancelOperation:), imp, c"v@:@".as_ptr());
+        if !added.as_bool() {
+            tracing::warn!("could not handle cancelOperation:");
+        }
+    });
+}
+
+type CancelOperation = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
+
+unsafe extern "C-unwind" fn ignore_cancel_operation(_this: *mut AnyObject, _selector: Sel, _sender: *mut AnyObject) {}
 
 /// Whether AppKit is handling a key press right now. A menu item performed at this point
 /// was chosen by its key equivalent: a click, arrow keys plus Return and accessibility
