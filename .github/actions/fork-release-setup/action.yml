@@ -10,6 +10,9 @@ inputs:
   save-cache:
     description: Whether to save the cargo registry cache (develop candidate builds only).
     default: "false"
+  restore-target:
+    description: Whether to restore the rolling target/ cache (not on the self-hosted runner).
+    default: "true"
 runs:
   using: composite
   steps:
@@ -55,7 +58,8 @@ runs:
         save-if: ${{ inputs.save-cache }}
     # Whole target/, rolled forward by every develop candidate build. A tag run can read caches
     # saved on the default branch, so a release rebuilds only what changed since that candidate.
-    - uses: ./.github/actions/target-cache
+    - if: inputs.restore-target == 'true'
+      uses: ./.github/actions/target-cache
       with:
         mode: restore
         name: release-${{ inputs.target }}

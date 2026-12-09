@@ -159,7 +159,9 @@ jobs:
         include:
           - { name: macOS arm64, os: macos-latest, target: aarch64-apple-darwin, bundles: "app,dmg" }
           - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, bundles: nsis }
-    runs-on: ${{ matrix.os }}
+    # FORK_MACOS_RELEASE_RUNNER (a JSON label list) builds macOS on the self-hosted MacBook Pro runner
+    # (FORK.md Release): hosted macOS runners are scarce and took 88 min on v0.1.59-fork.1.
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.FORK_MACOS_RELEASE_RUNNER && fromJSON(vars.FORK_MACOS_RELEASE_RUNNER) || matrix.os }}
     timeout-minutes: 120
     # actions: write to delete superseded target caches (develop candidates).
     permissions:
@@ -170,15 +172,20 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       MODE: ${{ needs.plan.outputs.mode }}
     steps:
+      # Self-hosted keeps its untracked target/ between builds instead of restoring a hosted cache,
+      # whose absolute paths it cannot reuse.
       - uses: actions/checkout@v4
-        with: { persist-credentials: false }
+        with:
+          persist-credentials: false
+          clean: ${{ runner.environment != 'self-hosted' }}
       # Restores the caches the newest develop candidate saved; only develop candidates save (a
       # tag- or branch-scoped cache is readable only from that ref, and a dispatch on a rebase
       # branch would fill the cache quota with entries nothing restores).
       - uses: ./.github/actions/fork-release-setup
         with:
           target: ${{ matrix.target }}
-          save-cache: ${{ needs.plan.outputs.mode == 'candidate' && github.ref == 'refs/heads/develop' }}
+          save-cache: ${{ needs.plan.outputs.mode == 'candidate' && github.ref == 'refs/heads/develop' && runner.environment != 'self-hosted' }}
+          restore-target: ${{ runner.environment != 'self-hosted' }}
 
       # tauri reads the notarization key from a file path.
       - name: Stage the notarization API key
@@ -209,7 +216,8 @@ jobs:
           rm -f target/cargo-timings/cargo-timing.html
           config=$(jq -cn --arg v "$VERSION" --arg k "$UPDATER_PUBKEY" --arg e "$UPDATER_ENDPOINT" \
             '{version: $v, bundle: {createUpdaterArtifacts: true}, plugins: {updater: {pubkey: $k, endpoints: [$e]}}}')
-          if [ "$RUNNER_OS" = macOS ]; then
+          # Why only hosted: the serializing wrapper is for the 3-core hosted runner (#622).
+          if [ "$RUNNER_OS" = macOS ] && [ "$RUNNER_ENVIRONMENT" != self-hosted ]; then
             export RUSTC_WRAPPER="$PWD/.github/scripts/fork-rustc-serialize.sh"
             sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string
             # Keep samples in the job log even if Cargo never writes a completed timing report.
@@ -266,7 +274,7 @@ jobs:
           path: ${{ env.WORK }}/target/cargo-timings/cargo-timing.html
           retention-days: 14
           if-no-files-found: warn
-      - if: env.MODE == 'candidate' && !cancelled()
+      - if: env.MODE == 'candidate' && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/target-cache
         with:
           mode: save
