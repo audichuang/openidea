@@ -199,3 +199,13 @@ fn ignoring_a_commit_refreshes_the_cached_blame_of_the_same_repository() {
     repo.ignore_blame_revision(&second).unwrap();
     assert_eq!(commits(&repo, &file), vec![first.clone(), first]);
 }
+
+// fork: the padded-value case of the fork's own config_file test, on upstream's config_file.
+#[test]
+fn a_configured_list_named_with_surrounding_spaces_is_the_trimmed_worktree_path() {
+    let (fx, _, second) = reformatted_file();
+    fx.git(&["config", "--local", "blame.ignoreRevsFile", " custom-revs "]);
+    fx.repo().ignore_blame_revision(&second).unwrap();
+    assert_eq!(std::fs::read_to_string(fx.path("custom-revs")).unwrap(), format!("{second}\n"));
+    assert!(!fx.path(".git-blame-ignore-revs").exists());
+}
