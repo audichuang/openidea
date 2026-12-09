@@ -4,7 +4,7 @@ import { attachDocument } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import { _resetLanguages } from "./cm/languages";
 import { ipcBackend, type MemoryBackend } from "./backend";
-import { activateEmbeddedDocuments, installEmbeddedDocumentHost } from "./embeddedDocuments";
+import { activateEmbeddedDocuments, installEmbeddedDocumentHost, isNotSaved } from "./embeddedDocuments";
 import { DocumentManager } from "./model/document";
 
 const tauri = vi.hoisted(() => ({
@@ -179,5 +179,31 @@ it("keeps the documents when the project window does not take them", async () =>
     writable.release();
     stop();
     await release();
+  }
+});
+
+it("rejects Save while a document whose file changed on disk stays unsaved, so a closing window keeps it", async () => {
+  _resetLanguages();
+  const documents = activateEmbeddedDocuments();
+  const backend = ipcBackend as MemoryBackend;
+  const autosave = backend.autosave;
+  const doc = await attachDocument("/p/a.txt");
+  const view = new EditorView({ doc: doc.text(), extensions: [doc.extension] });
+  try {
+    view.dispatch({ changes: { from: 0, insert: "mine " } });
+    backend.autosave = vi.fn(async () => false);
+    const refused = await documents.save().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(isNotSaved(refused)).toBe(true);
+    expect(String(refused)).toContain("/p/a.txt");
+    expect(documents.dirty()).toBe(true);
+    expect(backend.files.get("/p/a.txt")).not.toContain("mine");
+  } finally {
+    backend.autosave = autosave;
+    view.destroy();
+    doc.release();
+    await documents.dispose();
   }
 });

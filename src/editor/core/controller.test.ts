@@ -3,6 +3,7 @@ import { EditorSelection } from "@codemirror/state";
 import { getCM, Vim } from "@replit/codemirror-vim";
 import { EditorController, fileKey, openFilePaths, useEditorStatus, useTabErrors, useTabs } from "./controller";
 import { createMemoryBackend } from "./backend";
+import { forkDiskConflict } from "./forkDiskConflict";
 import { findTab, initialTabsState } from "./model/tabs";
 import { useDocMeta } from "./model/document";
 import { storeSession } from "./model/session";
@@ -124,6 +125,7 @@ describe("restoring an editor session", () => {
 
 describe("EditorController disk conflict notification", () => {
   afterEach(() => {
+    forkDiskConflict.upstream = false;
     vi.restoreAllMocks();
   });
 
@@ -143,6 +145,8 @@ describe("EditorController disk conflict notification", () => {
   }
 
   it("offers Load Changes from Disk for a changed file", () => {
+    // fork: the button sits behind forkDiskConflict.upstream (#441); diskConflict.fork.test.ts covers the default.
+    forkDiskConflict.upstream = true;
     const n = conflict(false);
     expect(n.title).toBe("a.ts changed on disk");
     expect(n.actions.map((a) => a.label)).toContain("Load Changes from Disk");
