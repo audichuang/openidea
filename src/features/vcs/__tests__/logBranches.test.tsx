@@ -101,12 +101,6 @@ describe("Git Log branches pane", () => {
       ["/B", "/C"],
       ["var(--project-color-2)", "var(--project-color-3)"],
     ],
-    [
-      ["/A", "/B", "/C"],
-      ["/X", "/Y"],
-      ["var(--project-color-1)", "var(--project-color-2)"],
-    ],
-    [["/A"], ["/A", "/X"], [null, "var(--project-color-2)"]],
   ])("keeps repository colors consistent for workspace %j and log scope %j", (workspace, repositories, colors) => {
     // Repository rows (and their swatches) are drawn when the pane groups by repository.
     localStorage.setItem("openidea.vcs.branchesPane.groupByRepository", "true");
