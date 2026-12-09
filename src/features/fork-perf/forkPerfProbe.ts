@@ -8,8 +8,8 @@ import { docBackend, type MemoryBackend } from "@/editor/core/backend";
 import type { Branch, ChangedFile, Commit, FileMatches, LogQuery, SearchQuery, SearchSummary } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { nextRequestId } from "@/platform/ipc";
-import { editorService } from "./contributions";
-import { gitGraphBridge, provideGitGraphBridge, type GitGraphBridge } from "./gitGraphBridge";
+import { editorService } from "@/workbench/contributions";
+import { gitGraphBridge, provideGitGraphBridge, type GitGraphBridge } from "@/workbench/gitGraphBridge";
 
 export interface ForkPerfProbe {
   /**

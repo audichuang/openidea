@@ -15,7 +15,7 @@ import type { Commit, CompletionItem, CompletionKind, LogQuery } from "@/binding
 import { openProject } from "@/platform/project";
 import { setInvokeRoute } from "@/platform/tauriCore";
 import { editorService } from "./contributions";
-import { installForkPerfProbe, setFakeLog, type ForkPerfProbe } from "./forkPerfProbe";
+import { installForkPerfProbe, setFakeLog, type ForkPerfProbe } from "@/features/fork-perf/forkPerfProbe";
 
 export interface PerfProbe extends ForkPerfProbe {
   /** Seeds file contents for the in-memory document backend (plain-browser mode). */
