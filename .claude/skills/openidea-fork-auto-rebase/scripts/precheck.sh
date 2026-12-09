@@ -37,6 +37,8 @@ release_failed_past() {
   rel=$(gh run list -R audichuang/openidea --workflow fork-release.yml --branch "$last" --json status,conclusion --jq '.[0] // empty | "\(.status) \(.conclusion)"') || skip "gh run list failed"
   [ "$rel" = "completed failure" ] || return 0
   ci=$(gh run list -R audichuang/openidea --workflow fork-ci.yml --branch develop --commit "$tip" --json status,conclusion --jq '.[0] // empty | "\(.status) \(.conclusion)"') || skip "gh run list failed"
+  # shortcut: the whole run's conclusion, stricter than fork-ci-evidence.sh (#932): a develop run red only on
+  # the macOS tests or E2E keeps this backstop waiting. Call the script here if that ever strands a release.
   [ "$ci" = "completed success" ] || return 0
   echo "release failed: $last failed and develop moved past it to ${tip:0:9} with green Fork CI"
   exit 0
