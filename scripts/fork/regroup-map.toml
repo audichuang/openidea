@@ -131,8 +131,8 @@ globs = [
 ]
 
 [[topic]]
-name = "#291 存檔防護"
-about = "Guarded saves: disk conflict, byte comparison with disk, autosave of detached editors."
+name = "文件別名與存檔修正"
+about = "What is left after the #291 save guard was dropped (2026-12-09): one document under several path spellings, a released document's autosave waiting for typing still in flight, the comparison windows' close check for text typed during their last save, and Open in New Window keeping a file changed on disk. Also carries upstream PR 9081 in controller.ts (drop it once upstream has it, FORK.md). Other fork changes in these files: CombinedDiff, status items."
 globs = [
   "src/editor/core/backend*",
   "src/editor/core/controller*",
