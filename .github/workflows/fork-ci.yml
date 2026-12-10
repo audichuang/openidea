@@ -626,7 +626,9 @@ jobs:
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       # Why grep-invert (#813): two fork-environment tests. On every shard because Playwright filters before sharding.
-      - run: pnpm e2e --shard=${{ matrix.shard }}/5 --grep-invert "keymapLayout\.spec\.ts Keymap fits a narrow Settings pane and keeps shortcut editing reachable|mainToolbarLayout\.spec\.ts the main toolbar compresses long labels before a short branch name"
+      # The other four also fail in upstream's own E2E on bases with f3c63bc1e (l0ng-ai/openidea runs 48469792143,
+      # 48444923660; #953); excluded by full name until a rebase brings upstream's fix.
+      - run: pnpm e2e --shard=${{ matrix.shard }}/5 --grep-invert "keymapLayout\.spec\.ts Keymap fits a narrow Settings pane and keeps shortcut editing reachable|mainToolbarLayout\.spec\.ts the main toolbar compresses long labels before a short branch name|notificationSettingsLayout\.spec\.ts notification group controls stay inside narrow settings|agentMarkdown\.spec\.ts keeps latest reply actions visible and quotes into the draft without shifting content|editor\.spec\.ts dragging the source scrollbar across the Markdown divider keeps the arrow and pane width|editor\.spec\.ts dragging the Markdown split divider resizes and reflows editor and preview content, keeps the ratio, and resets on double-click"
         env:
           HOME: /root
       - uses: actions/upload-artifact@v6
