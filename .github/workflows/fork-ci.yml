@@ -57,25 +57,7 @@ jobs:
           if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "rust=true" >> "$GITHUB_OUTPUT"; echo "web=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          rust=false web=false
-          while IFS= read -r f; do
-            case "$f" in
-              # Never reaches the app or a test: agent docs, fork rules, the auto-rebase skill.
-              # The release workflow only runs on a fork tag; CI cannot exercise it.
-              *.md|docs/*|LICENSE|NOTICE|.claude/*|scripts/fork/*|.github/workflows/fork-release.yml|.github/actions/fork-release-setup/*) ;;
-              # The crate manifests are read by a frontend test too (scripts/smoke-paths.test.ts, upstream's ci.yml).
-              Cargo.toml|crates/*/Cargo.toml) rust=true; web=true ;;
-              # scripts/theme/theme.test.ts reads the plugin CLI's theme template (upstream's ci.yml read_by_web).
-              crates/ide-host/src/bin/openidea-plugin/theme-template/*) rust=true; web=true ;;
-              crates/*|src-tauri/*|Cargo.lock|deny.toml|rustfmt.toml|wit/*) rust=true ;;
-              # src/bindings.ts is generated from Rust: a change there needs the bindings check too.
-              src/bindings.ts) rust=true; web=true ;;
-              src/*|e2e/*|public/*|perf/*|index.html|vite.config.ts|playwright.config.ts|knip.ts|tsconfig*.json) web=true ;;
-              *) rust=true; web=true ;;
-            esac
-          done < <(git diff --name-only "$BASE...$GITHUB_SHA")
-          echo "rust=$rust web=$web"
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"; echo "web=$web" >> "$GITHUB_OUTPUT"
+          git diff --name-only "$BASE...$GITHUB_SHA" | bash .github/scripts/fork-ci-scope.sh | tee -a "$GITHUB_OUTPUT"
 
   upstream-ci:
     name: Upstream ci.yml unchanged
@@ -100,6 +82,7 @@ jobs:
       - run: bash .github/scripts/fork-ci-evidence.test.sh
         if: hashFiles('.github/scripts/fork-ci-evidence.test.sh') != ''
       - run: node --test .github/scripts/nextest-flaky.test.mjs
+      - run: bash .github/scripts/fork-ci-scope.test.sh
       - run: bash .github/scripts/fork-release-reuse.test.sh
         if: hashFiles('.github/scripts/fork-release-reuse.test.sh') != ''
       # The Rust jobs build with current stable; test the cache script against the same Cargo layout.
