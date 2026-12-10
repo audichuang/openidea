@@ -812,8 +812,10 @@ const CommitMessageList = memo(function CommitMessageList({
   useEffect(() => {
     const scrollEl = scrollRef.current;
     if (!scrollEl) return;
+    // A detached tool window portals this list into its own document.
+    const doc = scrollEl.ownerDocument;
     const syncSelection = () => {
-      const sel = window.getSelection();
+      const sel = doc.getSelection();
       if (!sel || sel.isCollapsed || !scrollEl.contains(sel.anchorNode) || !scrollEl.contains(sel.focusNode)) {
         allSelectedRangeRef.current = null;
         if (!draggingRef.current) setPinned((prev) => (prev === null ? prev : null));
@@ -853,12 +855,12 @@ const CommitMessageList = memo(function CommitMessageList({
       syncSelection();
     };
     scrollEl.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("mouseup", onMouseUp);
-    document.addEventListener("selectionchange", syncSelection);
+    doc.addEventListener("mouseup", onMouseUp);
+    doc.addEventListener("selectionchange", syncSelection);
     return () => {
       scrollEl.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("mouseup", onMouseUp);
-      document.removeEventListener("selectionchange", syncSelection);
+      doc.removeEventListener("mouseup", onMouseUp);
+      doc.removeEventListener("selectionchange", syncSelection);
     };
   }, []);
 
@@ -885,7 +887,7 @@ const CommitMessageList = memo(function CommitMessageList({
   });
 
   const selectedRangeText = useCallback(
-    (selection: Selection | null = window.getSelection()): string | null => {
+    (selection: Selection | null = (scrollRef.current?.ownerDocument ?? document).getSelection()): string | null => {
       const scrollEl = scrollRef.current;
       const listEl = listRef.current;
       if (!scrollEl || !listEl || !commits.length) return null;
@@ -897,7 +899,7 @@ const CommitMessageList = memo(function CommitMessageList({
 
   const selectAll = useCallback(() => {
     const scrollEl = scrollRef.current;
-    const selection = window.getSelection();
+    const selection = scrollEl?.ownerDocument.getSelection() ?? null;
     if (!scrollEl || !selection || !commits.length) return;
     setPinned(null);
     // Select scrollEl's children (wrapping listRef) so scrolling virtualized rows never collapses the range.
@@ -908,14 +910,15 @@ const CommitMessageList = memo(function CommitMessageList({
   // Edit › Select All (the native menu role on macOS, execCommand elsewhere) asks the body with
   // `selectstart` before selecting the whole window; with the list focused, select the list instead.
   useEffect(() => {
+    const doc = scrollRef.current?.ownerDocument ?? document;
     const onSelectStart = (e: Event) => {
       const scrollEl = scrollRef.current;
-      if (e.target !== document.body || !scrollEl || !scrollEl.contains(document.activeElement)) return;
+      if (e.target !== doc.body || !scrollEl || !scrollEl.contains(doc.activeElement)) return;
       e.preventDefault();
       selectAll();
     };
-    document.addEventListener("selectstart", onSelectStart, true);
-    return () => document.removeEventListener("selectstart", onSelectStart, true);
+    doc.addEventListener("selectstart", onSelectStart, true);
+    return () => doc.removeEventListener("selectstart", onSelectStart, true);
   }, [selectAll]);
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -941,7 +944,7 @@ const CommitMessageList = memo(function CommitMessageList({
     const listEl = listRef.current;
     if (!scrollEl || !listEl || !commits.length) return;
     const range = selectedCommitRange(
-      window.getSelection(),
+      scrollEl.ownerDocument.getSelection(),
       scrollEl,
       listEl,
       commits.length,

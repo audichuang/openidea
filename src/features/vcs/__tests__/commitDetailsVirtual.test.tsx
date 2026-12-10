@@ -508,6 +508,36 @@ describe("CommitDetails multi-selection virtualization", () => {
     expect(text.split("\n\n")).toHaveLength(2_000);
   });
 
+  it("copies all 2,000 commits from a detached tool window's own document", () => {
+    const frame = document.createElement("iframe");
+    document.body.appendChild(frame);
+    try {
+      const doc = frame.contentDocument!;
+      // The virtualizer measures with the document's own window; jsdom's iframe has no ResizeObserver.
+      Object.assign(frame.contentWindow!, { ResizeObserver: window.ResizeObserver });
+      const commits = makeCommits(2_000);
+      const keys = commits.map(commitKey);
+      useGitLog.setState({ commits, selected: keys[0]!, selection: keys });
+      const { container } = render(<CommitDetails commits={commits} />, {
+        container: doc.body.appendChild(doc.createElement("div")),
+      });
+      const box = messageBoxOf(container);
+
+      doc.getSelection()!.selectAllChildren(box);
+      const copied = new Map<string, string>();
+      const copyEvent = new Event("copy", { bubbles: true, cancelable: true });
+      Object.defineProperty(copyEvent, "clipboardData", {
+        value: { setData: (type: string, data: string) => copied.set(type, data) },
+      });
+      box.dispatchEvent(copyEvent);
+
+      expect(copyEvent.defaultPrevented).toBe(true);
+      expect((copied.get("text/plain") ?? "").split("\n\n")).toHaveLength(2_000);
+    } finally {
+      frame.remove();
+    }
+  });
+
   describe("Edit › Select All, Edit › Copy (#479)", () => {
     /** The menu path: `selectstart` at the body, then the browser's default, then `copy` at the selection's start. */
     function editSelectAllThenCopy() {
