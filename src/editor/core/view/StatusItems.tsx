@@ -122,7 +122,7 @@ function pathCrumbs(
     if (pkg) crumbs.push({ label: pkg, icon: "folder", title: sourceOriginContainer(origin) });
     crumbs.push({
       label: file,
-      icon: fileIconName(file),
+      icon: fileIcon ?? fileIconName(file),
       title: [sourceOriginContainer(origin), origin.binaryArchive ?? origin.archive].join("\n"),
       nav: { kind: "file", path, label: file },
     });

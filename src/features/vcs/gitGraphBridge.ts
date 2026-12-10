@@ -17,7 +17,7 @@ import {
 import { computeGraph, emptyGraphState, laneColor, type GraphState } from "./graph";
 import { createGraphPresenter, presentRows } from "./gitGraphPresent";
 import { diffInput, openDiff, withChain, type DiffData, type DiffSide } from "./diffInput";
-import { repoColor } from "./model";
+import { repoColorOf } from "./repoBranches";
 import { repositoryPath } from "./repositoryPaths";
 import { toLogChanges } from "./logChanges";
 import { refLabels } from "./logOptions";
@@ -162,7 +162,11 @@ export function createGitGraphBridge(): GitGraphBridge {
     present: presentRows,
     presenter: createGraphPresenter,
     laneColor,
-    repoColor,
+    // The slot the Commit view, branches popup and Git Log give it (linked worktrees share one).
+    repoColor(root, roots) {
+      const slot = repoColorOf(root, roots, useVcs.getState().branchRoots);
+      return slot === null ? null : `var(--project-color-${slot})`;
+    },
     refLabels(refs, remoteBranches) {
       // An empty set makes `refLabels` guess remotes from a `/` in the name (`feature/x`);
       // the graph always knows the repository's remote branches, so never let it guess.
