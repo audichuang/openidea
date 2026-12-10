@@ -199,10 +199,23 @@ jobs:
           # Why filter: ide-host's relay:: tests time out on these runners (#200); the relay only
           # runs inside Linux dev containers (ide-remote container_tunnel.rs), never on Windows.
           # A test that also fails in upstream's own Windows CI goes in this filter only until a rebase
-          # brings upstream's fix (#252).
-          - { os: windows-latest, partition: "1/3", filter: "not (package(ide-host) & test(/^relay::/))" }
-          - { os: windows-latest, partition: "2/3", filter: "not (package(ide-host) & test(/^relay::/))" }
-          - { os: windows-latest, partition: "3/3", filter: "not (package(ide-host) & test(/^relay::/))" }
+          # brings upstream's fix (#252). dotnet_tests_cli: the test DLL is still locked (0x80070020) in
+          # upstream's own Windows CI too (l0ng-ai/openidea runs 48441520764, 48439159419; #947).
+          - {
+              os: windows-latest,
+              partition: "1/3",
+              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it))",
+            }
+          - {
+              os: windows-latest,
+              partition: "2/3",
+              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it))",
+            }
+          - {
+              os: windows-latest,
+              partition: "3/3",
+              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it))",
+            }
     # FORK_MACOS_RUNNER (a JSON label list) sends the macOS job to the self-hosted MacBook Pro runner
     # while hosted macOS runners cannot be had; a rerun reads it again (FORK.md Merge gate).
     # Never for a PR from another repo (upstream ci.yml's guard): the runner has the MacBook Pro user's own rights.
@@ -585,7 +598,10 @@ jobs:
             10.0.x
             11.0.x
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test --shard=${{ matrix.shard }}/3
+      # One test that also fails in upstream's own Frontend job (l0ng-ai/openidea run 48429948996, merged
+      # onto this base; #947): its parse budget runs out on a busy runner. Excluded by full name until a
+      # rebase brings upstream's fix.
+      - run: pnpm test --shard=${{ matrix.shard }}/3 -t "^(?!drops a server color on a style literal of a Vue file the parser hasn.t reached yet$)"
 
   e2e:
     name: E2E (${{ matrix.shard }}/5)
