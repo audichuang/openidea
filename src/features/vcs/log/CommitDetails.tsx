@@ -22,6 +22,7 @@ import {
   type MenuItem,
   type TreeHandle,
 } from "@/ui";
+import { PopupDocument } from "@/ui/popupDocument";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { maybeEditorService, type EditorInput } from "@/workbench/contributions";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
@@ -801,6 +802,8 @@ const CommitMessageList = memo(function CommitMessageList({
   const dragAnchorRef = useRef<number | null>(null);
   // Pin at most the 1-2 selection endpoint rows so drag-scrolling never unmounts the selection anchor.
   const [pinned, setPinned] = useState<readonly number[] | null>(null);
+  // Detaching the tool window moves this list into the window's document without remounting it.
+  const ownerDoc = useContext(PopupDocument) ?? document;
 
   useEffect(() => {
     allSelectedRangeRef.current = null;
@@ -812,8 +815,7 @@ const CommitMessageList = memo(function CommitMessageList({
   useEffect(() => {
     const scrollEl = scrollRef.current;
     if (!scrollEl) return;
-    // A detached tool window portals this list into its own document.
-    const doc = scrollEl.ownerDocument;
+    const doc = ownerDoc;
     const syncSelection = () => {
       const sel = doc.getSelection();
       if (!sel || sel.isCollapsed || !scrollEl.contains(sel.anchorNode) || !scrollEl.contains(sel.focusNode)) {
@@ -862,7 +864,7 @@ const CommitMessageList = memo(function CommitMessageList({
       doc.removeEventListener("mouseup", onMouseUp);
       doc.removeEventListener("selectionchange", syncSelection);
     };
-  }, []);
+  }, [ownerDoc]);
 
   const rangeExtractor = useCallback(
     (range: VirtualRange) => {
@@ -910,7 +912,7 @@ const CommitMessageList = memo(function CommitMessageList({
   // Edit › Select All (the native menu role on macOS, execCommand elsewhere) asks the body with
   // `selectstart` before selecting the whole window; with the list focused, select the list instead.
   useEffect(() => {
-    const doc = scrollRef.current?.ownerDocument ?? document;
+    const doc = ownerDoc;
     const onSelectStart = (e: Event) => {
       const scrollEl = scrollRef.current;
       if (e.target !== doc.body || !scrollEl || !scrollEl.contains(doc.activeElement)) return;
@@ -919,7 +921,7 @@ const CommitMessageList = memo(function CommitMessageList({
     };
     doc.addEventListener("selectstart", onSelectStart, true);
     return () => doc.removeEventListener("selectstart", onSelectStart, true);
-  }, [selectAll]);
+  }, [selectAll, ownerDoc]);
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing) return;

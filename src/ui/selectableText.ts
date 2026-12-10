@@ -160,7 +160,8 @@ export function copySelectionOnKeyDown(
     (e.key.toLowerCase() === "c" && (e.ctrlKey || hasPrimaryModifier(e))) ||
     (e.key === "Insert" && e.ctrlKey && !e.metaKey);
   if (!copy || (e.target instanceof Element && e.target.closest(EDITABLE))) return false;
-  const selection = window.getSelection();
+  // The element's own document: a detached tool window has its own selection.
+  const selection = e.currentTarget.ownerDocument.getSelection();
   if (
     !selection ||
     selection.isCollapsed ||

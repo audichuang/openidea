@@ -1,6 +1,7 @@
 import type { Commit } from "@/bindings";
 import { usePlatform } from "@/platform/platformInfo";
 import { copyMenuFor, useContextMenuStore } from "@/ui";
+import { PopupDocument } from "@/ui/popupDocument";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -533,6 +534,40 @@ describe("CommitDetails multi-selection virtualization", () => {
 
       expect(copyEvent.defaultPrevented).toBe(true);
       expect((copied.get("text/plain") ?? "").split("\n\n")).toHaveLength(2_000);
+    } finally {
+      frame.remove();
+    }
+  });
+
+  it("follows the mounted list into a detached window's document: Select All, Ctrl+C", () => {
+    usePlatform.setState({ os: "windows" });
+    const frame = document.createElement("iframe");
+    document.body.appendChild(frame);
+    try {
+      const doc = frame.contentDocument!;
+      Object.assign(frame.contentWindow!, { ResizeObserver: window.ResizeObserver });
+      const commits = makeCommits(2_000);
+      const keys = commits.map(commitKey);
+      useGitLog.setState({ commits, selected: keys[0]!, selection: keys });
+      const view = (owner: Document) => (
+        <PopupDocument.Provider value={owner}>
+          <CommitDetails commits={commits} />
+        </PopupDocument.Provider>
+      );
+      const { container, rerender } = render(view(document));
+      // DetachedToolWindow moves the mounted surface into the child window's document.
+      doc.body.append(container);
+      rerender(view(doc));
+      const box = messageBoxOf(container);
+      box.focus();
+
+      const selectStart = new Event("selectstart", { bubbles: true, cancelable: true });
+      doc.body.dispatchEvent(selectStart);
+      expect(selectStart.defaultPrevented).toBe(true);
+
+      fireEvent.keyDown(box, { key: "c", code: "KeyC", ctrlKey: true });
+      expect(api.writeClipboardText).toHaveBeenCalledTimes(1);
+      expect((api.writeClipboardText.mock.calls[0]![0] as string).split("\n\n")).toHaveLength(2_000);
     } finally {
       frame.remove();
     }
