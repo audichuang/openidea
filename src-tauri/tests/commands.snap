@@ -1126,7 +1126,6 @@ window_open_file_in_new_window               always             desktop      bin
 window_open_files                            always             desktop      bindings async
 window_open_new_project                      always             desktop      bindings async
 window_open_project                          always             desktop      bindings async
-window_open_project_tab                      trusted            desktop      bindings async
 window_open_projects                         always             desktop      bindings sync
 window_open_remote                           always             desktop      bindings async
 window_open_settings                         always             desktop      bindings async

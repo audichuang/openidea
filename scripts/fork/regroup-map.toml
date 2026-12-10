@@ -114,7 +114,6 @@ globs = [
   "crates/ide-workspace/src/window_groups.rs",
   "crates/ide-workspace/src/workspace.rs",
   "src/platform/windowGroups*",
-  "src/workbench/forkProjectTabs.ts",
   "src/workbench/projectWindow*",
   "src/workbench/browserGuards*",
   "src/workbench/projectColor*",

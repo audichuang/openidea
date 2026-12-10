@@ -3354,8 +3354,6 @@ export const commands = {
 	 *  a separate window.
 	 */
 	windowOpenProject: (path: string, newWindow: boolean, files: string[], inTab: boolean) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_project", { path, newWindow, files, inTab })),
-	/**  [`window_open_project`] into a new tab of this window's group ("Open project in: New tab"). */
-	windowOpenProjectTab: (path: string, files: string[]) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_project_tab", { path, files })),
 	/**  Projects open in project windows, in window order (title bar project widget). */
 	windowOpenProjects: () => typedError<OpenProject[], IdeError>(__TAURI_INVOKE("window_open_projects")),
 	/**
