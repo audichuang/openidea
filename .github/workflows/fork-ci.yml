@@ -65,6 +65,8 @@ jobs:
               *.md|docs/*|LICENSE|NOTICE|.claude/*|scripts/fork/*|.github/workflows/fork-release.yml|.github/actions/fork-release-setup/*) ;;
               # The crate manifests are read by a frontend test too (scripts/smoke-paths.test.ts, upstream's ci.yml).
               Cargo.toml|crates/*/Cargo.toml) rust=true; web=true ;;
+              # scripts/theme/theme.test.ts reads the plugin CLI's theme template (upstream's ci.yml read_by_web).
+              crates/ide-host/src/bin/openidea-plugin/theme-template/*) rust=true; web=true ;;
               crates/*|src-tauri/*|Cargo.lock|deny.toml|rustfmt.toml|wit/*) rust=true ;;
               # src/bindings.ts is generated from Rust: a change there needs the bindings check too.
               src/bindings.ts) rust=true; web=true ;;
