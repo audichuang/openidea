@@ -162,9 +162,11 @@ export function createGitGraphBridge(): GitGraphBridge {
     present: presentRows,
     presenter: createGraphPresenter,
     laneColor,
-    // The slot the Commit view, branches popup and Git Log give it (linked worktrees share one).
-    repoColor(root, roots) {
-      const slot = repoColorOf(root, roots, useVcs.getState().branchRoots);
+    // The slot the Commit view, branches popup and Git Log give it (linked worktrees share one),
+    // counted over all VCS roots like theirs, not the graph's Git-only list.
+    repoColor(root) {
+      const { roots, branchRoots } = useVcs.getState();
+      const slot = repoColorOf(root, roots, branchRoots);
       return slot === null ? null : `var(--project-color-${slot})`;
     },
     refLabels(refs, remoteBranches) {
