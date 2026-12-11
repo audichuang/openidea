@@ -184,20 +184,22 @@ jobs:
           # A test that also fails in upstream's own Windows CI goes in this filter only until a rebase
           # brings upstream's fix (#252). dotnet_tests_cli: the test DLL is still locked (0x80070020) in
           # upstream's own Windows CI too (l0ng-ai/openidea runs 48441520764, 48439159419; #947).
+          # python_yappi a_coroutines_time_includes_its_awaits: yappi counts one call of the two
+          # gathered coroutines on Windows, also in upstream's CI (runs 48695660330, 48723586389; #966).
           - {
               os: windows-latest,
               partition: "1/3",
-              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it))",
+              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it)) & not (package(ide-profiler) & test(=a_coroutines_time_includes_its_awaits))",
             }
           - {
               os: windows-latest,
               partition: "2/3",
-              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it))",
+              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it)) & not (package(ide-profiler) & test(=a_coroutines_time_includes_its_awaits))",
             }
           - {
               os: windows-latest,
               partition: "3/3",
-              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it))",
+              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it)) & not (package(ide-profiler) & test(=a_coroutines_time_includes_its_awaits))",
             }
     # FORK_MACOS_RUNNER (a JSON label list) sends the macOS job to the self-hosted MacBook Pro runner
     # while hosted macOS runners cannot be had; a rerun reads it again (FORK.md Merge gate).
