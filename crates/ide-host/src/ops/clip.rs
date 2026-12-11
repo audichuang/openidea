@@ -1843,8 +1843,10 @@ pub async fn clip_paste_branch_series(
     host.require_trust(window)?;
     let project = host.project(window)?;
     host.ensure_git_enabled(window)?;
+    let root = repo.clone();
     let result = blocking(move || paste_branch_series(&repo, &text, &name, on_head)).await?;
-    project.sink.emit(ide_core::IdeEvent::VcsChanged { root: project.root.clone().into() });
+    // The event names the repository to refresh: the new branch is in `repo`, not always the project's.
+    project.sink.emit(ide_core::IdeEvent::VcsChanged { root: root.into() });
     Ok(result)
 }
 
