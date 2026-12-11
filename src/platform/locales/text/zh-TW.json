@@ -1301,7 +1301,6 @@
   "Plugin package": "外掛包",
   "Could not reach GitHub": "無法連線到 GitHub",
   "Could not save": "無法儲存",
-  "{paths} changed while it was being saved. Close again to save it.": "{paths} 在儲存期間又有變更。再次關閉即可儲存。",
   "Coverage": "覆蓋率",
   "Coverage is hidden in editors and the project view.": "覆蓋率已在編輯器和專案檢視中隱藏。",
   "Coverage needs the desktop app": "覆蓋率需要桌面應用",
