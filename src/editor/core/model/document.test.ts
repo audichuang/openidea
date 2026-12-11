@@ -546,6 +546,52 @@ describe("DocumentManager + slots", () => {
     }
   });
 
+  it("follows an encoding a reload from disk changed", async () => {
+    const { backend, manager } = setup({ "/p/a.txt": "abc" });
+    let handler: Parameters<NonNullable<typeof backend.onEncoding>>[0] = () => {};
+    backend.onEncoding = (h) => {
+      handler = h;
+      return () => {};
+    };
+    manager.stop();
+    manager.start();
+    const model = await manager.acquire("/p/a.txt");
+    try {
+      handler({ doc: model.doc, encoding: "utf-8", hasBom: true, lineEnding: "lf" });
+      expect(useDocMeta.getState()["/p/a.txt"]).toMatchObject({ encoding: "utf-8", hasBom: true });
+    } finally {
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("follows the dirty flag of a server that sends no dirty versions, and clears it on save", async () => {
+    _resetLanguages();
+    const path = "/p/a.txt";
+    const backend = createMemoryBackend({ [path]: "base\n" });
+    const onDirty = backend.onDirty.bind(backend);
+    // A server from before `DocDirty.version`: the desktop delivers its dirty flags at version 0 and
+    // drops its clean ones (`with_doc_version` in remote_dev.rs); the save reply clears the flag.
+    backend.onDirty = (handler) => onDirty((e) => e.dirty && handler({ ...e, version: 0 }));
+    const manager = new DocumentManager(backend, { settings: () => ({}), notify: vi.fn() }, () => {});
+    manager.start();
+    const model = await manager.acquire(path);
+    const slot = new EditorSlot(model, "t1", host);
+    try {
+      model.onBackendDirty({ type: "docDirty", doc: model.doc, dirty: true, version: 0 });
+      expect(useDocMeta.getState()[path]?.dirty).toBe(true);
+      slot.dispatchLocal({ changes: { from: 4, insert: " saved" } });
+      await model.sync.whenIdle();
+      await model.save("explicit");
+      expect(backend.files.get(path)).toBe("base saved\n");
+      expect(useDocMeta.getState()[path]?.dirty).toBe(false);
+    } finally {
+      slot.dispose();
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
   it("reconciles a save that includes an edit whose acknowledgement is still pending", async () => {
     const path = "/p/a.txt";
     const { backend, manager } = setup({ [path]: "base\n" }, { files: { autoSave: false } });
@@ -695,6 +741,67 @@ describe("DocumentManager + slots", () => {
       await model.save("explicit");
       expect(save).toHaveBeenCalledTimes(1);
       expect(model.getMeta().dirty).toBe(false);
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it("saves typing made while an undo back to the saved text was in flight when the last tab closes", async () => {
+    const { backend, manager, frame } = setup({ "/p/run.py": "old\n" });
+    const model = await manager.acquire("/p/run.py");
+    const slot = new EditorSlot(model, "t1", host);
+    try {
+      slot.dispatchLocal({ changes: { from: 0, insert: "x" } });
+      await frame();
+      expect(model.getMeta().dirty).toBe(true);
+      backend.latency = 40;
+      slot.dispatchLocal({ changes: { from: 0, to: 1 } });
+      await frame();
+      slot.dispatchLocal({ changes: { from: 0, insert: "y" } });
+      // The undo's clean event arrives while the new typing is still waiting to be sent.
+      await new Promise((r) => setTimeout(r, 50));
+      slot.dispose();
+      await new Promise((r) => setTimeout(r, 150));
+      await settle();
+      expect(backend.files.get("/p/run.py")).toBe("yold\n");
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it("marks typing undone back to the saved text clean even when the clean event beats the edit's reply", async () => {
+    const { backend, manager, frame } = setup({ "/p/run.py": "old\n" });
+    const model = await manager.acquire("/p/run.py");
+    const slot = new EditorSlot(model, "t1", host);
+    try {
+      slot.dispatchLocal({ changes: { from: 0, insert: "x" } });
+      await frame();
+      backend.latency = 20;
+      slot.dispatchLocal({ changes: { from: 0, to: 1 } });
+      await frame();
+      await new Promise((r) => setTimeout(r, 60));
+      await settle();
+      expect(model.getMeta().dirty).toBe(false);
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it("saves a split document when its last tab closes after the other tab moved to an editor window", async () => {
+    const { backend, manager } = setup({ "/p/run.py": "old\n" });
+    const model = await manager.acquire("/p/run.py");
+    const moved = new EditorSlot(model, "t1", host);
+    const kept = new EditorSlot(model, "t2", host);
+    try {
+      // The tab moved to an editor window: only its own release skips autosave.
+      model.handoffRelease = true;
+      moved.dispose();
+      await settle();
+      expect(model.handoffRelease).toBe(false);
+      kept.dispatchLocal({ changes: { from: 0, insert: "x" } });
+      kept.dispose();
+      await settle();
+      expect(backend.files.get("/p/run.py")).toBe("xold\n");
     } finally {
       manager.stop();
     }
