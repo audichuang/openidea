@@ -299,10 +299,20 @@ pub fn restore_plan(
 
 /// `plan` as one group, for `general.openProjectIn == "tab"`: every reopened project window
 /// shares one tab group, as upstream's [`plan_restore`] merges them. `main_root` leads the group
-/// when no saved group holds it.
-pub fn merged_restore_plan(plan: Vec<PlannedGroup>, main_root: Option<&Path>) -> Vec<PlannedGroup> {
+/// when no saved group holds it. The group takes the fullscreen state `main`'s saved group had;
+/// `main` saved on its own, or in no group, stays as it is (`main_fullscreen`).
+pub fn merged_restore_plan(
+    plan: Vec<PlannedGroup>,
+    main_root: Option<&Path>,
+    main_fullscreen: bool,
+) -> Vec<PlannedGroup> {
     let Some(first) = plan.first() else { return plan };
-    let (mut selected, fullscreen, mut main) = (first.selected, first.fullscreen, first.main);
+    let fullscreen = match (first.main, main_root) {
+        (true, _) if first.grouped() => first.fullscreen,
+        (true, _) | (false, Some(_)) => main_fullscreen,
+        (false, None) => first.fullscreen,
+    };
+    let (mut selected, mut main) = (first.selected, first.main);
     let mut projects: Vec<PathBuf> = plan.into_iter().flat_map(|group| group.projects).collect();
     if !main && let Some(root) = main_root {
         projects.insert(0, root.to_path_buf());
@@ -464,7 +474,7 @@ mod tests {
         ];
         let merged = |main: Option<&str>| {
             let main = main.map(Path::new);
-            merged_restore_plan(restore_plan(&groups, main, |_| true), main)
+            merged_restore_plan(restore_plan(&groups, main, |_| true), main, true)
         };
         // `main`'s group leads and keeps its selection and fullscreen state.
         assert_eq!(
@@ -481,10 +491,14 @@ mod tests {
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].projects, paths(&["/other", "/delta", "/epsilon", "/alpha", "/beta", "/solo"]));
         assert_eq!((plan[0].selected, plan[0].main), (0, true));
-        // `main` on Welcome: the saved windows still share one group.
+        // `main` saved on its own or in no group stays in the fullscreen state it has.
+        assert!(plan[0].fullscreen);
+        assert!(merged(Some("/solo"))[0].fullscreen);
+        // `main` on Welcome: the saved windows still share one group, in the first one's state.
         let plan = merged(None);
         assert_eq!((plan.len(), plan[0].projects.len(), plan[0].main), (1, 5, false));
-        assert!(merged_restore_plan(Vec::new(), Some(Path::new("/other"))).is_empty());
+        assert!(plan[0].fullscreen);
+        assert!(merged_restore_plan(Vec::new(), Some(Path::new("/other")), false).is_empty());
     }
 
     #[test]

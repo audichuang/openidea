@@ -989,20 +989,22 @@ async fn restore_groups(app: &AppHandle, caller: &str, root: Option<&Path>) -> I
     let root = root.map(|root| saved_form(&saved, root));
     // A remote location reopens as a remote launch; a missing local folder is left out.
     let plan = restore_plan(&saved, root, |path| windows::saved_project_launch(path).is_some());
-    // `general.openProjectIn == "tab"`: one group, as upstream's `plan_restore` merges them. Each
-    // window would otherwise join `main`'s group as it loads, taking the shown tab out of its own.
-    let plan = if open_in_tab_enabled(app) { merged_restore_plan(plan, root) } else { plan };
     if plan.is_empty() {
         return Ok(Vec::new());
     }
+    // `general.openProjectIn == "tab"`: one group, as upstream's `plan_restore` merges them. Each
+    // window would otherwise join `main`'s group as it loads, taking the shown tab out of its own.
+    let merged =
+        |plan, fullscreen| if open_in_tab_enabled(app) { merged_restore_plan(plan, root, fullscreen) } else { plan };
     // `create_main_window` may have just started this window's fullscreen animation; tabs moved
     // into a window during one are lost.
-    let main_fullscreen = match app.get_webview_window(caller) {
+    let (plan, main_fullscreen) = match app.get_webview_window(caller) {
         Some(window) => {
             wait_fullscreen_transition(app, &window).await;
             // `main`'s group takes its saved fullscreen state (`SavedGroup::fullscreen`), not the
             // one `main` reopened in (`main-window-fullscreen.json`): leave it before tabs move in.
             let fullscreen = in_fullscreen(app, &window);
+            let plan = merged(plan, fullscreen);
             let leave = plan.iter().any(|g| g.main && g.grouped() && g.fullscreen_change(fullscreen) == Some(false));
             if leave {
                 if let Err(e) = window.set_fullscreen(false) {
@@ -1011,9 +1013,9 @@ async fn restore_groups(app: &AppHandle, caller: &str, root: Option<&Path>) -> I
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 wait_fullscreen_transition(app, &window).await;
             }
-            fullscreen && !leave
+            (plan, fullscreen && !leave)
         }
-        None => false,
+        None => (merged(plan, false), false),
     };
     // Every group is merged before any enters fullscreen, so no tab moves during a transition.
     let (mut fullscreen, mut failed) = (Vec::new(), Vec::new());
