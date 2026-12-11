@@ -12,7 +12,7 @@
 //! macOS keeps one `public.file-url` item per file on the general
 //! `NSPasteboard`; `NSURL` reads and writes them, so Finder's copies paste here
 //! and ours paste in Finder.
-//! On macOS, [`files`], [`has_files`] and [`set_files`] must run on the main
+//! On macOS, [`files`], [`has_files`], [`text`], [`set_text`] and [`set_files`] must run on the main
 //! thread: AppKit and WebKit also access the general pasteboard there, and its
 //! mutable type cache cannot be protected by a mutex in this crate.
 //!
@@ -58,12 +58,24 @@ pub fn set_text(text: &str, owner: usize) -> std::io::Result<()> {
     imp::set_text(text, owner)
 }
 
-/// The clipboard's plain text. None when macOS holds none, or when Windows cannot
-/// open the clipboard; empty when Windows holds none. Call on the main thread on
-/// macOS; Linux reads it asynchronously through GTK in the app.
-#[cfg(any(windows, target_os = "macos"))]
+/// The clipboard's plain text, read natively. macOS (main thread) and Windows (`CF_UNICODETEXT`,
+/// so both apps paste alike); Linux reads it asynchronously through GTK in the app. In the macOS
+/// webview, `navigator.clipboard.readText()` outside a paste event makes WebKit ask the user to
+/// confirm with a "Paste" callout, so macOS never returns None: empty when the clipboard holds no
+/// text, and empty while it holds a file list (Finder adds the file name as text), as WebKit's own
+/// read is, so the caller reads [`files`]. None on Windows when the clipboard stays busy: the
+/// webview reads it then.
+#[cfg(any(target_os = "macos", windows))]
 pub fn text() -> Option<String> {
     imp::text()
+}
+
+/// The clipboard's plain text also while it holds a file list, which [`text`] hides: the text an app
+/// wrote beside its file URLs; the file names, one per line, when the text is Finder's listing of
+/// the copied files (see [`text_lists_files`]) or empty. For plugins asking for text. Main thread.
+#[cfg(target_os = "macos")]
+pub fn text_with_files() -> Option<String> {
+    imp::text_with_files()
 }
 
 /// The clipboard's image as PNG bytes, None when it holds none. Call on the main
@@ -116,6 +128,18 @@ fn names_text(paths: &[PathBuf], separator: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(separator)
+}
+
+/// Whether a file list's `text` only names the `files`, so a plugin gets their names instead.
+/// Finder writes its display names (localized, hidden extensions dropped, `\r`-separated), which
+/// only it can produce, on an item declaring `public.utf16-external-plain-text`; text another app
+/// put beside its file URLs counts as a listing only when it spells the file names.
+/// shortcut: `finder_typed` is an undocumented Finder trait seen on Darwin 27.2; if Finder stops
+/// declaring that type, localized listings reach plugins as Finder's text.
+#[cfg(any(target_os = "macos", test))]
+fn text_lists_files(text: &str, finder_typed: bool, files: &[String]) -> bool {
+    let lines: Vec<&str> = text.split(['\r', '\n']).filter(|line| !line.is_empty()).collect();
+    text.is_empty() || (lines.len() == files.len() && (finder_typed || lines.iter().zip(files).all(|(l, f)| l == f)))
 }
 
 /// The `file://` URIs in a `text/uri-list` or `x-special/gnome-copied-files`
@@ -331,7 +355,8 @@ mod imp {
 
     /// `CF_HDROP`, the clipboard format holding a file list.
     const CF_HDROP: u32 = 15;
-    /// `CF_UNICODETEXT`, so an editor paste of copied files inserts the paths.
+    /// `CF_UNICODETEXT`: plain text, and the paths written with a file list so
+    /// an editor paste of copied files inserts them.
     const CF_UNICODETEXT: u32 = 13;
 
     /// An `HGLOBAL` or a `HANDLE`: both are opaque pointers here.
@@ -683,7 +708,7 @@ mod imp {
     use objc2_foundation::{NSArray, NSData, NSDictionary, NSNumber, NSString, NSURL};
     use std::path::PathBuf;
 
-    use super::names_text;
+    use super::{names_text, text_lists_files};
 
     /// `NSURL` as the one class to read, limited to file URLs: a web link the
     /// user copied is not a file to paste.
@@ -708,6 +733,49 @@ mod imp {
         read_file_urls(|board, classes, options| unsafe {
             board.canReadObjectForClasses_options(classes, Some(options))
         })
+    }
+
+    pub fn text() -> Option<String> {
+        if has_files() {
+            return Some(String::new());
+        }
+        Some(string())
+    }
+
+    fn string() -> String {
+        debug_assert!(MainThreadMarker::new().is_some(), "NSPasteboard access requires the main thread");
+        autoreleasepool(|_| {
+            let board = NSPasteboard::generalPasteboard();
+            // SAFETY: the type is an AppKit constant, valid for the process' lifetime.
+            let text = board.stringForType(unsafe { NSPasteboardTypeString });
+            text.map(|t| t.to_string()).unwrap_or_default()
+        })
+    }
+
+    pub fn text_with_files() -> Option<String> {
+        let text = string();
+        let paths = files().unwrap_or_default();
+        if paths.is_empty() {
+            return Some(text);
+        }
+        let names: Vec<String> =
+            paths.iter().map(|p| nfc(&p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())).collect();
+        Some(if text_lists_files(&nfc(&text), finder_typed(), &names) { names_text(&paths, "\n") } else { text })
+    }
+
+    /// Whether an item declares the text type Finder writes with its file listing.
+    fn finder_typed() -> bool {
+        autoreleasepool(|_| {
+            let finder = NSString::from_str("public.utf16-external-plain-text");
+            NSPasteboard::generalPasteboard()
+                .pasteboardItems()
+                .is_some_and(|items| items.iter().any(|item| item.types().containsObject(&finder)))
+        })
+    }
+
+    /// Paths and pasteboard text may differ in Unicode normalization (NFD vs NFC).
+    fn nfc(text: &str) -> String {
+        autoreleasepool(|_| NSString::from_str(text).precomposedStringWithCanonicalMapping().to_string())
     }
 
     pub fn files() -> std::io::Result<Vec<PathBuf>> {
@@ -754,14 +822,6 @@ mod imp {
             let png =
                 unsafe { image.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
             Some(png.to_vec())
-        })
-    }
-
-    pub fn text() -> Option<String> {
-        debug_assert!(MainThreadMarker::new().is_some(), "NSPasteboard access requires the main thread");
-        autoreleasepool(|_| {
-            // SAFETY: the type is an AppKit constant, valid for the process' lifetime.
-            NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string())
         })
     }
 
@@ -924,6 +984,19 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finder_listings_give_the_file_names_and_other_text_wins() {
+        let files = ["Downloads", "Documents", "notes.md"].map(String::from);
+        // Finder: localized display names and a hidden extension, `\r`-separated.
+        assert!(text_lists_files("下載項目\r文件\rnotes", true, &files));
+        assert!(text_lists_files("", false, &files));
+        // Another app spelling the names lists them; any other text beside the files wins.
+        assert!(text_lists_files("Downloads\nDocuments\r\nnotes.md\n", false, &files));
+        assert!(!text_lists_files("下載項目\r文件\rnotes", false, &files));
+        assert!(!text_lists_files("fixture note", false, &["file.txt".to_string()]));
+        assert!(!text_lists_files("one line", true, &files));
+    }
 
     #[test]
     fn invalid_or_oversized_images_are_rejected_before_accessing_the_clipboard() {
