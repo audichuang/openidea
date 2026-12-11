@@ -78,6 +78,11 @@ export interface VcsState {
   refsVersion: number;
   loading: boolean;
   error: string | null;
+  /**
+   * Why the last status read failed (e.g. a repository git cannot read). The
+   * repositories, branches and log stay available; `status` keeps its last value.
+   */
+  statusError: string | null;
   /** A network operation (fetch / pull / push) is running. */
   remoteBusy: string | null;
 }
@@ -108,6 +113,7 @@ const initial: VcsState = {
   refsVersion: 0,
   loading: false,
   error: null,
+  statusError: null,
   remoteBusy: null,
 };
 
@@ -456,6 +462,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
         (values) => ({ values }),
         (error: unknown) => ({ error }),
       );
+      // A status failure must not hide the repositories: roots, branches and log still load.
       const [vcsRoots, status, selected] = await Promise.all([
         call(commands.vcsRoots()),
         call(scopedList ? commands.vcsStatusPaths(scopedList) : commands.vcsStatus()).then(
@@ -521,7 +528,6 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
         void refreshNow();
         return;
       }
-      if ("error" in status) throw status.error;
       const hasRemotes = activeRoots.some((r) => r.hasRemotes === true)
         ? true
         : activeRoots.every((r) => r.hasRemotes === false)
@@ -593,14 +599,18 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
         void refreshNow();
         return;
       }
-      const nextStatus = scopedList
-        ? mergeRepoStatus(currentState.status, roots, scopedList, status.files)
-        : status.files;
-      applyStatus(nextStatus, branch, s.repo ?? roots[0] ?? null);
+      if ("files" in status) {
+        const nextStatus = scopedList
+          ? mergeRepoStatus(currentState.status, roots, scopedList, status.files)
+          : status.files;
+        applyStatus(nextStatus, branch, s.repo ?? roots[0] ?? null);
+      } else useVcs.setState({ branch });
+      const statusError = "error" in status ? errorMessage(status.error) : null;
       useVcs.setState({
         branches: sameBranches(s.branches, branches) ? s.branches : branches,
         stashes,
         error: null,
+        statusError,
       });
       // Branch info and branches above are of another repository: load the selected one's.
       if (repo !== shown || (s.repo && repo !== s.repo)) {
@@ -609,7 +619,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       }
     } catch (e) {
       if (generation === projectGeneration) {
-        useVcs.setState({ error: e instanceof Error ? e.message : String(e) });
+        useVcs.setState({ error: errorMessage(e) });
       }
     } finally {
       if (generation === projectGeneration) {
@@ -739,6 +749,10 @@ export function pairsRenames(
   const has = (list: readonly FileStatus[], kind: "added" | "deleted") =>
     list.some((f) => f.staged === kind || f.unstaged === kind);
   return (has(fresh, "added") && has(outside, "deleted")) || (has(fresh, "deleted") && has(outside, "added"));
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }
 
 export function applyStatus(

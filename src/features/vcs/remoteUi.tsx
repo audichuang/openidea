@@ -1,5 +1,6 @@
 /** Update Project and Push dialogs. */
 import { useEffect, useMemo, useState } from "react";
+import { forkPushChecked } from "./forkPushChecked";
 import type {
   Branch,
   BranchInfo,
@@ -43,7 +44,8 @@ import {
 import { PushChanges, pushChangesKey } from "./PushChanges";
 import { PushCheckStatus } from "./PushCheckStatus";
 import { PushTagOptions, projectPushStorageKey, usePushTagOptions } from "./PushTagOptions";
-import { PushReview, usePushDiff } from "./PushDiff";
+import { RepoColor } from "./RepoColor";
+import { MULTI_REPO_SIDES, PushReview, usePushDiff } from "./PushDiff";
 import {
   PushInspectionBanner,
   pushesCurrentUpstream,
@@ -389,13 +391,15 @@ function RefreshedPushDialog({
       alive = false;
     };
   }, [refreshed, project, onClose]);
+  const isMulti = () =>
+    repositories ? repositories.length > 1 : useVcs.getState().roots.length > 1 && !target.branch && !target.revision;
   if (!ready)
     return (
       <Dialog
         open
         title="Push Commits"
         onClose={onClose}
-        width={PUSH_DIALOG_WIDTH}
+        width={isMulti() ? MULTI_PUSH_DIALOG_WIDTH : PUSH_DIALOG_WIDTH}
         minWidth={PUSH_DIALOG_MIN_WIDTH}
         minHeight={340}
         maxHeight={PUSH_DIALOG_MAX_HEIGHT}
@@ -411,10 +415,7 @@ function RefreshedPushDialog({
       </Dialog>
     );
   // Read after the refresh: the repositories and branches are the ones it found.
-  const multi = repositories
-    ? repositories.length > 1
-    : useVcs.getState().roots.length > 1 && !target.branch && !target.revision;
-  return multi ? (
+  return isMulti() ? (
     <MultiPushDialog
       only={target.review ? undefined : repo}
       repositories={repositories}
@@ -460,6 +461,14 @@ const hasNothingToPush = (r: RepoPush) => !!r.branch.upstream && !r.commits.leng
 const sourceLabel = (branch: PushSource) => branch.head ?? branch.headCommit?.slice(0, 8);
 const detachedTitle = (revision: string | null) => (revision ? tx`Detached HEAD at ${revision}` : undefined);
 
+/**
+ * Checked by default: nothing, so pushing one of many repositories needs no unchecking (fork
+ * decision, #224); with `only` (Push… from one repository's branch menu), that repository.
+ */
+export function defaultPushChecked(repos: readonly RepoPush[], only?: string): Set<string> {
+  return new Set(repos.filter((r) => r.root === only).map((r) => r.root));
+}
+
 /** One node of the multi-repository Push tree: a repo group with its outgoing commits. */
 interface PushNode {
   key: string;
@@ -470,6 +479,8 @@ interface PushNode {
 
 const PUSH_DIALOG_MAX_HEIGHT = 720;
 const PUSH_DIALOG_WIDTH = 800;
+/** Each repository row names the repository, its branch, the remote and the target branch. */
+const MULTI_PUSH_DIALOG_WIDTH = 1000;
 const PUSH_DIALOG_MIN_WIDTH = 420;
 const EMPTY_PUSH_COMMITS: Commit[] = [];
 
@@ -617,6 +628,20 @@ function MultiPushDialog({
       );
       const list = pushCandidates(loaded);
       setRepos(list);
+      // Fork decision (#224): nothing checked up front, Commit and Push included; Push… from one
+      // repository's branch menu (`only`) checks it unless it is up to date, and a branch picked in
+      // several repositories checks those. Upstream's preselection stays behind `forkPushChecked`.
+      if (!forkPushChecked.upstream) {
+        setChecked(
+          repositories
+            ? new Set(list.map((r) => r.root))
+            : defaultPushChecked(
+                list.filter((r) => !hasNothingToPush(r)),
+                only,
+              ),
+        );
+        return;
+      }
       // Push all checks what has outgoing commits, plus a new branch of the current repository;
       // Push… from one repository checks it unless it is up to date.
       const current = currentRepo();
@@ -833,7 +858,7 @@ function MultiPushDialog({
       title={only === undefined ? "Push Commits" : tx`Push Commits to ${repoName(only)}`}
       onClose={onClose}
       primaryEnter
-      width={PUSH_DIALOG_WIDTH}
+      width={MULTI_PUSH_DIALOG_WIDTH}
       minWidth={PUSH_DIALOG_MIN_WIDTH}
       minHeight={340}
       maxHeight={PUSH_DIALOG_MAX_HEIGHT}
@@ -881,6 +906,7 @@ function MultiPushDialog({
       <PushReview
         diff={diff}
         onClose={closeDiff}
+        sides={MULTI_REPO_SIDES}
         commits={
           <div
             className={styles.pushTreeWrap}
@@ -893,6 +919,19 @@ function MultiPushDialog({
               toggle(shown.repo.root);
             }}
           >
+            {repos && repos.length > 1 && (
+              <div className={styles.pushTreeActions}>
+                <Button
+                  size="small"
+                  onClick={() => setChecked(new Set(repos.filter((r) => !hasNothingToPush(r)).map((r) => r.root)))}
+                >
+                  Select All
+                </Button>
+                <Button size="small" onClick={() => setChecked(new Set())}>
+                  Select None
+                </Button>
+              </div>
+            )}
             {loadErrors.map(({ root, message }) => (
               <div key={root} className={styles.error} role="alert">
                 <strong>{repoName(root)}</strong> {message}
@@ -955,6 +994,7 @@ function MultiPushDialog({
                           aria-label={repoName(n.repo.root)}
                         />
                       )}
+                      <RepoColor root={n.repo.root} />
                       <span className={styles.pushRepoLabel} title={repoName(n.repo.root)}>
                         {repoName(n.repo.root)}
                       </span>
@@ -991,7 +1031,7 @@ function MultiPushDialog({
                       />
                       {shownRemoteOf(n.repo) && !n.repo.branch.upstream && (
                         <span className={styles.pushSourceBranch} title={tx("new remote branch")}>
-                          {tx("new remote branch")}
+                          {tx("New")}
                         </span>
                       )}
                     </span>
@@ -1726,7 +1766,7 @@ export async function pushTargets(targets: readonly RemoteTarget<PushOp>[]): Pro
     const rejected = (await Promise.all(failures.map(rejectedTrackedPush))).filter((r) => r !== null);
     if (rejected.length !== failures.length || attempt >= MAX_PUSH_ATTEMPTS)
       return pushFailed(failures, targets.length, rejected.length === failures.length, pushed);
-    const roots = gitRepos();
+    const roots = [...new Set(targets.map((target) => target.repo))];
     // oxlint-disable-next-line no-await-in-loop -- the recovery choice is a user dialog that depends on the inspected rejections
     const choice: UpdateMethod | "force" | null = method ?? (await choosePushRecovery(rejected, roots));
     if (useProject.getState().project !== project) return false;
@@ -1796,7 +1836,7 @@ async function choosePushRecovery(
   if (git.autoUpdateOnPushRejected) return git.updateMethod;
   const merges = (await Promise.all(roots.map(hasOutgoingMerges))).some(Boolean);
   const { repo, source: branch, divergence } = rejections[0]!;
-  const name = repo && roots.length > 1 ? repoName(repo) : null;
+  const name = repo && gitRepos().length > 1 ? repoName(repo) : null;
   const sharedBranch = rejections.every(({ source }) => source === branch);
   const rejected =
     rejections.length === 1

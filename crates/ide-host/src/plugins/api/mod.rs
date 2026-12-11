@@ -3151,7 +3151,7 @@ impl HostApi for PluginApi {
         if self.shared.workspace().is_some_and(|w| !w.git_enabled(root)) {
             return Ok(Vec::new());
         }
-        let Some(repo) = ide_vcs::Repo::discover(root).map_err(failed)? else { return Ok(Vec::new()) };
+        let Some(repo) = self.repo(root)? else { return Ok(Vec::new()) };
         plugin_remotes(&repo)
     }
 
