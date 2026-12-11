@@ -1052,6 +1052,7 @@ mod compare;
 mod conflict_resolution;
 mod diff;
 mod external_diff;
+mod fork_file_history;
 mod history;
 mod ignore;
 mod index_writes;
@@ -1085,6 +1086,11 @@ mod submodules;
 pub use index_writes::is_own_index_write;
 pub use lfs::LfsStatus;
 pub use submodules::SubmoduleRollbackSource;
+/// Fork-owned: the Git Graph view's extra queries and operations.
+pub mod fork_graph;
+mod fork_log_users;
+#[doc(hidden)]
+pub use fork_log_users::set_after_tips_hook as set_log_users_after_tips_hook;
 mod text_encoding;
 mod write;
 
@@ -1544,18 +1550,7 @@ impl Repo {
     }
     pub fn log_users(&self) -> IdeResult<Vec<String>> {
         let _scope = self.execution_scope();
-        // `%aN <%aE>`: the User filter lists mailmap-mapped identities, so one canonical entry
-        // covers all name variants of the same person.
-        let [c, utf8] = cli::UTF8_LOG_OUTPUT;
-        let out = cli::run(self.root(), &[c, utf8, "log", "--all", "--format=%aN <%aE>"], None)?;
-        Ok(out
-            .stdout_str()
-            .lines()
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect())
+        fork_log_users::log_users(self, &self.git_dir)
     }
     pub fn log_details(&self, revision: &str) -> IdeResult<LogDetails> {
         self.log_details_cancellable(revision, &CancellationToken::new())
