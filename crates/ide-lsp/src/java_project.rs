@@ -47,6 +47,29 @@ impl LspManager {
         })
     }
 
+    /// java-analyzer imports the build itself and imports it again only when a build file
+    /// changes, so jars that reached the local repository since then stay unresolved after a
+    /// Maven or Gradle reload. Telling it the reloaded build files changed makes it import again.
+    pub fn java_analyzer_reimport(&self, build_files: &[PathBuf]) {
+        let java = LanguageId::new("java");
+        let mut targets: HashMap<ide_core::ServerId, (Running, Vec<Value>)> = HashMap::new();
+        for file in build_files {
+            for server in self.servers_for(&java, file) {
+                if !is_java_analyzer(&binary(&server)) {
+                    continue;
+                }
+                let Some(run) = server.running() else { continue };
+                let (_, changes) = targets.entry(server.id).or_insert_with(|| (run, Vec::new()));
+                changes.push(json!({ "uri": uri::path_to_uri(file), "type": 2 }));
+            }
+        }
+        for (run, changes) in targets.into_values() {
+            if let Err(e) = run.peer.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes })) {
+                tracing::debug!("java-analyzer: didChangeWatchedFiles: {e}");
+            }
+        }
+    }
+
     /// Where jdtls is looked up for a class file: the project root, unless jdtls doesn't serve it
     /// (a root without a build file) and the class is on disk in the project, then its module.
     pub(crate) fn jdtls_class_route<'a>(&'a self, path: &'a Path, archive: bool) -> &'a Path {
