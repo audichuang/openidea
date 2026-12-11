@@ -205,3 +205,44 @@ fn each_window_of_a_shared_project_gets_agent_events() {
         host.close_project(DESKTOP);
     });
 }
+
+/// fork: joining a project another window has open restores this window's untitled buffers into
+/// it. One the project already holds under the same key is the other window's draft.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn joining_an_open_project_is_refused_while_both_hold_an_untitled_buffer_of_the_same_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let (root_a, root_b) = (base.join("a"), base.join("b"));
+    std::fs::create_dir_all(&root_a).unwrap();
+    std::fs::create_dir_all(&root_b).unwrap();
+    let (host, _seen) = host(&base.join("app"));
+    let draft = |text: &str| ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: text.into() }] };
+
+    let a = host.open_project("w1", &root_a).unwrap();
+    let a_doc = a.documents.open_untitled(None).unwrap();
+    a.documents.edit(a_doc.id, a_doc.version, draft("draft of A")).unwrap();
+    let b = host.open_project("w2", &root_b).unwrap();
+    let b_doc = b.documents.open_untitled(None).unwrap();
+    b.documents.edit(b_doc.id, b_doc.version, draft("draft of B")).unwrap();
+    assert_eq!(a_doc.path, b_doc.path);
+
+    let refused = host.open_project("w1", &root_b).err().expect("the join is refused");
+    assert!(refused.message.contains("Untitled-1"), "{}", refused.message);
+    // Both drafts are where they were, and `w1` still has its project.
+    assert!(Arc::ptr_eq(&host.project("w1").unwrap(), &a));
+    assert_eq!(a.documents.snapshot(a_doc.id).unwrap().text, "draft of A");
+    assert_eq!(b.documents.snapshot(b_doc.id).unwrap().text, "draft of B");
+
+    // The same from a LightEdit window (File › New File on Welcome, then a recent project).
+    let light = host.open_light_empty("w3").unwrap();
+    let light_doc = light.documents.open_untitled(None).unwrap();
+    light.documents.edit(light_doc.id, light_doc.version, draft("draft of the LightEdit window")).unwrap();
+    assert!(host.open_project("w3", &root_b).is_err());
+    assert_eq!(light.documents.snapshot(light_doc.id).unwrap().text, "draft of the LightEdit window");
+    assert_eq!(b.documents.snapshot(b_doc.id).unwrap().text, "draft of B");
+
+    // Once the drafts no longer collide, the window joins and brings its own along.
+    b.documents.close(b_doc.id);
+    assert!(Arc::ptr_eq(&host.open_project("w1", &root_b).unwrap(), &b));
+    assert!(b.documents.untitled_buffers().iter().any(|(_, text, dirty)| text == "draft of A" && *dirty));
+}
