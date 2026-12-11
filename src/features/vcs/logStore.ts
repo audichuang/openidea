@@ -109,6 +109,21 @@ interface LogFragments {
 
 const emptyFragments = (): LogFragments => ({ expanded: new Set(), collapsed: new Set(), merges: new Set() });
 
+/** `fragments` with the linear chain `ids` shown (`expand`) or collapsed again. */
+export function toggleLinearFragment(fragments: LogFragments, ids: readonly string[], expand: boolean): LogFragments {
+  // A Set, not `ids.includes`: a chain can hold every loaded commit.
+  const moved = new Set(ids);
+  const without = (set: ReadonlySet<string>) => new Set([...set].filter((id) => !moved.has(id)));
+  const withIds = (set: ReadonlySet<string>) => {
+    const next = new Set(set);
+    for (const id of ids) next.add(id);
+    return next;
+  };
+  return expand
+    ? { ...fragments, expanded: withIds(fragments.expanded), collapsed: without(fragments.collapsed) }
+    : { ...fragments, expanded: without(fragments.expanded), collapsed: withIds(fragments.collapsed) };
+}
+
 function parseFragments(value: unknown): LogFragments {
   const raw = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
   const ids = (value: unknown) =>
@@ -1456,6 +1471,7 @@ export function displayedLogGraph() {
 
 export async function goToParent(c: Commit) {
   const generation = useGitLog.getState().generation;
+  // One layout per look: the visible parents change as pages load (collapsed runs fold away).
   const find = () => {
     const { graph, unpruned, commits } = displayedLogGraph();
     const key = commitKey(c);
@@ -1463,10 +1479,11 @@ export async function goToParent(c: Commit) {
     // A filtered connection below the loaded page is only decided once its target loads.
     const pending = unpruned.find((x) => x.id === key)?.parents ?? [];
     const loaded = new Set(commits.map(commitKey));
+    const wanted = new Set(parents);
     return {
       parents,
       complete: pending.every((p) => loaded.has(p)),
-      candidates: commits.filter((x) => parents.includes(commitKey(x))),
+      candidates: commits.filter((x) => wanted.has(commitKey(x))),
     };
   };
   if (!find().parents.length) return;
@@ -1505,7 +1522,8 @@ export function updateLogOptions(patch: Partial<LogOptions>) {
       },
     });
   else if ("linearizeMerges" in patch) useGitLog.setState({ fragments: emptyFragments() });
-  if (setLogOptions(patch)) void reloadLog();
+  if (!setLogOptions(patch)) return;
+  void reloadLog();
 }
 
 /** Highlight › My Commits: authored by the current user. */

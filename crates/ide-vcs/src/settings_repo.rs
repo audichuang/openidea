@@ -213,6 +213,25 @@ mod tests {
         assert_eq!(a.synced(), None);
     }
 
+    // fork: Settings Sync's fetch and push get a transport, but still run no hook.
+    #[cfg(unix)]
+    #[test]
+    fn publishes_without_running_a_pre_push_hook() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let url = bare(&tmp.path().join("remote.git"));
+        let dir = tmp.path().join("a");
+        let repo = SettingsRepo::open(&dir, &url, false).unwrap();
+        let hooks = tmp.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        std::fs::write(hooks.join("pre-push"), "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(hooks.join("pre-push"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        run(&dir, &["config", "core.hooksPath", hooks.to_str().unwrap()], None).unwrap();
+        let empty = repo.fetch().unwrap();
+        let files = BTreeMap::from([("editor.json".to_owned(), "{}\n".to_owned())]);
+        repo.publish(&empty, &files, "Sync settings").unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn keeps_the_files_it_does_not_own() {

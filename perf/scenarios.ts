@@ -5,6 +5,7 @@
 import { Harness, type Metrics, type Scenario } from "./lib/harness.ts";
 import { frameSummary, keySummary, latencySummary, totalBlockingTime } from "./lib/stats.ts";
 import { startTuiRowObserver, stopTuiRowObserver } from "./lib/tuiRows.ts";
+import { FORK_SCENARIOS } from "./forkScenarios.ts";
 
 const ROOT = "/dev/acme-api";
 const SAMPLE = `${ROOT}/src/main/kotlin/com/acme/orders/service/OrderService.kt`;
@@ -1266,4 +1267,5 @@ export const SCENARIOS: Scenario[] = [
   combinedDiff,
   combinedDiffStress,
   leaks,
+  ...FORK_SCENARIOS,
 ];
