@@ -19,5 +19,9 @@ Copy text in another app, then paste in OpenIDEA from each entry above.
 ## Gotchas
 
 - A WebKit "Paste" permission bubble is a product bug (users see it too) → FAIL.
-- Copying inside OpenIDEA then pasting hides the bug; always copy from another app.
+- For the WebKit permission check, copy from another app. An internal copy can hide the permission bubble.
 - Re-test on the installed release build, not only dev.
+
+## Grid copy format
+
+For changes that remember a copy format, copy two cells (`red` and `blue`) as CSV without headers, then copy one cell containing `red,blue` as TSV. Verify identical plain text. Paste the second copy over a cell with a sentinel immediately to its right. The comma must stay in one cell and the sentinel must survive. Repeat with the second copy from a different grid to catch shared state.

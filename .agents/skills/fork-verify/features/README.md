@@ -8,7 +8,7 @@ One file per user-facing feature: what it is, how a user reaches it, how to driv
 | Project window tabs (macOS window groups, fullscreen)         | [window-tabs.md](window-tabs.md)                                     | native + MCP    |
 | Incoming check (background fetch)                             | [vcs-incoming-check.md](vcs-incoming-check.md)                       | MCP             |
 | Theme switching (light / dark / high contrast / color themes) | [themes.md](themes.md)                                               | MCP             |
-| Clipboard paste into editor/terminal                          | [clipboard-paste.md](clipboard-paste.md)                             | MCP + native    |
+| Clipboard paste into editor/terminal and Grid copy formats    | [clipboard-paste.md](clipboard-paste.md)                             | MCP + native    |
 | Git Graph editor tab (graph, details, menus, hover)           | [git-graph.md](git-graph.md)                                         | MCP + native    |
 | Git performance on a large repository (hermes-agent fixture)  | [git-perf.md](git-perf.md)                                           | MCP + native    |
 | All-in-one diff scrolling (reveal, Previous/Next File, wheel) | [combined-diff-scroll.md](combined-diff-scroll.md)                   | native + bridge |
