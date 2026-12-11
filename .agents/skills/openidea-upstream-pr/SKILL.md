@@ -19,6 +19,7 @@ The user's rule (2026-11-28): only upstream's own bugs that still reproduce on `
 - Code that compiles only on Windows waits for `Rust (windows-latest)` green: #6282's Job-object cleanup took 18 h from open to merge while `main`'s Windows job was broken.
 - Drafts are never merged. The PR-check bot adds `needs-info` when "How it was verified" is missing.
 - `arookieofc-ai` comments on almost every upstream PR (CI verdicts, pre-reviews). Take its real points into the body; no reply is needed, and its comments don't mean the PR is wrong. It approves only once the head is fully green. Upstream bulk-cancels running PR CI, `main`'s and the maintainer's branches included (2026-11-26; on 2026-11-30 six of ours over two hours, the first wave during the v0.1.56 release run). CANCELLED jobs with no failing test are not reds, and a re-push during the wave is cancelled too: wait until the wave ends (the release run finishes, other PRs' runs complete again), then merge `origin/main` and push once (never close and reopen, see the checklist).
+- CodeRabbit (`coderabbitai[bot]`, on since 2026-12-11, no `.coderabbit.yaml`) reviews a PR 7–16 minutes after it turns ready, never a draft. The maintainer has not said a word about it, but he fixes what a contributor leaves open before he merges: on upstream PR 9612 its one finding sat unanswered for almost three hours and he pushed "Keep Amend reversible when commit settings change targets" himself (the same on 9588, 9627, 9630 and 9644 that day). So a finding is review feedback to handle, whatever severity it carries: see "CodeRabbit after ready".
 - When he asks a question, the reply's first sentence answers it in his terms (yes or no, and the number he asked about); tables and context come after. On 8860 he asked whether `main` shows the same WebKit ratio. The reply opened with "Short answer: main does not show the same ratio." and the three ratios, and he merged 90 minutes later.
 - An issue is not required, and about half of external fixes have none. Link one with `Closes #<n>` when it exists in upstream. A product call goes into an upstream issue, and then you stop (`CONTRIBUTING.md`).
 
@@ -150,6 +151,32 @@ gh pr create -R l0ng-ai/openidea --draft --base main --head audichuang:up/<name>
 - In the upstream body, `#<n>` refers to upstream. Never mention fork issues, fork PRs or fork-only commits there.
 - The fork's own issue and PR (`-R audichuang/openidea`, into `develop`) are a separate trail. Don't mix them up.
 - When the upstream PR carries a fix the fork already has (a fork commit, or a hunk `FORK.md` lists), record it in `FORK.md` in the same session, through a fork PR: next to that fix, the upstream PR number, how upstream's code differs (another function, a narrower scope), and what the fork keeps once it ships. Without it a rebase meets two versions of one fix in the same lines and has to work out again which to take (2026-12-02: upstream PRs 7472 and 7480 against the fork's window-group fixes, recorded only after the user asked). When it merges upstream, update that entry too.
+
+## CodeRabbit after ready
+
+The main line reads CodeRabbit 20 minutes after a PR turns ready and again 15 minutes after every push, and hands what it finds to the PR's worker: a worker that has reported done is idle and won't look. Each push is reviewed again and can bring new findings (9675 and 9639 each got one per later round; on 2026-12-11 eight items on five PRs sat 4–9 hours with no reply and no draft). It is not asked to review earlier: no `@coderabbitai full review` on a draft and no local CodeRabbit CLI (the user's call, 2026-12-12).
+
+Read four places, not only the threads: the inline threads; the review body ("Outside the diff" findings and "Failed pre-merge checks" have no thread: 9638 had one of each); the "Pre-merge checks" table in its first comment; and its replies inside threads (on 9675 it asked for the running-app check and run-smoke output of the evidence table; it reads `AGENTS.md`).
+
+Sort each finding as you would a reviewer's, ignoring its severity label (the ones the maintainer fixed himself were all Minor):
+
+- Reproduces and belongs to this PR, or is worse than `main` (your own fix commits included: 9639's fix added a Unix-only test without `#[cfg(unix)]`): fix it with a test that fails before.
+- Holds, but `main` behaves the same or the fix belongs to shared code outside this PR: decline.
+- Doesn't reproduce, or it misread the code: decline with the fact it missed.
+- A pre-merge warning: fix the body (a `Closes` that covers only part of the issue becomes a plain reference plus a scope sentence). An evidence request: add it to "How it was verified" when the evidence table asks for it for this kind of change, else decline.
+
+Then push once for the whole round, with the replies ready (the rule above on a push and its text): it reviews per push, 10 an hour per repository on our one account.
+
+One line in every thread you acted on (the user's call, 2026-12-12: a fixed thread gets its line too, though CodeRabbit would resolve it without one):
+
+- Fixed: `Fixed in <sha>: <what changed, and what stays as on main>.` It then marks the thread addressed and resolves it.
+- Declined: `Leaving this as is in this PR. <what triggers it and what happens>. <the code on main that does the same>, so <where the change belongs>.` (9639's index-lock thread). State facts of this PR only: it stores a decline as a repository Learning under the replier's name and applies it to later reviews, so no general rules.
+- One or two sentences, the verdict first. No thanks, no questions, no `@coderabbitai`, and no second reply when it answers back and you have no new fact: the thread stays for the maintainer.
+- Every reply in its threads is a chat message, 25 an hour on our one account; replies over the limit are dropped, not queued (a contributor who answered every thread hit it on 2026-12-11). The main line, which approves every reply, puts a round of more than about 20 into one PR comment that lists the threads.
+
+Don't resolve threads (it resolves fixed ones; a declined one is the maintainer's to judge, and open threads don't block his merge), don't use its commands (`resolve`, `pause`, `ignore`, `review`, `resume`) and don't tick the checkboxes in its comments (Autofix, unit tests and CI fixes act on the branch). It pauses after five reviewed commits: report that instead of resuming it.
+
+Stop when a round brings nothing that breaks real use: decline what is left in one sentence each. Replies go through the same approval as any upstream text. All of this rests on one day of data (2026-12-11): recheck how the maintainer treats its findings before relying on it after 2026-12-25.
 
 ## Parallel workers
 
