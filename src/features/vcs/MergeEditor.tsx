@@ -309,7 +309,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     // Scroll the three panes together, lined up through their changes.
     const stopSync = syncMergeScroll({ ours, result, theirs });
     const stopWheel = [leftHandleRef.current, rightHandleRef.current].map((handle) =>
-      handle ? bindDividerWheel(handle, result) : undefined,
+      handle ? bindDividerWheel(handle, result, (e) => stopSync.wheel("result", e)) : undefined,
     );
     const left = leftDividerRef.current;
     const right = rightDividerRef.current;

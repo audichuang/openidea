@@ -579,6 +579,34 @@ test("difference navigation focuses and centres the merge result caret with sync
   await check(101);
 });
 
+test("a wheel over the result at its end scrolls the longer sides on to their ends, and back", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  const base = Array.from({ length: 30 }, (_, i) => `line ${i}`);
+  const tail = (tag: string) => Array.from({ length: 150 }, (_, i) => `${tag} ${i}`);
+  // Both sides add a long tail: the result keeps the base's 30 lines until the conflict is resolved.
+  await mountMerge(page, [lines(...base), lines(...base, ...tail("ours")), lines(...base, ...tail("theirs"))]);
+  const scroller = (pane: string) => page.getByRole("region", { name: pane }).locator(".cm-scroller");
+  const atEnd = (pane: string) =>
+    scroller(pane).evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 2);
+  const tops = () =>
+    page.locator("#merge-host .cm-scroller").evaluateAll((els) => els.map((el) => Math.round(el.scrollTop)));
+  const box = (await scroller("Result").boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await expect
+    .poll(async () => {
+      await page.mouse.wheel(0, 400);
+      return (await atEnd("Your version")) && (await atEnd("Their version"));
+    })
+    .toBe(true);
+  expect(await atEnd("Result")).toBe(true);
+  await expect
+    .poll(async () => {
+      await page.mouse.wheel(0, -400);
+      return tops();
+    })
+    .toEqual([0, 0, 0]);
+});
+
 test("scrolling one pane sideways scrolls the other two to the same offset", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 600 });
   const long = (tag: string) => `const ${tag} = "${"x".repeat(400)}";`;

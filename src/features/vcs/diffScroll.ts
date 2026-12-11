@@ -232,7 +232,7 @@ function loadRatio(fallback = 50): number {
   return fallback;
 }
 
-function verticalWheelPixels(view: EditorView, event: WheelEvent): number {
+export function verticalWheelPixels(view: EditorView, event: WheelEvent): number {
   const mode = event.deltaMode;
   const scale =
     mode === WheelEvent.DOM_DELTA_LINE
