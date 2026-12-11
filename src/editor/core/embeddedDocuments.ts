@@ -142,10 +142,18 @@ export function activateEmbeddedDocuments() {
         const edited = [...manager.byId.values()].filter(
           (model) => !handed.has(model) && model.sync.acked !== acked.get(model),
         );
-        if (!edited.length) return;
+        if (!edited.length) break;
         mark();
         // oxlint-disable-next-line no-await-in-loop -- writes what was typed during the save before
         await Promise.all(edited.map((model) => model.save("explicit")));
+      }
+      // fork: the loop above saves what this window typed. A change the backend made meanwhile (a
+      // plugin's or an MCP edit) is not counted in `acked`, and releasing the last reference would
+      // drop it: the window stays open, and closing again saves it.
+      const unsaved = [...manager.byId.values()].filter((model) => !handed.has(model) && model.getMeta().dirty);
+      if (unsaved.length) {
+        const paths = unsaved.map((model) => model.path).join(", ");
+        throw new Error(tx`${paths} changed while it was being saved. Close again to save it.`);
       }
     },
     async dispose() {

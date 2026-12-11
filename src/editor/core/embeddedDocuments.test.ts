@@ -288,13 +288,56 @@ it("does not save another window's edits that arrive while the closing window sa
       return saved;
     };
     const before = backend.files.get("/p/b.txt");
-    await documents.saveAndHandOff("main", documents.save);
+    // fork: the close does not save the other window's text, and is refused once while it is unsaved.
+    const refused = await documents.saveAndHandOff("main", documents.save).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(refused).toBeInstanceOf(Error);
+    expect(String(refused)).toContain("/p/b.txt");
+    expect(documents.dirty()).toBe(true);
     expect(backend.files.get("/p/b.txt")).toBe(before);
   } finally {
     backend.save = save;
     view.destroy();
     doc.release();
     shared.release();
+    await documents.dispose();
+  }
+});
+
+// fork: upstream's loop saves what this window typed during its save. A change the backend made
+// meanwhile is not this window's edit, and releasing the last reference would drop it.
+it("keeps a closing window open while a change the backend made during its save is unsaved", async () => {
+  _resetLanguages();
+  const documents = activateEmbeddedDocuments();
+  const backend = ipcBackend as MemoryBackend;
+  const doc = await attachDocument("/p/a.txt");
+  const view = new EditorView({ doc: doc.text(), extensions: [doc.extension] });
+  try {
+    let patched = false;
+    const refused = await documents
+      .saveAndHandOff("main", async () => {
+        await documents.save();
+        if (patched) return;
+        patched = true;
+        // What a plugin's edit of an open document does: the buffer changes, nothing is written.
+        backend.patch(doc.doc, [{ from: 0, to: 0, insert: "plugin " }]);
+      })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    expect(refused).toBeInstanceOf(Error);
+    expect(String(refused)).toContain("/p/a.txt");
+    expect(documents.dirty()).toBe(true);
+    // Closing again saves it.
+    await documents.saveAndHandOff("main", documents.save);
+    expect(backend.files.get("/p/a.txt")).toMatch(/^plugin /);
+    expect(documents.dirty()).toBe(false);
+  } finally {
+    view.destroy();
+    doc.release();
     await documents.dispose();
   }
 });

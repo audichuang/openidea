@@ -1903,6 +1903,7 @@
   "Plugin package": "插件包",
   "Could not reach GitHub": "无法连接到 GitHub",
   "Could not save": "无法保存",
+  "{paths} changed while it was being saved. Close again to save it.": "{paths} 在保存期间又有更改。再次关闭即可保存。",
   "Coverage": "覆盖率",
   "Coverage is hidden in editors and the project view.": "覆盖率已在编辑器和项目视图中隐藏。",
   "Coverage needs the desktop app": "覆盖率需要桌面应用",
