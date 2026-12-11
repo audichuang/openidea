@@ -333,11 +333,7 @@ export function scheduleRepoRefresh(root: string, delay = 200) {
   }
   const norm = stripSlash(root);
   const matched = s.roots.find((r) => stripSlash(r) === norm);
-  // fork: a repository inside another one (a submodule, a nested checkout) gets the full refresh.
-  // The backend gives its root to the enclosing repository (`Repos::for_path`), so the scoped read
-  // returns none of its own changes and the merge below would drop its rows.
-  const nested = s.roots.some((r) => norm.startsWith(`${stripSlash(r)}/`));
-  if (matched && !nested && s.statusLoaded && s.roots.length > 1 && s.unavailableRoots.length === 0) {
+  if (matched && s.statusLoaded && s.roots.length > 1 && s.unavailableRoots.length === 0) {
     pendingRepoRoots.add(matched);
     pendingRefs = true;
     if (pendingRepoRoots.size >= s.roots.length) {
@@ -410,7 +406,11 @@ async function runScheduled(): Promise<void> {
       pendingPaths.clear();
     }
     const s = useVcs.getState();
-    if (!s.statusLoaded || s.unavailableRoots.length > 0 || repos.length >= s.roots.length) {
+    // fork: a repository inside another one (a submodule, a nested checkout) gets the full refresh.
+    // The backend gives its root to the enclosing repository (`Repos::for_path`), so the scoped read
+    // returns none of its own changes and the merge would drop its rows.
+    const nested = repos.some((repo) => s.roots.some((r) => stripSlash(repo).startsWith(`${stripSlash(r)}/`)));
+    if (nested || !s.statusLoaded || s.unavailableRoots.length > 0 || repos.length >= s.roots.length) {
       return refreshStatus(pendingRefs);
     }
     return refreshStatus(pendingRefs, repos);

@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FileStatus } from "@/bindings";
 import { commands } from "@/platform/ipc";
-import { scheduleRepoRefresh, useVcs } from "../store";
+import { schedulePathsRefresh, scheduleRepoRefresh, useVcs } from "../store";
 
 const file = (path: string, relPath: string, unstaged: FileStatus["unstaged"] = "modified"): FileStatus => ({
   path,
@@ -13,7 +13,7 @@ const file = (path: string, relPath: string, unstaged: FileStatus["unstaged"] = 
   renamedFrom: null,
 });
 
-const roots = ["/ws/parent", "/ws/parent/nested"];
+const roots = ["/ws/parent", "/ws/parent/nested", "/ws/other"];
 
 describe("refresh of a repository nested in another", () => {
   afterEach(() => {
@@ -71,5 +71,14 @@ describe("refresh of a repository nested in another", () => {
     scheduleRepoRefresh("/ws/parent", 10);
     await vi.advanceTimersByTimeAsync(20);
     expect(statusPathsSpy).toHaveBeenCalledWith(["/ws/parent"]);
+
+    // Another repository's event batched with a file of the nested one: its root joins the scope.
+    statusPathsSpy.mockClear();
+    fullStatusSpy.mockClear();
+    scheduleRepoRefresh("/ws/other", 10);
+    schedulePathsRefresh(["/ws/parent/nested/n.txt"], 10);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(fullStatusSpy).toHaveBeenCalled();
+    expect(statusPathsSpy).not.toHaveBeenCalled();
   });
 });
