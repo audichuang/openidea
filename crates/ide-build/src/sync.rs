@@ -538,9 +538,8 @@ pub fn sync_maven(
             .map(|t| maven::parse_effective_pom_in(&t, repo.as_deref()))
             .unwrap_or_default();
         let trees = maven::parse_dependency_tree(&out.text);
-        if !options.offline
-            && let Some(local) = repo.clone().or_else(maven::default_local_repo)
-        {
+        let offline = options.offline || options.maven_options.iter().any(|o| o == "-o" || o == "--offline");
+        if !offline && let Some(local) = repo.clone().or_else(maven::default_local_repo) {
             let missing = maven::missing_jars::missing_jars(&local, &trees);
             if !missing.is_empty() {
                 progress(SyncProgress {
@@ -558,6 +557,16 @@ pub fn sync_maven(
                     &local,
                     maven::maven_version(command),
                     cancel,
+                    |line| {
+                        if let Some(url) =
+                            line.strip_prefix("Downloading from ").and_then(|l| l.split_once(": ")).map(|(_, u)| u)
+                        {
+                            progress(SyncProgress {
+                                message: format!("Downloading {}", url.rsplit('/').next().unwrap_or(url)),
+                                fraction: None,
+                            });
+                        }
+                    },
                 )?);
             }
         }
@@ -1438,7 +1447,7 @@ mod tests {
     /// `org.x:gone`; its `dependency:resolve` (the missing-jar download) writes `have`'s jar
     /// into the local repository and fails for `gone` as Maven does.
     #[cfg(unix)]
-    fn synced_with_missing_jars(base: &Path, offline: bool) -> (PathBuf, MavenModel) {
+    fn synced_with_missing_jars(base: &Path, offline: bool, extra: &[&str]) -> (PathBuf, MavenModel) {
         use std::os::unix::fs::PermissionsExt;
         let (root, repo) = (base.join("p"), base.join("m2"));
         std::fs::create_dir_all(&root).unwrap();
@@ -1468,7 +1477,10 @@ mod tests {
         let cache = base.join("cache");
         let options = SyncOptions {
             maven_command: Some(launcher.to_string_lossy().into_owned()),
-            maven_options: vec![format!("-Dmaven.repo.local={}", repo.display())],
+            maven_options: [format!("-Dmaven.repo.local={}", repo.display())]
+                .into_iter()
+                .chain(extra.iter().map(|o| o.to_string()))
+                .collect(),
             offline,
             ..Default::default()
         };
@@ -1481,7 +1493,7 @@ mod tests {
     #[test]
     fn maven_sync_downloads_the_jars_the_tree_left_out() {
         let tmp = tempfile::tempdir().unwrap();
-        let (have, model) = synced_with_missing_jars(tmp.path(), false);
+        let (have, model) = synced_with_missing_jars(tmp.path(), false, &[]);
         assert!(have.is_file());
         let args = std::fs::read_to_string(tmp.path().join("args")).unwrap();
         let resolve = args.split("-B\n").find(|run| run.contains(":resolve")).unwrap();
@@ -1498,11 +1510,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_offline_maven_sync_downloads_nothing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (have, model) = synced_with_missing_jars(tmp.path(), true);
-        assert!(!have.is_file());
-        assert!(!std::fs::read_to_string(tmp.path().join("args")).unwrap().contains(":resolve"));
-        assert_eq!(model.sync_error, None);
+        for (offline, extra) in [(true, &[][..]), (false, &["-o"][..]), (false, &["--offline"][..])] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (have, model) = synced_with_missing_jars(tmp.path(), offline, extra);
+            assert!(!have.is_file(), "{extra:?}");
+            assert!(!std::fs::read_to_string(tmp.path().join("args")).unwrap().contains(":resolve"), "{extra:?}");
+            assert_eq!(model.sync_error, None, "{extra:?}");
+        }
     }
 
     /// #9099: plain Maven must not receive `-T1` — its multi-threaded builder

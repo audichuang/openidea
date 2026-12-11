@@ -156,7 +156,7 @@ pub(crate) fn report(still: &[MissingJar], output: &str, fallback: &str) -> Opti
         let reasons: Vec<&str> = output
             .lines()
             .map(|l| l.trim_start_matches("[ERROR]").trim())
-            .filter(|l| l.contains(&coordinate) && !l.starts_with("dependency:"))
+            .filter(|l| names_exactly(l, &coordinate) && !l.starts_with("dependency:"))
             .collect();
         text.push_str(&format!("\n{coordinate}"));
         if reasons.is_empty() {
@@ -186,6 +186,7 @@ pub(crate) fn download(
     repo: &Path,
     maven: Option<MavenVersion>,
     cancel: &CancellationToken,
+    mut on_line: impl FnMut(&str),
 ) -> IdeResult<Option<String>> {
     let scratch = tempfile::Builder::new().prefix("openidea-missing-jars-").tempdir()?;
     let pom = scratch.path().join("pom.xml");
@@ -195,10 +196,17 @@ pub(crate) fn download(
     args.extend(options.iter().cloned());
     args.extend(["-f".into(), pom.to_string_lossy().into_owned()]);
     args.push(super::plugin_goal("dependency:resolve", Some(repo), maven));
-    let out = process::run(command, &args, dir, env, cancel, |_, _| {})?;
+    let out = process::run(command, &args, dir, env, cancel, |_, line| on_line(line))?;
     let still: Vec<MissingJar> = jars.iter().filter(|jar| !jar.path.is_file()).cloned().collect();
     let fallback = if out.success { String::new() } else { crate::sync::error_summary(&out) };
     Ok(report(&still, &out.text, &fallback))
+}
+
+/// Whether `line` names `coordinate` itself, not a longer version (`1.0` in `1.0.1`).
+fn names_exactly(line: &str, coordinate: &str) -> bool {
+    line.match_indices(coordinate).any(|(i, _)| {
+        line[i + coordinate.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric() && c != '.' && c != '-')
+    })
 }
 
 #[cfg(test)]
@@ -286,7 +294,8 @@ mod tests {
             classifier: None,
             path: PathBuf::new(),
         };
-        let output = "[ERROR] dependency: verify:gone:jar:2.0 (compile)\n\
+        let output = "[ERROR] \tCould not find artifact verify:other:jar:2.0.1 in nexus (https://n/r)\n\
+                      [ERROR] dependency: verify:gone:jar:2.0 (compile)\n\
                       [ERROR] \tCould not find artifact verify:gone:jar:2.0 in nexus (https://n/r)\n\
                       [ERROR] -> [Help 1]\n";
         assert_eq!(report(&[], output, "x"), None);
