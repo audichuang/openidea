@@ -800,7 +800,10 @@ function useCommitChecks() {
     () =>
       dialogList
         ? dialogListChecks(status, root, lists, userChecks, dialogList)
-        : inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll, includeByDefault, { roots, excluded }),
+        : inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll, includeByDefault, {
+            roots,
+            excluded,
+          }),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- inclusionChecks reads the kinds from the store
     [status, root, lists, userChecks, staging, allowCommitAll, includeByDefault, kinds, dialogList, roots, excluded],
   );
