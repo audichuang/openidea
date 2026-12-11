@@ -538,6 +538,29 @@ pub fn sync_maven(
             .map(|t| maven::parse_effective_pom_in(&t, repo.as_deref()))
             .unwrap_or_default();
         let trees = maven::parse_dependency_tree(&out.text);
+        if !options.offline
+            && let Some(local) = repo.clone().or_else(maven::default_local_repo)
+        {
+            let missing = maven::missing_jars::missing_jars(&local, &trees);
+            if !missing.is_empty() {
+                progress(SyncProgress {
+                    message: format!("Downloading {} missing jars", missing.len()),
+                    fraction: None,
+                });
+                let effective_poms: Vec<String> = std::fs::read_to_string(&effective).into_iter().collect();
+                errors.extend(maven::missing_jars::download(
+                    command,
+                    &sync_maven_options(&options.maven_options),
+                    &root.join(&top.dir),
+                    &options.env,
+                    &effective_poms,
+                    &missing,
+                    &local,
+                    maven::maven_version(command),
+                    cancel,
+                )?);
+            }
+        }
         for (key, plugins, deps) in effective_projects {
             let dependencies = trees.iter().find(|(k, _)| *k == key).map(|(_, t)| t.clone()).unwrap_or(deps);
             cache.projects.push(CachedMavenProject { key, plugins, dependencies });
@@ -1409,6 +1432,77 @@ mod tests {
         // `-T1` pins the daemon serial so the dependency trees stay parseable.
         assert!(args.contains("-T1"), "args: {args}");
         assert!(args.contains("maven-help-plugin:"), "args: {args}");
+    }
+
+    /// A launcher whose `dependency:tree` lists `g:core` depending on `org.x:have` and
+    /// `org.x:gone`; its `dependency:resolve` (the missing-jar download) writes `have`'s jar
+    /// into the local repository and fails for `gone` as Maven does.
+    #[cfg(unix)]
+    fn synced_with_missing_jars(base: &Path, offline: bool) -> (PathBuf, MavenModel) {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, repo) = (base.join("p"), base.join("m2"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><groupId>g</groupId><artifactId>core</artifactId><version>1</version></project>",
+        )
+        .unwrap();
+        let launcher = base.join("mvn");
+        let have = repo.join("org/x/have/1.0/have-1.0.jar");
+        std::fs::write(
+            &launcher,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> {log}\n\
+                 case \"$*\" in *:resolve*) mkdir -p {dir} && : > {have}\n\
+                 echo '[ERROR] dependency: org.x:gone:jar:2.0 (compile)'\n\
+                 echo '[ERROR] \tCould not find artifact org.x:gone:jar:2.0 in nexus (https://n/r)'\n exit 1;;\n\
+                 *) printf '[INFO] --- dependency:3.8.1:tree (default-cli) @ core ---\\n[INFO] g:core:jar:1\\n\
+                 [INFO] +- org.x:have:jar:1.0:compile\\n[INFO] \\\\- org.x:gone:jar:2.0:compile\\n';;\nesac\n",
+                log = base.join("args").display(),
+                dir = have.parent().unwrap().display(),
+                have = have.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cache = base.join("cache");
+        let options = SyncOptions {
+            maven_command: Some(launcher.to_string_lossy().into_owned()),
+            maven_options: vec![format!("-Dmaven.repo.local={}", repo.display())],
+            offline,
+            ..Default::default()
+        };
+        sync_maven(&root, &cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
+        let model = crate::load_linked(&root, &cache, None, &Default::default(), &Default::default()).maven.unwrap();
+        (have, model)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn maven_sync_downloads_the_jars_the_tree_left_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (have, model) = synced_with_missing_jars(tmp.path(), false);
+        assert!(have.is_file());
+        let args = std::fs::read_to_string(tmp.path().join("args")).unwrap();
+        let resolve = args.split("-B\n").find(|run| run.contains(":resolve")).unwrap();
+        assert!(resolve.contains("-U\n") && resolve.contains(maven::LOCAL_REPO_TRACKING_ARG), "{resolve}");
+        assert_eq!(
+            model.sync_error.as_deref(),
+            Some(
+                "Could not download org.x:gone:jar:2.0\norg.x:gone:jar:2.0\n  \
+                 Could not find artifact org.x:gone:jar:2.0 in nexus (https://n/r)"
+            )
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_offline_maven_sync_downloads_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (have, model) = synced_with_missing_jars(tmp.path(), true);
+        assert!(!have.is_file());
+        assert!(!std::fs::read_to_string(tmp.path().join("args")).unwrap().contains(":resolve"));
+        assert_eq!(model.sync_error, None);
     }
 
     /// #9099: plain Maven must not receive `-T1` — its multi-threaded builder
