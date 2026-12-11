@@ -122,6 +122,7 @@ import { commonBranchMenu } from "../branchMenu";
 import { VcsDialogHost } from "../dialogs";
 import { showPushDialog } from "../remoteUi";
 import { forkPushChecked } from "../forkPushChecked";
+import { repoColorOf } from "../repoBranches";
 import { useVcs } from "../store";
 
 type Note = { title: string; body?: string };
@@ -395,6 +396,19 @@ async function openPushDialog() {
   // The fork starts with no repository checked (#224).
   fireEvent.click(screen.getByRole("button", { name: "Select All" }));
 }
+
+it("marks each repository row with the repository's colour from the branches popup", async () => {
+  await openPushDialog();
+  const { roots, branchRoots } = useVcs.getState();
+  const slots = roots.map((root) => {
+    const row = screen.getByTitle(root.slice(3)).closest('[role="treeitem"]');
+    expect(row).not.toBeNull();
+    const slot = row?.querySelector("[data-repo-color]")?.getAttribute("data-repo-color");
+    expect(slot).toBe(String(repoColorOf(root, roots, branchRoots)));
+    return slot;
+  });
+  expect(new Set(slots).size).toBe(roots.length);
+});
 
 it("lists every repository on Push all, checks none, expands none and shows no files", async () => {
   mocks.upToDate.add("/p/c");
