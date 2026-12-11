@@ -189,9 +189,12 @@ Measure in the dev app, with the window frontmost (background windows throttle `
 
 Backend time (Rust work behind a command) follows its own rules:
 
+- **Repeated idle CPU spikes**: record a quiet baseline, then isolate focus changes and file events. Correlate each trigger with scan counts, `prewalked`, walk and classification times, and Git status requests. Sample the same build during a spike. A scan log alone cannot attribute process CPU, and a prewalked scan already received its file list.
 - **Measure file-heavy Rust on this Mac, not on `rust-remote`'s Linux host.** Linux hides macOS costs: `File::sync_all` is `F_FULLFSYNC` here (3.5 ms per file against 0.03 ms unsynced, 2026-12-04) and `realpath` is about 3× slower, so a 1.5 s Linux run was 286 s of paste in the app.
 - **Build the crates under test optimized, the rest as usual**: start `pnpm dev:app` with `CARGO_PROFILE_DEV_PACKAGE_<CRATE>_OPT_LEVEL=3` per crate (`IDE_CLIP`, `IDE_HOST`); unoptimized, the copy picker took 4.7 s against 2.4 s.
 - **Interleave the A/B in one sitting**: before, after, then before again (or alternate rounds), with `sysctl -n vm.loadavg` logged per round. A fixture of tens of thousands of new files keeps `fseventsd` near 100% CPU for 5+ minutes, and other sessions' builds moved single runs from 15 s to 43 s. When load drifts, trust CPU-sample shares (`sample <pid>`) over wall time.
+
+For Git Log, Commit and Push layout changes, use two disposable repositories whose long names differ near the end, long branches, and staged and unstaged edits. At default and narrow widths in staging mode, show how to distinguish the target repository and branch before acting. Check repository colours across views and verify the selected repository against the actual staged paths or a local bare remote.
 
 ## Evidence
 
