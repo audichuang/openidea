@@ -207,7 +207,8 @@ fn each_window_of_a_shared_project_gets_agent_events() {
 }
 
 /// fork: joining a project another window has open restores this window's untitled buffers into
-/// it. One the project already holds under the same key is the other window's draft.
+/// it, over the other window's drafts of the same key, which that window can still create or edit
+/// while the join runs. No window carrying one joins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn joining_an_open_project_is_refused_while_both_hold_an_untitled_buffer_of_the_same_key() {
     let tmp = tempfile::tempdir().unwrap();
@@ -241,8 +242,15 @@ async fn joining_an_open_project_is_refused_while_both_hold_an_untitled_buffer_o
     assert_eq!(light.documents.snapshot(light_doc.id).unwrap().text, "draft of the LightEdit window");
     assert_eq!(b.documents.snapshot(b_doc.id).unwrap().text, "draft of B");
 
-    // Once the drafts no longer collide, the window joins and brings its own along.
+    // Not even while the two drafts match, or once the project holds none of that key.
+    b.documents.replace_all(b_doc.id, "draft of A").unwrap();
+    assert!(host.open_project("w1", &root_b).is_err());
     b.documents.close(b_doc.id);
+    assert!(host.open_project("w1", &root_b).is_err());
+    assert!(Arc::ptr_eq(&host.project("w1").unwrap(), &a));
+    assert_eq!(a.documents.snapshot(a_doc.id).unwrap().text, "draft of A");
+
+    // Without drafts the window joins.
+    a.documents.close(a_doc.id);
     assert!(Arc::ptr_eq(&host.open_project("w1", &root_b).unwrap(), &b));
-    assert!(b.documents.untitled_buffers().iter().any(|(_, text, dirty)| text == "draft of A" && *dirty));
 }

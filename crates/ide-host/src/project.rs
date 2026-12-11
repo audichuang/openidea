@@ -240,17 +240,16 @@ impl Host {
         let opening_root = (!background).then(|| self.opening(&format!("root:{}", root.display())));
         let _opening_root = opening_root.as_ref().map(|lock| lock.lock());
         // fork: joining restores the carried untitled buffers over the project's own of the same key,
-        // which are another window's drafts. Refused while the two differ, before this window leaves
-        // its project, so both drafts stay (reproduced on upstream 7e796430f, #980).
+        // which are another window's drafts, and that window can create or edit one between any check
+        // and the restore. So no window carrying any joins: refused before it leaves its project, so
+        // every draft stays (reproduced on upstream 7e796430f, #980).
         if !background
-            && let Some(shared) = self.open_elsewhere(&root)
-            && let held = shared.documents.untitled_buffers()
-            && let Some((key, ..)) =
-                carried.iter().find(|(key, text, _)| held.iter().any(|(k, t, _)| k == key && t != text))
+            && let Some((key, ..)) = carried.first()
+            && self.open_elsewhere(&root).is_some()
         {
             let name = key.strip_prefix("untitled:").unwrap_or(key);
             return Err(IdeError::invalid(format!(
-                "{name} is an unsaved draft in this window and in the window that has {} open. Save or close one of them, then open the project again.",
+                "{name} is an unsaved draft here and another window has {} open. Save or close the untitled drafts, then open the project again.",
                 root.display()
             )));
         }
