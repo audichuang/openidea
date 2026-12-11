@@ -9,6 +9,7 @@ vi.mock("@/platform/ipc", () => ({
   },
   commands: ipc,
   onIdeEvent: () => () => {},
+  isTauri: () => false,
 }));
 
 import {
