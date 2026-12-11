@@ -576,6 +576,26 @@ async fn project_reload_reimports_on_jdtls_and_java_analyzer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_build_reload_makes_java_analyzer_import_again() {
+    let h = harness_for("java", "java", &[("java-analyzer", incremental_caps()), ("jdtls", incremental_caps())], &[]);
+    let pom = h.root.join("pom.xml");
+    std::fs::write(&pom, "<project/>").unwrap();
+    h.open("Main.java", "class Main {}");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let watched = |name: &str| h.launcher.state(name).notified("workspace/didChangeWatchedFiles");
+
+    // The build files did not change on disk: only the reload says they did.
+    h.mgr.java_analyzer_reimport(std::slice::from_ref(&pom));
+    eventually(|| watched("java-analyzer").len() == 1).await;
+    assert_eq!(watched("java-analyzer")[0]["changes"], json!([{ "uri": uri_of(&pom), "type": 2 }]));
+    // jdtls is asked with its own command instead.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(watched("jdtls").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn generated_maven_sources_reach_a_java_server_that_does_not_import_them() {
     let h = harness_for("java", "java", &[("java-analyzer", incremental_caps())], &[]);
     std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
