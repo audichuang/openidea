@@ -137,13 +137,18 @@ class UnifiedControls extends GutterMarker {
 }
 
 /**
- * Revert (and, with `inclusion`, the block checkbox) of each unified change, on the
- * block's first displayed row: its first deleted widget row, or its first text row for
- * an insertion.
+ * Revert (and, with `inclusion`, the block checkbox) of each change, on the block's first
+ * displayed row: in a unified diff its first deleted widget row, or its first text row for
+ * an insertion; in the right pane of a side-by-side diff the line where the change starts.
  */
 export function unifiedRevertGutter(
   revert: (chunk: Chunk) => void,
-  inclusion?: { markers: (view: EditorView) => RangeSet<GutterMarker>; changed: (u: ViewUpdate) => boolean },
+  inclusion?: {
+    markers: (view: EditorView) => RangeSet<GutterMarker>;
+    changed: (u: ViewUpdate) => boolean;
+    /** The right pane of a side-by-side diff, which has no deleted rows of its own. */
+    split?: boolean;
+  },
 ): Extension {
   let previous: readonly Chunk[] | undefined;
   const buttons = new Map<number, { deleted: boolean; button: HunkButtons }>();
@@ -153,9 +158,15 @@ export function unifiedRevertGutter(
     if (chunks !== previous) {
       previous = chunks;
       buttons.clear();
+      const doc = view.state.doc;
+      const split = !!inclusion?.split;
       for (const chunk of chunks ?? []) {
-        buttons.set(chunk.fromB, {
-          deleted: chunk.fromA < chunk.toA,
+        const at = split ? doc.lineAt(Math.min(chunk.fromB, doc.length)).from : chunk.fromB;
+        // A deletion at the end of a file without a final newline lands on the line of the change
+        // before it; like their checkboxes, the two share the first one's Revert.
+        if (buttons.has(at)) continue;
+        buttons.set(at, {
+          deleted: !split && chunk.fromA < chunk.toA,
           button: new HunkButtons([{ icon: "diff-revert", label: "Revert", run: () => revert(chunk) }]),
         });
       }

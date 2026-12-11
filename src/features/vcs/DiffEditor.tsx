@@ -1118,7 +1118,15 @@ function TwoPaneDiff({
             focusTracker("b"),
             findWatch("b"),
             keepEdits("b"),
-            includable ? inclusionGutter(path, textA, setFileInclusion) : [],
+            includable
+              ? inclusionGutter(
+                  path,
+                  textA,
+                  setFileInclusion,
+                  canRevert ? (chunk) => apply(merge?.chunks.indexOf(chunk) ?? -1, "a") : undefined,
+                  true,
+                )
+              : [],
             canRevert && !includable ? hoverRevert((_v, i) => apply(i, "a")) : [],
           ],
         },

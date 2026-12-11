@@ -250,6 +250,7 @@ export function inclusionGutter(
   base: string,
   report: (state: FileInclusion | null) => void,
   revert?: (chunk: Chunk) => void,
+  split = false,
 ): Extension {
   const original = diffDocument(base);
   let keys: string[] = [];
@@ -379,6 +380,7 @@ export function inclusionGutter(
       ? unifiedRevertGutter(revert, {
           markers,
           changed: (u) => u.transactions.some((t) => t.effects.some((e) => e.is(setBlocks) || e.is(refresh))),
+          split,
         })
       : gutter({ class: "cm-include-gutter", markers }),
   ];

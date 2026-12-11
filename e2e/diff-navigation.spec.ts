@@ -119,6 +119,61 @@ test("includes and excludes original and working lines in a unified diff selecti
   await expect(toolbar).not.toContainText("0 included");
 });
 
+for (const alignChanges of [false, true]) {
+  test(`reverts each change from the commit checkbox gutter of a side-by-side diff (aligned=${alignChanges})`, async ({
+    workbench: page,
+  }) => {
+    await stubDesktop(page);
+    const before = "start\nold\nkeep1\ngone\nkeep2\nkeep3\nlast\n";
+    await page.evaluate(
+      async ({ before, alignChanges }) => {
+        const path = "/dev/acme-api/revert.txt";
+        const after = "start\nnew\nkeep1\nkeep2\nadded\nkeep3\n";
+        localStorage.setItem(
+          "openidea.vcs.diffOptions",
+          JSON.stringify({ mode: "split", collapse: false, alignChanges }),
+        );
+        const handlers = window.__ipc.handlers;
+        handlers.vcs_file_at = () => before;
+        handlers.vcs_diff_hunks = () => [
+          { kind: "modified", start: 1, lines: 1, oldStart: 1, oldLines: 1, oldText: "old\n" },
+          { kind: "deleted", start: 3, lines: 0, oldStart: 3, oldLines: 1, oldText: "gone\n" },
+          { kind: "added", start: 4, lines: 1, oldStart: 5, oldLines: 0, oldText: "" },
+          { kind: "deleted", start: 6, lines: 0, oldStart: 6, oldLines: 1, oldText: "last\n" },
+        ];
+        handlers.fs_probe = () => ({ size: after.length, binary: false, tooLarge: false });
+        const backendPath = "/src/editor/core/backend.ts";
+        const { docBackend } = await import(/* @vite-ignore */ backendPath);
+        (docBackend() as MemoryBackend).files.set(path, after);
+        const storePath = "/src/features/vcs/store.ts";
+        const { useVcs } = await import(/* @vite-ignore */ storePath);
+        const status = { path, relPath: "revert.txt", unstaged: "modified", staged: null, renamedFrom: null };
+        useVcs.setState({ status: [status], byPath: new Map([[path, status]]) });
+        const inputPath = "/src/features/vcs/diffInput.ts";
+        const { openDiff } = await import(/* @vite-ignore */ inputPath);
+        await openDiff({ path, left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" } });
+      },
+      { before, alignChanges },
+    );
+
+    const pane = page.locator(".cm-editor.cm-merge-b");
+    const checks = pane.locator(".cm-include-hunk");
+    const reverts = pane.locator(".cm-include-gutter").getByRole("button", { name: "Revert", exact: true });
+    // Every change keeps its checkbox and gets a Revert beside it, deletions included.
+    await expect(checks).toHaveCount(4);
+    await expect(reverts).toHaveCount(4);
+    const text = () =>
+      pane
+        .locator(".cm-content")
+        .evaluate((el) => (el as HTMLElement & { cmTile: { view: EditorView } }).cmTile.view.state.doc.toString());
+    for (let left = 4; left > 0; left--) {
+      await reverts.first().click();
+      await expect(reverts).toHaveCount(left - 1);
+    }
+    expect(await text()).toBe(before);
+  });
+}
+
 test("a narrow diff keeps navigation, settings and the difference count visible", async ({ workbench: page }) => {
   const toolbar = await openChain(page);
   await page.setViewportSize({ width: 400, height: 600 });
