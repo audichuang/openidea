@@ -110,7 +110,8 @@ impl CatalogCache {
         }
     }
 
-    #[cfg(test)]
+    // Its one caller is a unix-only test: on Windows a plain `cfg(test)` leaves it unused.
+    #[cfg(all(test, unix))]
     pub(crate) fn has_entry(&self, key: &str) -> bool {
         self.entries.lock().contains_key(key)
     }
