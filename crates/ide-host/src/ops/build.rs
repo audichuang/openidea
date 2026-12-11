@@ -923,6 +923,7 @@ async fn update_java_projects(
     if let Err(e) = lsp.java_update_project_configs(updates, wait).await {
         tracing::debug!("Updating Java project configurations: {e}");
     }
+    lsp.java_analyzer_reimport(updates);
 }
 
 /// Re-read open library classes whose binary or attached sources changed in place.

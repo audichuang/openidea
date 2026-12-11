@@ -18,6 +18,7 @@ use std::sync::{Mutex, OnceLock};
 
 mod activation;
 pub mod completion;
+pub(crate) mod missing_jars;
 pub mod sources;
 
 pub use activation::ProfileActivation;
