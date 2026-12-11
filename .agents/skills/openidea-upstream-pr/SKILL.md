@@ -7,7 +7,7 @@ description: OpenIDEA-specific know-how for sending a pull request from this for
 
 Load the global `pr` skill first: its body rules, evidence rules and `references/perf-and-behaviour.md` apply. This skill adds only what is specific to OpenIDEA's upstream.
 
-An `up/*` worktree is cut from `origin/main` and has no copy of this skill or the fork's rules: read them with `git show fork/develop:<path>` after `git fetch fork +refs/heads/develop:refs/remotes/fork/develop`, and check that `git rev-parse fork/develop` equals `git ls-remote fork refs/heads/develop`. A worktree Orca creates from a PR narrows `remote.fork.fetch` to that one branch, so a plain `git fetch fork` left `fork/develop` at an old commit (2026-12-12).
+Whatever reads the fork's rules from `fork/develop` (`git show fork/develop:<path>`) fetches it first with `git fetch fork +refs/heads/develop:refs/remotes/fork/develop` and checks that `git rev-parse fork/develop` equals `git ls-remote fork refs/heads/develop`: a worktree Orca creates from a PR narrows `remote.fork.fetch` to that one branch, so a plain `git fetch fork` left `fork/develop` at an old commit (2026-12-12).
 
 ## When an upstream PR is allowed at all
 
