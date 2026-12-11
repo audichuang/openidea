@@ -188,7 +188,11 @@ pub(crate) fn status_paths(r: &Repo, paths: &[String]) -> IdeResult<Vec<FileStat
         return status(r);
     }
     let ignored = r.ignored.read().unwrap_or_else(|p| p.into_inner()).clone();
-    let (map, conflicts) = if !crate::execution_allowed() || r.cli_status.load(std::sync::atomic::Ordering::Acquire) {
+    // fork: the repositories the full read leaves to git (`needs_git_cli`) are left to it here too.
+    let (map, conflicts) = if !crate::execution_allowed()
+        || r.cli_status.load(std::sync::atomic::Ordering::Acquire)
+        || r.gix().is_ok_and(|repo| needs_git_cli(&repo))
+    {
         cli_status_paths(r, &ignored, &patterns)?
     } else {
         gix_entries(r, &ignored, &patterns).or_else(|e| {
