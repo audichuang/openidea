@@ -13,6 +13,7 @@ import {
   notebookSession,
   notebookSessions,
 } from "./session";
+import { forkNotebookReload } from "./forkNotebookReload";
 
 type KernelEvent = Extract<IdeEvent, { type: "notebookKernel" }>;
 type FsEvent = Extract<IdeEvent, { type: "fsChanged" }>;
@@ -38,6 +39,7 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
 afterEach(() => {
   kernelListeners.clear();
   fsListeners.clear();
+  forkNotebookReload.upstream = false;
 });
 
 function changedOnDisk(path: string) {
@@ -128,7 +130,21 @@ function model() {
 }
 
 describe("shared notebook mutation session", () => {
+  it("does not reload a change another program made on disk by default (fork #872)", async () => {
+    const m = model();
+    const reloadExternal = vi.fn(async () => null);
+    m.backend.reloadExternal = reloadExternal;
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    changedOnDisk("/p/a.ipynb");
+    await Promise.resolve();
+    expect(reloadExternal).not.toHaveBeenCalled();
+    await session.close();
+  });
+
   it("takes a change another program made on disk unless there are unsaved changes", async () => {
+    // fork: automatic reload sits behind forkNotebookReload.upstream (#872).
+    forkNotebookReload.upstream = true;
     const m = model();
     let onDisk: NotebookSnapshot | null = null;
     const reloadExternal = vi.fn(async () => {
