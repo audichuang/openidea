@@ -4,7 +4,9 @@ use crate::{
     windows::{self, WindowsState},
 };
 use ide_core::{IdeError, IdeEvent, IdeResult};
-use ide_workspace::window_groups::{PlannedGroup, SavedGroup, WindowGroup, groups_to_save, restore_plan};
+use ide_workspace::window_groups::{
+    PlannedGroup, SavedGroup, WindowGroup, groups_to_save, merged_restore_plan, restore_plan,
+};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashSet;
@@ -987,6 +989,9 @@ async fn restore_groups(app: &AppHandle, caller: &str, root: Option<&Path>) -> I
     let root = root.map(|root| saved_form(&saved, root));
     // A remote location reopens as a remote launch; a missing local folder is left out.
     let plan = restore_plan(&saved, root, |path| windows::saved_project_launch(path).is_some());
+    // `general.openProjectIn == "tab"`: one group, as upstream's `plan_restore` merges them. Each
+    // window would otherwise join `main`'s group as it loads, taking the shown tab out of its own.
+    let plan = if open_in_tab_enabled(app) { merged_restore_plan(plan, root) } else { plan };
     if plan.is_empty() {
         return Ok(Vec::new());
     }
