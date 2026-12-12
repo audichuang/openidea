@@ -443,6 +443,14 @@ describe("paste preview rows", () => {
     nonText: { size, identical },
   });
 
+  it("promotes rounded sizes at unit boundaries and preserves tenths around the warning", () => {
+    expect(formatBytes(1023)).toBe("1023 B");
+    expect(formatBytes(1024)).toBe("1.0 KB");
+    expect(formatBytes(1024 ** 2 - 1)).toBe("1.0 MB");
+    expect(formatBytes(11_000_000)).toBe("10.5 MB");
+    expect(formatBytes(1024 ** 3)).toBe("1.0 GB");
+  });
+
   it("labels non-text rows with size and identical or different", () => {
     expect(formatBytes(4128)).toBe("4.0 KB");
     expect(pasteNonTextLabel(nt("create", false))).toBe("Non-text file · 4.0 KB");

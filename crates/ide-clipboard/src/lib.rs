@@ -981,6 +981,43 @@ mod imp {
     }
 }
 
+/// Count the compressed stream without retaining another copy of the clipboard.
+/// Large messages are commonly sent as Base64, so only use compression if it still saves space.
+pub fn compression_sizes(text: &str, dense: bool) -> std::io::Result<(u32, u32, u32)> {
+    let size = text.len();
+    let measure = |quality| {
+        let params = brotli::enc::BrotliEncoderParams { quality, ..Default::default() };
+        brotli::BrotliCompress(&mut text.as_bytes(), &mut std::io::sink(), &params)
+    };
+    let (compressed, sent) = if size < 1024 {
+        (size, size)
+    } else if size <= 1536 * 1024 {
+        let fast = measure(6)?;
+        let best = if size >= 64 * 1024 { fast.min(measure(9)?) } else { fast };
+        (best, best)
+    } else if measure(2)? * 100 <= size * 95 {
+        // Quality 11 takes tens of seconds on large source trees. Reserve it for an explicit preview.
+        let dense = measure(if dense { 11 } else { 6 })?;
+        let encoded = dense.div_ceil(3) * 4;
+        if encoded < size { (dense, encoded) } else { (size, size) }
+    } else {
+        (size, size)
+    };
+    Ok((size as u32, compressed as u32, sent as u32))
+}
+
+#[test]
+fn compression_counts_utf8_and_base64_without_changing_text() {
+    assert_eq!(compression_sizes("文字", false).unwrap(), (6, 6, 6));
+    let (_, small, sent) = compression_sizes(&"x".repeat(1024), false).unwrap();
+    assert!(small > 0 && small < 1024);
+    assert_eq!(small, sent);
+    let (raw, compressed, sent) = compression_sizes(&"語".repeat(600_000), true).unwrap();
+    assert_eq!(raw, 1_800_000);
+    assert!(compressed > 0 && compressed < raw);
+    assert_eq!(sent, compressed.div_ceil(3) * 4);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

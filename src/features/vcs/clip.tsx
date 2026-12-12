@@ -17,11 +17,11 @@ import type {
 } from "@/bindings";
 import { readClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
-import { call, commands, IpcError } from "@/platform/ipc";
+import { call, commands, IpcError, isTauri } from "@/platform/ipc";
 import { loadSettings, useProject } from "@/platform/project";
 import { workflowSettings, type ClipCodeSettingsValid } from "@/platform/workflowSettings";
 import { registerActions, type Action } from "@/platform/actions";
-import { Button, Checkbox, Dialog, Icon, T, Tree } from "@/ui";
+import { Button, Checkbox, Dialog, Icon, ProgressBar, T, Tree } from "@/ui";
 import { copyText } from "@/ui/selectableText";
 import { editorService, notifications, registerMenuGroup } from "@/workbench/contributions";
 import { confirmDialog, openDialog, promptText } from "./dialogs";
@@ -32,6 +32,7 @@ import { commitRepo } from "./multiRoot";
 import { commitsArg } from "./historyActions";
 import { saveAll } from "./ops";
 import { refreshNow, useVcs } from "./store";
+import { compressionSummary } from "./clipCompression";
 import { ClipPastePane } from "./ClipPastePane";
 import { CheckMark } from "./ClipCheckMark";
 import { openCopyPicker, type ConfirmedPick } from "./ClipCopyPicker";
@@ -122,6 +123,51 @@ function namedSkips(r: ClipCopyResult): string {
   return out;
 }
 
+// A dismissed preview must not open later or replace the user's clipboard.
+async function preparing<T>(title: string, work: Promise<T>): Promise<T | null> {
+  let discarded = false;
+  let close: (() => void) | undefined;
+  const timer = setTimeout(() => {
+    close = openDialog((dismiss) => (
+      <Dialog
+        open
+        title={title}
+        width={420}
+        onClose={() => {
+          discarded = true;
+          dismiss();
+        }}
+        buttons={[{ label: "Discard result", role: "cancel" }]}
+      >
+        <ProgressBar aria-label={title} />
+      </Dialog>
+    ));
+  }, 300);
+  try {
+    const result = await work;
+    return discarded ? null : result;
+  } catch (error) {
+    if (discarded) return null;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    close?.();
+  }
+}
+
+let latestCopy = 0;
+async function reportCompression(text: string, id: number) {
+  const body = await compressionSummary(text, false);
+  if (id !== latestCopy) return;
+  notifications().notify({
+    group: "clipcode",
+    key: "clipcode.compression",
+    level: "info",
+    title: tx("Brotli estimate for copied text"),
+    body,
+  });
+}
+
 /**
  * Builds the payload for `source` and puts it on the clipboard, reporting what was copied. `confirmed`: what
  * the copy picker showed when Copy was pressed; a copy within it skips the large-copy confirm.
@@ -129,7 +175,9 @@ function namedSkips(r: ClipCopyResult): string {
 export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick | null = null): Promise<boolean> {
   let result: ClipCopyResult;
   try {
-    result = await call(commands.clipCopy(source, "exclude"));
+    const prepared = await preparing(tx("Preparing clipboard text…"), call(commands.clipCopy(source, "exclude")));
+    if (!prepared) return false;
+    result = prepared;
   } catch (e) {
     // A commit with no net file changes is not a failure (IntelliJ: information, clipboard untouched).
     if (e instanceof IpcError && e.data?.type === "noNetChanges") {
@@ -142,7 +190,7 @@ export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick 
   const first = result;
   const chosen = await resolveNonText(result, askNonText, async () => {
     try {
-      return await call(commands.clipCopy(source, "include"));
+      return await preparing(tx("Including non-text files…"), call(commands.clipCopy(source, "include")));
     } catch (e) {
       notifications().notify({ group: "clipcode", level: "warning", title: "ClipCode copy failed", body: String(e) });
       return null;
@@ -177,6 +225,13 @@ export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick 
   }
   await copyText(result.text);
   notifyCopied(result, result !== first);
+  const id = ++latestCopy;
+  if (result.notify && isTauri() && result.text.length) {
+    void reportCompression(result.text, id).catch(() => {
+      if (id === latestCopy)
+        notifications().notify({ group: "clipcode", level: "warning", title: tx("Compression estimate unavailable") });
+    });
+  }
   return true;
 }
 
@@ -258,7 +313,7 @@ export async function pasteClip(target: PasteTarget = pasteTarget()) {
   // Save dirty editors first: the preview snapshots the targets' freshness, and the blur autosave
   // when the dialog takes focus would otherwise change them and fail Restore's revalidation.
   await saveAll();
-  const preview = await loadPreview(text, target, false, []);
+  const preview = await preparing(tx("Preparing paste preview…"), loadPreview(text, target, false, []));
   if (!preview) return;
   openDialog((close) => <PastePreviewDialog text={text} target={target} initial={preview} onClose={close} />);
 }
@@ -371,7 +426,7 @@ export function PastePreviewDialog({
   // The folder Move All To put the whole paste in, relative to the destination root.
   const [base, setBase] = useState("");
   const [allowOverwrite, setAllowOverwrite] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"preview" | "apply" | null>(null);
   const tree = useMemo(() => buildPasteTree(preview.files), [preview.files]);
   const [selectedKey, setSelectedKey] = useState(() => initialSelection(initial.files));
   const selectedFile = preview.files.find((f) => fileKey(f) === selectedKey) ?? null;
@@ -396,14 +451,14 @@ export function PastePreviewDialog({
 
   const replan = async (on: boolean, nextRemaps: ReadonlyMap<string, string>) => {
     // Restore stays off until the new plan is shown: the old one must not be applied meanwhile.
-    setBusy(true);
+    setBusy("preview");
     const next = await loadPreview(
       text,
       target,
       on,
       [...nextRemaps].map(([from, to]) => ({ from, to })),
     );
-    setBusy(false);
+    setBusy(null);
     if (!next) return;
     setPreview(next);
     setRemaps(nextRemaps);
@@ -423,7 +478,7 @@ export function PastePreviewDialog({
   };
 
   const apply = async () => {
-    setBusy(true);
+    setBusy("apply");
     try {
       const creates = preview.files.filter((f) => f.action === "create" || f.action === "overwrite");
       const deletes = preview.files.filter((f) => f.action === "delete");
@@ -443,7 +498,7 @@ export function PastePreviewDialog({
       void refreshNow();
     } catch (e) {
       notifications().notify({ group: "clipcode", level: "error", title: "Paste failed", body: String(e) });
-      setBusy(false);
+      setBusy(null);
     }
   };
 
@@ -455,20 +510,27 @@ export function PastePreviewDialog({
     <Dialog
       open
       title={commits ? "Paste Commits" : "Paste and Restore Files"}
-      onClose={onClose}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
       width={commits ? 720 : 960}
       resizable="both"
       buttons={[
         {
           label: commits ? "Replay Commits" : "Restore",
           role: "default",
-          disabled: busy || !actionable,
+          disabled: !!busy || !actionable,
           onClick: () => void apply(),
         },
-        { label: "Cancel", role: "cancel" },
+        { label: "Cancel", role: "cancel", disabled: !!busy },
       ]}
       footerStart={
-        commits ? (
+        busy ? (
+          <div role="status">
+            {busy === "apply" ? tx("Applying changes…") : tx("Preparing paste preview…")}
+            <ProgressBar />
+          </div>
+        ) : commits ? (
           existing ? (
             <Checkbox
               checked={allowOverwrite}
@@ -481,7 +543,7 @@ export function PastePreviewDialog({
             {overwriteKeys.length > 0 && (
               <Checkbox
                 checked={overwriteKeys.every((k) => checked.has(k))}
-                disabled={busy}
+                disabled={!!busy}
                 onChange={(on) =>
                   setChecked((s) => {
                     const next = new Set(s);
@@ -498,20 +560,20 @@ export function PastePreviewDialog({
             {preview.suggestion && (
               <Checkbox
                 checked={preview.adjusted}
-                disabled={busy}
+                disabled={!!busy}
                 onChange={(v) => void adjust(v)}
                 label={tx`Restore under ${preview.suggestion}`}
               />
             )}
             <Button
               size="small"
-              disabled={busy || !preview.files.some((f) => f.source && f.action !== "delete")}
+              disabled={!!busy || !preview.files.some((f) => f.source && f.action !== "delete")}
               onClick={() => void moveAll()}
             >
               Move All To…
             </Button>
             {remaps.size > 0 && (
-              <Button size="small" disabled={busy} onClick={() => void replan(preview.adjusted, new Map())}>
+              <Button size="small" disabled={!!busy} onClick={() => void replan(preview.adjusted, new Map())}>
                 Reset Destinations
               </Button>
             )}
@@ -581,7 +643,7 @@ export function PastePreviewDialog({
                         <CheckMark
                           checked={keys.length > 0 && on === keys.length}
                           indeterminate={on > 0 && on < keys.length}
-                          disabled={busy || keys.length === 0}
+                          disabled={!!busy || keys.length === 0}
                           label={n.file ? tx`Restore ${n.file.path}` : tx`Restore the files in ${n.name}`}
                           onToggle={() => toggleFiles(files)}
                         />

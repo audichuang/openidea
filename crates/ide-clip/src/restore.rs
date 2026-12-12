@@ -14,7 +14,7 @@ use crate::format::{ChangeType, ParsedEntry, ascii_trim};
 use crate::fsutil::{delete_file, flush_to_disk, must_not_overwrite, write_bytes_file, write_text_file};
 use crate::nontext;
 use crate::paths::{
-    RejectReason, escapes_all_roots, has_git_segment, lands_in_git_dir, resolve_delete_target, resolve_write_target,
+    RejectReason, has_git_segment, lands_in_git_dir, resolve_delete_target, resolve_write_target, safe_restore_target,
 };
 
 /// One file from the payload; `parse_clipboard` produces these.
@@ -408,10 +408,7 @@ pub fn execute_restore_plan_observed(
         }
         // A symlink appearing between plan and execute must not turn a
         // contained target into one outside the workspace.
-        if escapes_all_roots(&plan.roots, &op.absolute_path)
-            || has_git_segment(&op.relative_path)
-            || lands_in_git_dir(&op.absolute_path)
-        {
+        if !safe_restore_target(&plan.roots, &op.absolute_path) || has_git_segment(&op.relative_path) {
             result.errors.push(format!("{}: unsafe path", op.relative_path));
             continue;
         }
@@ -441,10 +438,7 @@ pub enum CreateOutcome {
 }
 
 fn run_create(roots: &[PathBuf], selection: &RestoreSelection, op: &CreateOperation) -> Result<CreateOutcome, String> {
-    if escapes_all_roots(roots, &op.absolute_path)
-        || has_git_segment(&op.relative_path)
-        || lands_in_git_dir(&op.absolute_path)
-    {
+    if !safe_restore_target(roots, &op.absolute_path) || has_git_segment(&op.relative_path) {
         return Err(format!("{}: unsafe path", op.relative_path));
     }
     let non_text = op.non_text.as_ref().map(|n| n.bytes.as_slice());

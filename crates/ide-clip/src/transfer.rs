@@ -12,6 +12,7 @@
 //! rejected before `open`. Confirmed `TransferImportPlan::apply` and
 //! `CommitReplayPreview::apply_with` do not poll a cancel token during replay.
 
+use rayon::prelude::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
@@ -538,7 +539,8 @@ impl SourceFreshnessSnapshot {
             revalidate_repo_freshness(root.path(), prev_repo, opts)?;
         }
 
-        for ((root, rel), prev_file) in &self.working_files {
+        // Hash independent files concurrently, but keep small selections on the calling thread.
+        let check = |((root, rel), prev_file): (&(CanonicalRootId, String), &Option<FileFreshness>)| {
             cancelled_err(opts, "revalidate-source")?;
             let file_path = root.path().join(rel);
             let current = capture_file_freshness(&file_path, opts, TransferError::SpecialFile)?;
@@ -548,6 +550,12 @@ impl SourceFreshnessSnapshot {
                     reason: format!("working file '{rel}' was modified or deleted externally"),
                 });
             }
+            Ok(())
+        };
+        if self.working_files.len() < 128 {
+            self.working_files.iter().try_for_each(check)?;
+        } else {
+            self.working_files.par_iter().try_for_each(check)?;
         }
 
         Ok(())
@@ -802,7 +810,10 @@ impl DestinationFreshnessSnapshot {
             target_files.insert(
                 op.absolute_path.clone(),
                 TargetFileFreshness {
-                    root: CanonicalRootId::new(&op.root_path)?,
+                    root: match roots.get_key_value(&CanonicalRootId(op.root_path.clone())) {
+                        Some((root, _)) => root.clone(),
+                        None => CanonicalRootId::new(&op.root_path)?,
+                    },
                     relative_path: op.relative_path.clone(),
                     existed: op.existed,
                     file_state,
@@ -3135,41 +3146,57 @@ pub fn plan_import_parsed_with(
     let mut delete_raw_paths: Vec<String> = Vec::new();
     let mut all_skipped = skipped_operations;
 
-    // Same `plan_restore` as before, one entry at a time so a cancel is
-    // observed before the next file's encoding read.
-    for (root_id, unlabelled, entry, raw_path, entry_index) in planned_entries {
-        cancelled_err(opts, "plan-import")?;
-        // Primary first: `plan_restore` takes its first root as the primary.
-        let mut roots = vec![root_id.path()];
-        if unlabelled {
-            roots.extend(mapping.fallback_roots.iter().map(CanonicalRootId::path));
+    // Bound temporary per-entry plans. Indexed collection keeps preview ordinals, skip
+    // messages and the first error in clipboard order even when reads finish out of order.
+    let mut remaining = planned_entries.into_iter();
+    while remaining.len() > 0 {
+        let batch: Vec<_> = remaining.by_ref().take(512).collect();
+        let plans: Vec<_> = batch
+            .par_iter()
+            .with_min_len(8)
+            .map(|(root_id, unlabelled, entry, _, _)| {
+                cancelled_err(opts, "plan-import")?;
+                let mut roots = vec![root_id.path()];
+                if *unlabelled {
+                    roots.extend(mapping.fallback_roots.iter().map(CanonicalRootId::path));
+                }
+                Ok::<_, TransferError>(restore::plan_restore(&roots, std::slice::from_ref(entry)))
+            })
+            .collect();
+        for ((_, _, _, raw_path, entry_index), plan) in batch.iter().zip(plans) {
+            let sub_plan = plan?;
+            create_entry_indices.extend(std::iter::repeat_n(*entry_index, sub_plan.create_operations.len()));
+            create_raw_paths.extend(std::iter::repeat_n(raw_path.clone(), sub_plan.create_operations.len()));
+            delete_raw_paths.extend(std::iter::repeat_n(raw_path.clone(), sub_plan.delete_operations.len()));
+            combined_creates.extend(sub_plan.create_operations);
+            combined_deletes.extend(sub_plan.delete_operations);
+            all_skipped.extend(sub_plan.skipped_operations.into_iter().map(|mut op| {
+                op.raw_path.clone_from(raw_path);
+                op
+            }));
         }
-        let sub_plan = restore::plan_restore(&roots, std::slice::from_ref(&entry));
-        create_entry_indices.extend(std::iter::repeat_n(entry_index, sub_plan.create_operations.len()));
-        create_raw_paths.extend(std::iter::repeat_n(raw_path.clone(), sub_plan.create_operations.len()));
-        delete_raw_paths.extend(std::iter::repeat_n(raw_path.clone(), sub_plan.delete_operations.len()));
-        combined_creates.extend(sub_plan.create_operations);
-        combined_deletes.extend(sub_plan.delete_operations);
-        all_skipped.extend(sub_plan.skipped_operations.into_iter().map(|mut op| {
-            op.raw_path.clone_from(&raw_path);
-            op
-        }));
     }
-
     // Two entries that map to the same target file (also through a symlink or a case alias) cannot both be
     // applied, and neither is preferred: every one of them is skipped, the rest of the paste goes on.
     let mut target_identities: HashMap<String, Vec<(bool, usize)>> = HashMap::new();
-    for (i, op) in combined_creates.iter().enumerate() {
-        cancelled_err(opts, "plan-import")?;
-        let is_ci = op_is_case_insensitive(
-            Some(&op.root_path),
-            &op.absolute_path,
-            &canonical_dest_roots,
-            &root_case_insensitive,
-            mapping.primary_destination.as_ref(),
-        );
-        let identity = collision_key(canonical_target_identity(&op.absolute_path), is_ci, NFC_COLLISIONS);
-        target_identities.entry(identity).or_default().push((true, i));
+    let identities: Vec<_> = combined_creates
+        .par_iter()
+        .with_min_len(8)
+        .map(|op| {
+            cancelled_err(opts, "plan-import")?;
+            let is_ci = op_is_case_insensitive(
+                Some(&op.root_path),
+                &op.absolute_path,
+                &canonical_dest_roots,
+                &root_case_insensitive,
+                mapping.primary_destination.as_ref(),
+            );
+            let identity = collision_key(canonical_target_identity(&op.absolute_path), is_ci, NFC_COLLISIONS);
+            Ok::<_, TransferError>(identity)
+        })
+        .collect();
+    for (i, identity) in identities.into_iter().enumerate() {
+        target_identities.entry(identity?).or_default().push((true, i));
     }
     for (i, op) in combined_deletes.iter().enumerate() {
         cancelled_err(opts, "plan-import")?;

@@ -270,7 +270,7 @@
 }
 .pickBody {
   background: var(--bg-input);
-  height: 55vh;
+  height: min(52vh, 580px);
   min-height: 240px;
   display: flex;
   border: 1px solid var(--border);
@@ -281,7 +281,7 @@
   flex: 1;
 }
 .pickTotals {
-  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .nodeName[data-excluded] {
   color: var(--fg-subtle);
@@ -423,4 +423,52 @@
   display: inline-flex;
   color: var(--accent);
   --icon-color: currentColor;
+}
+
+.pickContent [data-unit],
+.pickTotals [data-unit] {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+[data-unit="KB"]:is(.pickContent *, .pickTotals *) {
+  color: color-mix(in srgb, var(--info) 75%, var(--fg));
+}
+[data-unit="MB"]:is(.pickContent *, .pickTotals *) {
+  color: color-mix(in srgb, var(--file-color-violet) 70%, var(--fg));
+}
+[data-unit="GB"]:is(.pickContent *, .pickTotals *) {
+  color: var(--success);
+}
+.count[data-big]::before {
+  content: "!";
+  margin-right: var(--space-1);
+  font-weight: 700;
+}
+.inspect {
+  margin-left: auto;
+  color: var(--fg-muted);
+}
+.inspect + .sizeCell {
+  margin-left: var(--space-2);
+}
+.folderScope {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hiddenPick {
+  padding: var(--space-1) var(--space-2);
+  border-left: 2px solid var(--accent);
+  background: var(--bg-input);
+  color: var(--fg-secondary);
+}
+
+.compression {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
 }

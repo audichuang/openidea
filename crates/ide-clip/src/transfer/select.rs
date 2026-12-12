@@ -211,7 +211,7 @@ pub fn copy_selection_detailed(
     hold: impl FnOnce(&ExportPlan),
 ) -> Result<CopyReport, TransferError> {
     let cancel = opts.cancel.clone().unwrap_or_default();
-    let expanded = expand_folder_items_inner(sel, usize::MAX, &cancel, true)?;
+    let expanded = expand_folder_items_inner(sel, usize::MAX, &cancel, true);
     if expanded.sel.items.is_empty() {
         // Every selected file was skipped: nothing is copied, and the refusals are named.
         let walk_unreadable = expanded.skipped - expanded.detail.unportable - expanded.detail.symlink_dirs;
@@ -308,12 +308,14 @@ pub fn expand_folder_items(
     limit: usize,
     cancel: &CancelToken,
 ) -> Result<FolderExpansion, TransferError> {
-    nonempty(expand_folder_items_inner(sel, limit, cancel, false)?)
+    validated(expand_folder_items_inner(sel, limit, cancel, false))
 }
 
-/// A walk that kept no file is [`TransferError::EmptySelection`] for the public expansions.
-fn nonempty(expanded: FolderExpansion) -> Result<FolderExpansion, TransferError> {
-    if expanded.sel.items.is_empty() { Err(TransferError::EmptySelection) } else { Ok(expanded) }
+// Public expansions must stand on their own. A copy goes straight into
+// plan_export_with, which validates the same paths before reading them.
+fn validated(expanded: FolderExpansion) -> Result<FolderExpansion, TransferError> {
+    super::validate_export_selection(&expanded.sel)?;
+    Ok(expanded)
 }
 
 /// Expands folder items preserving first-occurrence deduplication in input order.
@@ -327,7 +329,7 @@ pub fn expand_folder_items_in_input_order(
     limit: usize,
     cancel: &CancelToken,
 ) -> Result<FolderExpansion, TransferError> {
-    nonempty(expand_folder_items_inner(sel, limit, cancel, true)?)
+    validated(expand_folder_items_inner(sel, limit, cancel, true))
 }
 
 fn expand_folder_items_inner(
@@ -335,7 +337,7 @@ fn expand_folder_items_inner(
     limit: usize,
     cancel: &CancelToken,
     input_order_dedupe: bool,
-) -> Result<FolderExpansion, TransferError> {
+) -> FolderExpansion {
     let is_folder = |item: &ExportItem| {
         if item.source != SourceKind::File {
             return false;
@@ -350,14 +352,14 @@ fn expand_folder_items_inner(
         item.source == SourceKind::File && is_dir_symlink(&item.root.path().join(&item.relative_path))
     };
     if !input_order_dedupe && !sel.items.iter().any(|item| is_folder(item) || is_refused_dir(item)) {
-        return Ok(FolderExpansion {
+        return FolderExpansion {
             sel,
             skipped: 0,
             skipped_paths: Vec::new(),
             detail: WalkRefusals::default(),
             truncated: false,
             truncated_at: None,
-        });
+        };
     }
     let picked = sel.items.iter().filter(|item| !is_folder(item) && !is_refused_dir(item)).count();
     let mut budget = limit.saturating_sub(picked);
@@ -439,13 +441,8 @@ fn expand_folder_items_inner(
             });
         }
     }
-    // The rebuild carries the optional fields over (`with_items`): a commit
-    // copy from a subfolder keeps its `filter_root`, so relative exclude
-    // rules keep matching folder-relative paths. A walk that kept no file
-    // keeps what it refused, so a copy can name it (an empty selection is
-    // never validated or planned).
-    let sel = if items.is_empty() { ExportSelection { items, ..sel } } else { sel.with_items(items)? };
-    Ok(FolderExpansion { sel, skipped, skipped_paths, detail, truncated, truncated_at })
+    sel.items = items;
+    FolderExpansion { sel, skipped, skipped_paths, detail, truncated, truncated_at }
 }
 
 /// Plans an export by expanding folder items in input order with no batch limit,
