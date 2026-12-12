@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { BuildModel, MavenModel, ProjectInfo } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { changedOutsideIde, loadModel, noteExternalBuildChange, noteIdeSave, useBuild } from "./store";
+import { changedOutsideIde, loadModel, noteExternalBuildChange, noteIdeSave, syncTool, useBuild } from "./store";
 
 const mocks = vi.hoisted(() => ({ model: vi.fn(), sync: vi.fn() }));
 vi.mock("@/platform/ipc", async (original) => {
@@ -65,4 +65,54 @@ it("tells the IDE's own saves of a build file apart from changes made outside it
   expect(changedOutsideIde(["/p/core/pom.xml"], 2000)).toBe(true);
   noteIdeSave("/p/pom.xml", 20_000);
   expect(changedOutsideIde(["/p/pom.xml", "/p/core/pom.xml"], 20_500)).toBe(true);
+});
+
+it("reloads only stale workspace members on external changes and keeps Reload All explicit", async () => {
+  const roots = Array.from({ length: 10 }, (_, i) => `/ws/member-${i}`);
+  useProject.setState({
+    project: { root: "/ws", trusted: true, workspace: { version: 1, name: "ws", projects: roots } } as ProjectInfo,
+  });
+  const build = {
+    ...model(true),
+    maven: {
+      ...maven(true),
+      staleRoots: [roots[3], roots[7]],
+      projects: roots.flatMap((projectRoot) => [{ projectRoot }, { projectRoot }]),
+    },
+  };
+  mocks.model.mockResolvedValue(build);
+  mocks.sync.mockResolvedValue(model(false));
+  noteExternalBuildChange();
+  await loadModel();
+  await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+  expect(mocks.sync.mock.calls.map((args) => args[4])).toEqual([roots[3], roots[7]]);
+  mocks.sync.mockClear();
+  await loadModel();
+  await syncTool("maven");
+  expect(mocks.sync.mock.calls.map((args) => args[4])).toEqual(roots);
+});
+
+it("targets the attached primary explicitly and accepts older workspace models", async () => {
+  const root = "/ws";
+  const other = "/other";
+  useProject.setState({
+    project: { root, trusted: true, workspace: { version: 1, name: "ws", projects: [root, other] } } as ProjectInfo,
+  });
+  const build = {
+    ...model(true),
+    maven: { ...maven(true), projects: [{ projectRoot: null }, { projectRoot: other }] },
+  };
+  mocks.model
+    .mockResolvedValueOnce({ ...build, maven: { ...build.maven, staleRoots: [root] } })
+    .mockResolvedValue(build);
+  mocks.sync.mockResolvedValue(model(false));
+  const reload = async () => {
+    mocks.sync.mockClear();
+    noteExternalBuildChange();
+    await loadModel();
+    await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+    return mocks.sync.mock.calls.map((args) => args[4]);
+  };
+  expect(await reload()).toEqual([root]);
+  expect(await reload()).toEqual([null, other]);
 });

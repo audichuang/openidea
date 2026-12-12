@@ -38,6 +38,13 @@ pub const LIFECYCLE: &[&str] =
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MavenModel {
+    /// Members to reload after an external change. `None` for an unscoped reload.
+    #[specta(optional)]
+    pub stale_roots: Option<Vec<String>>,
+    /// The sync hash only covers retained projects. Another POM can change their effective model.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub untracked_inputs: bool,
     /// Pre-order: every aggregator comes before its modules.
     pub projects: Vec<MavenProject>,
     /// Profiles declared by any project, first declaration wins.
@@ -1918,6 +1925,7 @@ pub fn load_with_activation(
         // `java.version` reaches the compiler only through a parent such as spring-boot-starter-parent,
         // which is unknown until it is in the local repository.
         if ctx.parent_missing {
+            model.untracked_inputs = true;
             levels.push(props.get("java.version").cloned());
         }
         let jv = levels.into_iter().flatten().find_map(|v| java_version(&i(&v)));
@@ -1978,6 +1986,12 @@ pub fn load_with_activation(
             stack.push((m, Some((origin, inside))));
         }
     }
+    // Check the actual inputs rather than coordinates: two local parents
+    // can have the same group and artifact but different relative paths.
+    model.untracked_inputs |= resolver
+        .poms
+        .keys()
+        .any(|path| !seen.contains_key(path) && !dunce::canonicalize(path).is_ok_and(|p| seen.contains_key(&p)));
     model
 }
 
@@ -2053,7 +2067,9 @@ impl UnlinkedProjects {
     }
 
     pub fn filter(&self, model: &mut MavenModel) {
+        let original = model.projects.len();
         model.projects.retain(|p| !self.contains(&p.pom));
+        model.untracked_inputs |= original != model.projects.len();
         for project in &mut model.projects {
             project.modules.retain(|p| !self.contains(p));
         }

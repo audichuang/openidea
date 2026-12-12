@@ -269,7 +269,9 @@ export async function loadModel(): Promise<void> {
     if (externalChange) {
       externalChange = false;
       const maven = model.maven;
-      if (maven?.stale && maven.syncedAt !== null && !useBuild.getState().syncing.maven) void syncTool("maven");
+      if (maven?.stale && maven.syncedAt !== null && !useBuild.getState().syncing.maven) {
+        void syncTool("maven", null, maven.staleRoots);
+      }
       if (model.sbt?.some((b) => b.stale && b.syncedAt !== null)) void syncSbt();
     }
   } catch (e) {
@@ -721,7 +723,11 @@ export function requestSync(tool: BuildTool, buildDir: string | null = null) {
 }
 
 /** Reloads one Maven workspace member / linked Gradle build, or all builds when `buildDir` is null. */
-export async function syncTool(tool: BuildTool, buildDir: string | null = null): Promise<void> {
+export async function syncTool(
+  tool: BuildTool,
+  buildDir: string | null = null,
+  staleRoots?: readonly string[] | null,
+): Promise<void> {
   const state = useBuild.getState();
   const gen = generation;
   const root = state.root;
@@ -748,12 +754,16 @@ export async function syncTool(tool: BuildTool, buildDir: string | null = null):
           )
         : [buildDir];
     let next = model;
-    for (const dir of roots) {
+    for (const member of roots) {
+      // An attached primary has a null owner for profile lookup. Passing
+      // null to buildSync would instead reload every workspace member.
+      const dir = staleRoots ? (member ?? root) : member;
+      if (staleRoots && !staleRoots.includes(member ?? root)) continue;
       if (useBuild.getState().root !== root || useBuild.getState().syncing[tool]?.request !== request) return;
       const profiles =
         tool === "maven" && model?.maven
           ? profilesList(
-              model.maven.profiles.filter((p) => (p.projectRoot ?? null) === dir),
+              model.maven.profiles.filter((p) => (p.projectRoot ?? null) === member),
               settings.maven.profiles,
             )
           : [];

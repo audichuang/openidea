@@ -14051,6 +14051,8 @@ export type MavenDependency = {
 };
 
 export type MavenModel = {
+	/**  Members to reload after an external change. `None` for an unscoped reload. */
+	staleRoots?: string[] | null,
 	/**  Pre-order: every aggregator comes before its modules. */
 	projects: MavenProject[],
 	/**  Profiles declared by any project, first declaration wins. */

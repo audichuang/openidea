@@ -54,6 +54,10 @@ fn absolute(root: &Path, path: &str) -> String {
     ide_core::ipc_path::to_ipc(&path)
 }
 
+fn needs_maven_reload(maven: &ide_build::MavenModel) -> bool {
+    maven.stale || maven.sync_error.is_some() || maven.untracked_inputs
+}
+
 pub(super) fn load_scopes(root: &Path, scopes: &[Scope]) -> BuildModel {
     let mut combined = BuildModel::default();
     for scope in scopes {
@@ -78,6 +82,7 @@ pub(super) fn load_scopes(root: &Path, scopes: &[Scope]) -> BuildModel {
             }
         }
         if let Some(maven) = model.maven {
+            let reload = maven.synced_at.is_some() && needs_maven_reload(&maven);
             match &mut combined.maven {
                 None => combined.maven = Some(maven),
                 Some(all) => {
@@ -95,6 +100,9 @@ pub(super) fn load_scopes(root: &Path, scopes: &[Scope]) -> BuildModel {
                         });
                     }
                 }
+            }
+            if reload && let Some(all) = &mut combined.maven {
+                all.stale_roots.get_or_insert_default().push(ide_core::ipc_path::to_ipc(&scope.root));
             }
         }
         for g in model.gradle.iter_mut().filter(|_| scope.root != root) {
@@ -189,6 +197,42 @@ pub(super) fn update_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_reload_uses_the_actual_parent_even_with_matching_local_coordinates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(root.join("child")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let parent = "<project><groupId>g</groupId><artifactId>parent</artifactId><packaging>pom</packaging>";
+        std::fs::write(
+            root.join("pom.xml"),
+            format!("{parent}<version>2</version><modules><module>child</module></modules></project>"),
+        )
+        .unwrap();
+        std::fs::write(other.join("pom.xml"), format!("{parent}<version>1</version></project>")).unwrap();
+        std::fs::write(
+            root.join("child/pom.xml"),
+            "<project><parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version>\
+             <relativePath>../../other/pom.xml</relativePath></parent><artifactId>child</artifactId></project>",
+        )
+        .unwrap();
+        let maven = ide_build::maven::load(&root);
+        assert_eq!(maven.projects.len(), 2);
+        assert!(needs_maven_reload(&maven));
+    }
+
+    #[test]
+    fn external_reload_keeps_stale_and_failed_members() {
+        let mut model = ide_build::MavenModel::default();
+        assert!(!needs_maven_reload(&model));
+        model.stale = true;
+        assert!(needs_maven_reload(&model));
+        model.stale = false;
+        model.sync_error = Some("failed".into());
+        assert!(needs_maven_reload(&model));
+    }
 
     #[test]
     fn attached_primary_keeps_its_cache_and_combines_build_models() {
