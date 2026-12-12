@@ -867,7 +867,12 @@ pub async fn persist(app: &AppHandle) -> IdeResult<()> {
         } else {
             match read_saved(&path) {
                 // Plus the groups the restore running now failed to reopen so far.
-                Ok(saved) => saved.into_iter().chain(unrestored).collect(),
+                Ok(mut saved) => {
+                    // An earlier save of this restore may have written them already.
+                    let new: Vec<_> = unrestored.into_iter().filter(|g| !saved.contains(g)).collect();
+                    saved.extend(new);
+                    saved
+                }
                 // Saving now would drop the groups that could not be read.
                 Err(e) => {
                     tracing::warn!("cannot read saved window groups: {}", e.message);
