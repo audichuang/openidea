@@ -1077,6 +1077,8 @@ async fn restore_group(
             .to_owned())
     })?;
     failed.extend(left_out);
+    // Saved from now on, though projects of this group open meanwhile (`persist`).
+    *app.state::<WindowsState>().groups_unrestored.lock() = failed.clone();
     if !group.grouped() {
         return Ok(None);
     }
