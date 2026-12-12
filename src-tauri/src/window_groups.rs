@@ -866,7 +866,8 @@ pub async fn persist(app: &AppHandle) -> IdeResult<()> {
             unrestored
         } else {
             match read_saved(&path) {
-                Ok(saved) => saved,
+                // Plus the groups the restore running now failed to reopen so far.
+                Ok(saved) => saved.into_iter().chain(unrestored).collect(),
                 // Saving now would drop the groups that could not be read.
                 Err(e) => {
                     tracing::warn!("cannot read saved window groups: {}", e.message);
@@ -994,8 +995,9 @@ async fn restore_groups(app: &AppHandle, caller: &str, root: Option<&Path>) -> I
     }
     // `general.openProjectIn == "tab"`: one group, as upstream's `plan_restore` merges them. Each
     // window would otherwise join `main`'s group as it loads, taking the shown tab out of its own.
-    let merged =
-        |plan, fullscreen| if open_in_tab_enabled(app) { merged_restore_plan(plan, root, fullscreen) } else { plan };
+    // Read once: the restore can wait on fullscreen transitions while the setting changes.
+    let tab = open_in_tab_enabled(app);
+    let merged = |plan, fullscreen| if tab { merged_restore_plan(plan, root, fullscreen) } else { plan };
     // `create_main_window` may have just started this window's fullscreen animation; tabs moved
     // into a window during one are lost.
     let (plan, main_fullscreen) = match app.get_webview_window(caller) {
@@ -1021,9 +1023,8 @@ async fn restore_groups(app: &AppHandle, caller: &str, root: Option<&Path>) -> I
     };
     // Every group is merged before any enters fullscreen, so no tab moves during a transition.
     let (mut fullscreen, mut failed) = (Vec::new(), Vec::new());
-    let skip_failed = open_in_tab_enabled(app);
     for group in &plan {
-        match restore_group(app, caller, root, group, skip_failed, &mut failed).await {
+        match restore_group(app, caller, root, group, tab, &mut failed).await {
             Ok(Some(selected)) if group.fullscreen_change(main_fullscreen) == Some(true) => fullscreen.push(selected),
             Ok(_) => {}
             Err(e) => {
@@ -1036,6 +1037,8 @@ async fn restore_groups(app: &AppHandle, caller: &str, root: Option<&Path>) -> I
             }
         }
     }
+    // A quit while the groups enter fullscreen saves the ones that failed too (`persist`).
+    *app.state::<WindowsState>().groups_unrestored.lock() = failed.clone();
     for label in fullscreen {
         let Some(window) = app.get_webview_window(&label) else { continue };
         wait_fullscreen_transition(app, &window).await;
