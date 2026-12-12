@@ -5642,3 +5642,45 @@ fn import_refuses_deleted_git_file_and_leaves_it_intact() {
     assert_eq!(fs::read(&git_config).unwrap(), original_config);
     assert_eq!(fs::read(&git_head).unwrap(), original_head);
 }
+
+#[test]
+fn parallel_planning_keeps_ordinals_and_detects_changes_across_batches() {
+    let src = TestRepo::new("many");
+    let dst = TestRepo::new("target");
+    let root = src.canonical_id();
+    let items = (0..517)
+        .map(|i| {
+            let relative_path = format!("dir/item-{i}.txt");
+            src.write(&relative_path, &format!("body-{i}"));
+            ExportItem {
+                root: root.clone(),
+                relative_path,
+                source: SourceKind::File,
+                change_type: None,
+                gitlink: false,
+            }
+        })
+        .collect();
+    let selection = ExportSelection::new(vec![src.path().to_path_buf()], None, items).unwrap();
+    let settings = Settings::default();
+    let plan = plan_export(&selection, &settings, None).unwrap();
+    plan.revalidate().unwrap();
+    src.write("dir/item-516.txt", "changed!");
+    assert!(matches!(plan.revalidate(), Err(TransferError::StaleSource { .. })));
+
+    let entries = format::parse_clipboard(&plan.payload, &settings.header_format);
+    let (preview, indices) = ide_clip::transfer::plan_import_parsed_with(
+        entries,
+        &[dst.path().to_path_buf()],
+        &ImportMapping::with_primary(dst.canonical_id()),
+        &RunOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(indices, (0..517).collect::<Vec<_>>());
+    for (i, op) in preview.create_operations().iter().enumerate() {
+        assert_eq!(op.relative_path, format!("dir/item-{i}.txt"));
+    }
+    dst.write("dir/item-516.txt", "external");
+    assert!(matches!(preview.apply(&RestoreSelection::default()), Err(TransferError::StaleDestination { .. })));
+    assert!(!dst.exists("dir/item-0.txt"));
+}

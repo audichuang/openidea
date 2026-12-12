@@ -5,9 +5,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { ClipScanNode } from "@/bindings";
 import { tx } from "@/platform/i18n";
-import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
-import { Button, Checkbox, Dialog, SearchField, SegmentedControl, Tree } from "@/ui";
+import { call, commands, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
+import { Button, Checkbox, Dialog, ProgressBar, SearchField, SegmentedControl, Tree } from "@/ui";
 import { notifications } from "@/workbench/contributions";
+import { compressionSummary } from "./clipCompression";
 import { CheckMark } from "./ClipCheckMark";
 import { COPY_CONFIRM_FILE_BYTES, formatBytes } from "./clipNonText";
 import {
@@ -68,6 +69,24 @@ const VIEWS = [
   { value: "folders", label: "Largest folders" },
 ] as const;
 const LARGEST_ROWS = 200;
+const SIZES = [
+  { value: "0", label: "All sizes" },
+  { value: "102400", label: "≥ 100 KB" },
+  { value: "1048576", label: "≥ 1 MB" },
+  { value: "10485760", label: "≥ 10 MB" },
+];
+
+function sizeText(text: string) {
+  return text.split(/(\d+(?:\.\d+)? (?:KB|MB|GB|B)\b)/).map((part, i, parts) =>
+    i % 2 ? (
+      <span key={parts[i - 1] + part} data-unit={part.split(" ")[1]}>
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+}
 
 function pickSummary(count: number, bytes: number, estimate: number): string {
   const [files, size, tokens] = [grouped(count), formatBytes(bytes), grouped(estimate)];
@@ -105,11 +124,59 @@ export async function openCopyPicker(paths: string[]): Promise<CopyPick | null> 
   });
 }
 
+function CompressionPreview({ paths }: { paths: string[] }) {
+  const [running, setRunning] = useState(false);
+  const [dense, setDense] = useState(false);
+  const [estimate, setEstimate] = useState<{ paths: string[]; text: string }>();
+  const measure = async () => {
+    setRunning(true);
+    try {
+      const result = await call(commands.clipCopy({ kind: "files", paths }, "include"));
+      const text = result.files ? await compressionSummary(result.text, dense) : tx("Nothing to copy");
+      setEstimate({ paths, text });
+    } catch {
+      setEstimate({ paths, text: tx("Compression estimate unavailable") });
+    } finally {
+      setRunning(false);
+    }
+  };
+  return (
+    <div className={styles.compression}>
+      <Button
+        size="small"
+        disabled={!paths.length || running}
+        onClick={() => void measure()}
+        title={tx("Estimate compressed size including non-text files without changing the clipboard")}
+      >
+        {tx("Estimate compression")}
+      </Button>
+      <Checkbox
+        checked={dense}
+        disabled={running}
+        onChange={(v) => {
+          setDense(v);
+          setEstimate(undefined);
+        }}
+        label={tx("Brotli high compression (slower)")}
+      />
+      <span aria-live="polite">
+        {running
+          ? tx("Estimating compression…")
+          : estimate?.paths === paths
+            ? sizeText(estimate.text)
+            : tx("Local estimate · includes non-text files")}
+      </span>
+    </div>
+  );
+}
+
 function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: CopyPick | null) => void }) {
   const [roots, setRoots] = useState<ClipScanNode[] | null>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [opening, setOpening] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
+  const [minimum, setMinimum] = useState("0");
+  const [folder, setFolder] = useState<string | null>(null);
   const [view, setView] = useState<View>("tree");
   const [bySize, setBySize] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(paths));
@@ -135,13 +202,15 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
     };
   }, [paths, onDone]);
 
-  /** Ticking a collapsed folder reads it, so its content and tokens are counted. */
-  const open = (node: ClipScanNode) => {
+  /** Inspecting an excluded folder must not tick it. Only expand an existing tick. */
+  const open = (node: ClipScanNode, inspectOnly = false) => {
     setOpening((s) => new Set(s).add(node.path));
     call(commands.clipCopyScan(nextRequestId(), [node.path], false))
       .then(([next]) => {
         if (!next) return;
         setRoots((r) => r && graft(r, node.path, next));
+        if (inspectOnly) showFiles(node);
+
         setChecked((s) => {
           const out = new Set(s);
           if (!out.delete(node.path)) return s;
@@ -171,7 +240,7 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
       }
       return next;
     });
-    if (on) ls.filter((l) => l.collapsed && !opening.has(l.path)).forEach(open);
+    if (on) ls.filter((l) => l.collapsed && !opening.has(l.path)).forEach((l) => open(l));
   };
   const toggle = (node: ClipScanNode) => {
     const ls = leaves(node);
@@ -180,8 +249,24 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
 
   const sum = useMemo(() => (roots ? totals(roots, checked) : null), [roots, checked]);
   const counts = useMemo(() => (roots ? tallies(roots, checked) : new Map<string, NodeTally>()), [roots, checked]);
-  const shown = useMemo(() => (roots ? filterRoots(roots, query) : []), [roots, query]);
-  const shownLeaves = useMemo(() => (query.trim() ? shown.flatMap(leaves) : null), [shown, query]);
+  const scope = useMemo(() => {
+    if (!folder || !roots) return roots;
+    const find = (nodes: ClipScanNode[]): ClipScanNode | undefined => {
+      for (const n of nodes) {
+        if (n.path === folder) return n;
+        if (n.dir) {
+          const child = find(n.children);
+          if (child) return child;
+        }
+      }
+    };
+    const node = find(roots);
+    return node ? [node] : roots;
+  }, [roots, folder]);
+  const filtering = !!query.trim() || minimum !== "0" || !!folder;
+  const shown = useMemo(() => (scope ? filterRoots(scope, query, Number(minimum)) : []), [scope, query, minimum]);
+  const shownLeaves = useMemo(() => (filtering ? shown.flatMap(leaves) : null), [shown, filtering]);
+  const visible = useMemo(() => (filtering ? totals(shown, checked) : null), [filtering, shown, checked]);
   const treeRoots = useMemo(() => (bySize ? sortBySize(shown) : shown), [shown, bySize]);
   const parentBytes = useMemo(() => {
     const out = new Map<string, number>();
@@ -195,24 +280,57 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
     roots?.forEach(visit);
     return out;
   }, [roots]);
-  const ranked = useMemo(() => (view === "tree" ? [] : largest(shown, view, LARGEST_ROWS)), [shown, view]);
+  const [limit, setLimit] = useState(LARGEST_ROWS);
+  const ranked = useMemo(() => (view === "tree" ? [] : largest(shown, view, limit + 1)), [shown, view, limit]);
 
-  // A filter opens every folder holding a match, so the matches show without clicking down to them.
-  const filterBy = (q: string) => {
-    setQuery(q);
-    if (q.trim() && roots) setExpanded(new Set(openFolders(filterRoots(roots, q))));
+  const [filterExpanded, setFilterExpanded] = useState<Set<string> | null>(null);
+  const opened = useMemo(
+    () => (filtering && view === "tree" ? (filterExpanded ?? new Set(openFolders(shown))) : expanded),
+    [filtering, view, filterExpanded, shown, expanded],
+  );
+  const showFiles = (node: ClipScanNode) => {
+    setFolder(node.path);
+    setView("files");
+    setFilterExpanded(null);
+    setLimit(LARGEST_ROWS);
   };
+  const inspect = (n: ClipScanNode) =>
+    n.dir && (
+      <Button
+        variant="ghost"
+        size="small"
+        className={styles.inspect}
+        disabled={opening.has(n.path)}
+        aria-label={tx`Largest files in ${n.name}`}
+        title={tx("Show largest files in this folder")}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (n.collapsed) open(n, true);
+          else showFiles(n);
+        }}
+      >
+        {tx("Top files")}
+      </Button>
+    );
 
   // Bulk ticks leave caches and ignored entries alone (ticking one reads all of it, a whole `target`); unticks take everything shown.
-  const bulk = (on: boolean) => setLeaves(on ? includedLeaves(shown) : shown.flatMap(leaves), on);
+  const matches = useMemo(() => (filtering ? includedLeaves(shown) : null), [shown, filtering]);
+  const bulk = (on: boolean) => setLeaves(on ? (matches ?? includedLeaves(shown)) : shown.flatMap(leaves), on);
 
   const checkFor = (n: ClipScanNode) => {
-    const ls = leaves(n);
-    const on = ls.filter((l) => checked.has(l.path)).length;
+    const tally = counts.get(n.path);
+    let total = tally?.files ?? 0;
+    let on = tally?.onFiles ?? 0;
+    if (filtering || !total) {
+      const matches = leaves(n);
+      total = matches.length;
+      on = matches.filter((l) => checked.has(l.path)).length;
+    }
     return (
       <CheckMark
-        checked={on > 0 && on === ls.length}
-        indeterminate={on > 0 && on < ls.length}
+        checked={on > 0 && on === total}
+        indeterminate={on > 0 && on < total}
         disabled={false}
         label={copyLabel(n.name)}
         onToggle={() => toggle(n)}
@@ -242,8 +360,13 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
     const part = !!t && n.dir && t.onFiles > 0 && t.onFiles < t.files;
     return (
       <span className={styles.sizeCell} data-heat={level} data-excluded={n.excluded ? "" : undefined}>
-        <span className={styles.count} data-big={big || undefined} data-part={part || undefined}>
-          {!n.dir || !t ? formatBytes(n.size) : part ? partCount(t) : folderCount(t)}
+        <span
+          className={styles.count}
+          title={n.size == null ? undefined : tx`${grouped(n.size)} bytes`}
+          data-big={big || undefined}
+          data-part={part || undefined}
+        >
+          {sizeText(!n.dir || !t ? formatBytes(n.size) : part ? partCount(t) : folderCount(t))}
         </span>
         {/* Last, at a fixed column, so the bars line up whatever the text before them. */}
         <span className={styles.sizeBar} data-empty={ratio === null || undefined} aria-hidden>
@@ -253,14 +376,18 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
       </span>
     );
   };
-  const chosen = roots ? pathsToCopy(roots, checked) : [];
+  const chosen = useMemo(() => (roots ? pathsToCopy(roots, checked) : []), [roots, checked]);
+  const hidden =
+    sum && visible && sum.files > visible.files
+      ? tx`${grouped(sum.files - visible.files)} selected outside filter · ${formatBytes(sum.bytes - visible.bytes)}`
+      : null;
 
   return (
     <Dialog
       open
       title="ClipCode: Copy to Clipboard"
       onClose={() => onDone(null)}
-      width={720}
+      width={840}
       resizable="both"
       buttons={[
         {
@@ -279,7 +406,7 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
       footerStart={
         sum && (
           <span className={styles.pickTotals} role="status">
-            {pickSummary(sum.files, sum.bytes, sum.tokens)}
+            {sizeText(pickSummary(sum.files, sum.bytes, sum.tokens))}
             <span className={styles.note}>
               {" "}
               {opening.size
@@ -297,7 +424,10 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
           <SearchField
             className={styles.pickFilter}
             value={query}
-            onChange={filterBy}
+            onChange={(q) => {
+              setQuery(q);
+              setFilterExpanded(null);
+            }}
             placeholder={tx("Filter: name or path, *.ts, !test excludes")}
             aria-label={tx("Filter files to copy")}
             trailing={shownLeaves && <span className={styles.matchNote}>{matchCount(shownLeaves.length)}</span>}
@@ -305,17 +435,43 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
           <SegmentedControl<View> aria-label={tx("Copy picker view")} value={view} options={VIEWS} onChange={setView} />
         </div>
         <div className={styles.pickToolbar}>
+          <SegmentedControl
+            aria-label={tx("File size")}
+            options={SIZES}
+            value={minimum}
+            onChange={(v) => {
+              setMinimum(v);
+              setFilterExpanded(null);
+            }}
+          />
+          {folder && (
+            <Button
+              variant="ghost"
+              size="small"
+              className={styles.folderScope}
+              title={folder}
+              aria-label={tx("Clear folder filter")}
+              onClick={() => {
+                setFolder(null);
+                setFilterExpanded(null);
+              }}
+            >
+              {tx("All folders")} / {scope?.[0]?.name} ×
+            </Button>
+          )}
+        </div>
+        <div className={styles.pickToolbar}>
           <Button
             variant="ghost"
             size="small"
-            disabled={!roots}
+            disabled={!roots || matches?.length === 0}
             onClick={() => bulk(true)}
             title={tx("Caches and ignored paths are ticked one by one")}
           >
-            {query.trim() ? tx("Tick matches") : tx("Tick all")}
+            {filtering ? tx("Tick matches") : tx("Tick all")}
           </Button>
           <Button variant="ghost" size="small" disabled={!roots} onClick={() => bulk(false)}>
-            {query.trim() ? tx("Untick matches") : tx("Untick all")}
+            {filtering ? tx("Untick matches") : tx("Untick all")}
           </Button>
           <Button
             variant="ghost"
@@ -325,14 +481,30 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
           >
             {tx("Reset ticks")}
           </Button>
+          {filtering && (
+            <Button
+              variant="ghost"
+              size="small"
+              disabled={!matches?.length}
+              onClick={() => setChecked(defaultChecked(shown))}
+            >
+              {tx("Only matches")}
+            </Button>
+          )}
           {view === "tree" && (
             <Checkbox className={styles.pickSort} checked={bySize} onChange={setBySize} label={tx("Largest first")} />
           )}
         </div>
+        {hidden && (
+          <div className={styles.hiddenPick} role="note">
+            {sizeText(hidden)}
+          </div>
+        )}
         <div className={styles.pickBody}>
           {!roots ? (
             <div className={styles.note} role="status">
               {tx("Scanning…")}
+              <ProgressBar aria-label={tx("Scanning…")} />
             </div>
           ) : !shown.length ? (
             <div className={styles.note} role="status">
@@ -345,8 +517,8 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
               getLabel={(n) => n.name}
               getChildren={(n) => (n.dir && !n.collapsed ? n.children : undefined)}
               isExpandable={(n) => n.dir && !n.collapsed}
-              expanded={expanded}
-              onExpandedChange={setExpanded}
+              expanded={opened}
+              onExpandedChange={filtering ? setFilterExpanded : setExpanded}
               aria-label={tx("Files to copy")}
               renderNode={(n) => (
                 <span className={`${styles.nodeRow} ${styles.pickRow}`}>
@@ -357,6 +529,7 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
                     </span>
                     {noteFor(n)}
                   </span>
+                  {inspect(n)}
                   {countFor(n, parentBytes.get(n.path))}
                 </span>
               )}
@@ -364,10 +537,10 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
           ) : (
             <div className={styles.rankPane}>
               <ul className={styles.rankList} aria-label={tx(view === "files" ? "Largest files" : "Largest folders")}>
-                {ranked.map(({ node, root }) => {
+                {ranked.slice(0, limit).map(({ node, root }) => {
                   const full = relativePath(root, node.path);
                   // One root: its name would open every row.
-                  const rel = roots.length === 1 ? full.slice(root.name.length + 1) : full;
+                  const rel = scope?.length === 1 && node !== root ? full.slice(root.name.length + 1) : full;
                   const cut = rel.lastIndexOf("/") + 1;
                   return (
                     <li key={node.path} className={styles.rankRow}>
@@ -379,19 +552,28 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
                         </span>
                         {noteFor(node)}
                       </span>
+                      {inspect(node)}
                       {countFor(node, ranked[0]?.node.size ?? undefined)}
                     </li>
                   );
                 })}
+                {ranked.length > limit && (
+                  <li>
+                    <Button size="small" onClick={() => setLimit((n) => n + LARGEST_ROWS)}>
+                      {tx("Show more")}
+                    </Button>
+                  </li>
+                )}
               </ul>
               {view === "files" && shown.flatMap(leaves).some((l) => l.collapsed) && (
                 <div className={styles.rankFoot}>
-                  {tx("Files inside caches and ignored folders show once they are ticked.")}
+                  {tx("Use Top files on a cache or ignored folder to inspect it without ticking it.")}
                 </div>
               )}
             </div>
           )}
         </div>
+        {isTauri() && <CompressionPreview paths={chosen} />}
       </div>
     </Dialog>
   );

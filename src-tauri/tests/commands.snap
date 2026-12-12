@@ -167,6 +167,7 @@ clip_paste_apply                             trusted            project_host bin
 clip_paste_branch_series                     trusted            project_host bindings async
 clip_paste_preview                           trusted            project_host bindings async
 clip_paste_preview_file                      trusted            project_host bindings async
+clipboard_compression_sizes                  always             desktop      bindings async
 clipboard_file_list                          always             desktop      bindings async
 clipboard_has_files                          always             desktop      bindings sync
 clipboard_has_image                          always             desktop      bindings sync

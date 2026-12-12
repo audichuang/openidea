@@ -519,6 +519,8 @@ export const commands = {
 	 *  destination holds now, for the dialog's content pane.
 	 */
 	clipPastePreviewFile: (id: number, action: string, index: number) => typedError<ClipPasteFileContent, IdeError>(__TAURI_INVOKE("clip_paste_preview_file", { id, action, index })),
+	/**  Measure the supplied payload on this computer even when the project is remote. */
+	clipboardCompressionSizes: (text: string, dense: boolean) => typedError<[number, number, number], IdeError>(__TAURI_INVOKE("clipboard_compression_sizes", { text, dense })),
 	/**  Absolute paths on the clipboard, empty when it holds no file list. */
 	clipboardFileList: () => typedError<string[], IdeError>(__TAURI_INVOKE("clipboard_file_list")),
 	/**  Whether the clipboard holds files: cheap, for the Paste item's enabled state. */
