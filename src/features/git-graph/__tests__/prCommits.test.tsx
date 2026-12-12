@@ -85,7 +85,7 @@ beforeEach(() => {
   useGraphView.setState({
     ...initialGraphView(),
     mode: "pr",
-    pr: { [REPO]: { base: "main", head: "feature", tab: "commits", file: null } },
+    pr: { [REPO]: { base: "refs/heads/main", head: "refs/heads/feature", tab: "commits", file: null } },
   });
 });
 
@@ -104,14 +104,14 @@ const flush = async () => {
 };
 
 /**
- * A linear `main..feature` history, newest first: `main..feature` starts at its current tip and
- * `main..<id>` at that commit, the way git resolves a pinned range.
+ * A linear `main..feature` history, newest first: the range up to `refs/heads/feature` starts at
+ * its current tip and `refs/heads/main..<id>` at that commit, the way git resolves a pinned range.
  */
 const linearRange =
   (history: () => readonly Commit[]) => (q: { range?: string | null; skip: number; limit: number }) => {
-    const tip = q.range?.startsWith("main..") ? q.range.slice("main..".length) : null;
+    const tip = q.range?.startsWith("refs/heads/main..") ? q.range.slice("refs/heads/main..".length) : null;
     const list = history();
-    const start = tip === "feature" ? 0 : list.findIndex((c) => c.id === tip);
+    const start = tip === "refs/heads/feature" ? 0 : list.findIndex((c) => c.id === tip);
     if (tip === null || start < 0) return ok([]);
     const from = start + q.skip;
     return ok(list.slice(from, q.limit > 0 ? from + q.limit : undefined));
@@ -349,14 +349,14 @@ describe("PR Commits virtualization", () => {
     const initial = commitsOf(200);
     const swapped = commitsOf(3);
     graphRevCounts.mockImplementation((_repo: string, base: string, head: string) =>
-      base === "main" && head === "feature"
+      base === "refs/heads/main" && head === "refs/heads/feature"
         ? ok({ ahead: initial.length, behind: swapped.length })
         : ok({ ahead: swapped.length, behind: initial.length }),
     );
     vcsLog.mockImplementation((_repo: string, q: { range?: string | null; skip: number; limit: number }) =>
-      q.range === "main..feature"
+      q.range === "refs/heads/main..refs/heads/feature"
         ? ok(initial.slice(q.skip, q.limit > 0 ? q.skip + q.limit : undefined))
-        : q.range === "feature..main"
+        : q.range === "refs/heads/feature..refs/heads/main"
           ? ok(swapped.slice(q.skip, q.limit > 0 ? q.skip + q.limit : undefined))
           : ok([]),
     );

@@ -95,7 +95,7 @@ beforeEach(() => {
   useGraphView.setState({
     ...initialGraphView(),
     mode: "pr",
-    pr: { [REPO]: { base: "main", head: "feature", tab: "commits", file: null } },
+    pr: { [REPO]: { base: "refs/heads/main", head: "refs/heads/feature", tab: "commits", file: null } },
   });
 });
 
@@ -118,14 +118,14 @@ const flush = async () => {
 const setupPr = (aheadCommits: Commit[], behindCount: number, files: ChangedFile[] = []) => {
   vcsDiffRevisions.mockImplementation(() => ok(files.map((f) => ({ ...f }))));
   graphRevCounts.mockImplementation((_repo: string, base: string, head: string) =>
-    base === "main" && head === "feature"
+    base === "refs/heads/main" && head === "refs/heads/feature"
       ? ok({ ahead: aheadCommits.length, behind: behindCount })
       : ok({ ahead: behindCount, behind: aheadCommits.length }),
   );
   vcsLog.mockImplementation((_repo: string, q: { range?: string | null; skip: number; limit: number }) => {
     // Later pages pin head to the first page's tip commit (`main..<id>`).
-    const tip = q.range?.startsWith("main..") ? q.range.slice("main..".length) : null;
-    const start = tip === "feature" ? 0 : aheadCommits.findIndex((c) => c.id === tip);
+    const tip = q.range?.startsWith("refs/heads/main..") ? q.range.slice("refs/heads/main..".length) : null;
+    const start = tip === "refs/heads/feature" ? 0 : aheadCommits.findIndex((c) => c.id === tip);
     if (tip === null || start < 0) return ok([]);
     const from = start + q.skip;
     return ok(aheadCommits.slice(from, q.limit > 0 ? from + q.limit : undefined));
@@ -156,8 +156,9 @@ describe("PR refresh and paging", () => {
       }),
     );
     vcsLog.mockImplementation((_repo: string, q: { range?: string | null; skip: number; limit: number }) => {
-      if (q.range === "main..feature") return ok(ahead.slice(q.skip, q.limit > 0 ? q.skip + q.limit : undefined));
-      if (q.range === "feature..main") return ok(commitsOf(3));
+      if (q.range === "refs/heads/main..refs/heads/feature")
+        return ok(ahead.slice(q.skip, q.limit > 0 ? q.skip + q.limit : undefined));
+      if (q.range === "refs/heads/feature..refs/heads/main") return ok(commitsOf(3));
       return ok([]);
     });
     render(<PrView repo={REPO} current="feature" version={0} reload={0} />);
@@ -172,14 +173,14 @@ describe("PR refresh and paging", () => {
     await flush();
 
     expect(screen.getByRole("status").textContent).toBe("Commits: 1000 ahead, 100000 behind main");
-    expect(graphRevCounts).toHaveBeenCalledWith(REPO, "main", "feature");
+    expect(graphRevCounts).toHaveBeenCalledWith(REPO, "refs/heads/main", "refs/heads/feature");
 
     // Never fetch the behind side (feature..main) and never pass limit:0 to vcsLog.
     const logQueries = vcsLog.mock.calls.map(([, q]) => q as { range?: string | null; skip: number; limit: number });
-    expect(logQueries.some((q) => q.range === "feature..main")).toBe(false);
+    expect(logQueries.some((q) => q.range === "refs/heads/feature..refs/heads/main")).toBe(false);
     expect(logQueries.some((q) => q.limit === 0)).toBe(false);
     expect(logQueries).toHaveLength(1);
-    expect(logQueries[0]).toMatchObject({ range: "main..feature", skip: 0 });
+    expect(logQueries[0]).toMatchObject({ range: "refs/heads/main..refs/heads/feature", skip: 0 });
     expect(logQueries[0]!.limit).toBeGreaterThan(0);
     expect(logQueries[0]!.limit).toBeLessThan(1_000);
 
@@ -193,7 +194,7 @@ describe("PR refresh and paging", () => {
       ([, q]) => q as { range?: string | null; skip: number; limit: number },
     );
     expect(refreshQueries).toHaveLength(1);
-    expect(refreshQueries[0]).toMatchObject({ range: "main..feature", skip: 0 });
+    expect(refreshQueries[0]).toMatchObject({ range: "refs/heads/main..refs/heads/feature", skip: 0 });
     expect(refreshQueries[0]!.limit).toBeGreaterThan(0);
   });
 
@@ -240,7 +241,7 @@ describe("PR refresh and paging", () => {
     useGraphView.setState({
       ...initialGraphView(),
       mode: "pr",
-      pr: { [REPO]: { base: "main", head: "feature", tab: "files", file: null } },
+      pr: { [REPO]: { base: "refs/heads/main", head: "refs/heads/feature", tab: "files", file: null } },
     });
 
     const ahead = commitsOf(500);
@@ -429,7 +430,7 @@ describe("PR Commits selection stability across refreshes", () => {
 
     // Only page 0 was fetched by the refresh; cached extra pages were not discarded or refetched.
     expect(vcsLog).toHaveBeenCalledTimes(1);
-    expect(vcsLog.mock.calls[0]![1]).toMatchObject({ range: "main..feature", skip: 0 });
+    expect(vcsLog.mock.calls[0]![1]).toMatchObject({ range: "refs/heads/main..refs/heads/feature", skip: 0 });
 
     // First Enter brings commit 1999 back into view immediately (no skeleton, no refetch).
     vcsLog.mockClear();
@@ -479,7 +480,7 @@ describe("PR Commits selection stability across refreshes", () => {
     ).toBe(false);
     expect(currentRow(list)!.textContent).toContain("commit 1999");
     expect(vcsLog).toHaveBeenCalledTimes(1);
-    expect(vcsLog.mock.calls[0]![1]).toMatchObject({ range: "main..feature", skip: 0 });
+    expect(vcsLog.mock.calls[0]![1]).toMatchObject({ range: "refs/heads/main..refs/heads/feature", skip: 0 });
 
     fireEvent.keyDown(list, { key: " ", code: "Space" });
     expect(useGraphView.getState()).toMatchObject({

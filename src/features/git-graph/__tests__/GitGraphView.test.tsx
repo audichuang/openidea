@@ -654,9 +654,9 @@ describe("Git Graph PR view", () => {
     );
     vcsMergeBase.mockImplementation(() => ok(MB));
     graphRevCounts.mockImplementation((_repo: string, base: string, head: string) =>
-      base === "main" && head === "feature"
+      base === "refs/heads/main" && head === "refs/heads/feature"
         ? ok({ ahead: 2, behind: 1 })
-        : base === "feature" && head === "main"
+        : base === "refs/heads/feature" && head === "refs/heads/main"
           ? ok({ ahead: 1, behind: 2 })
           : ok({ ahead: 0, behind: 0 }),
     );
@@ -667,9 +667,9 @@ describe("Git Graph PR view", () => {
       ]),
     );
     vcsLog.mockImplementation((_repo: string, q: { range?: string | null }) =>
-      q.range === "main..feature"
+      q.range === "refs/heads/main..refs/heads/feature"
         ? ok([commit("f2", ["f1"], { summary: "second change" }), commit("f1", [MB], { summary: "first change" })])
-        : q.range === "feature..main"
+        : q.range === "refs/heads/feature..refs/heads/main"
           ? ok([commit("x", [MB])])
           : ok([commit("a", ["b"], { refs: ["HEAD", "feature"] }), commit("b", [])]),
     );
@@ -709,8 +709,8 @@ describe("Git Graph PR view", () => {
     expect(summary.textContent).toBe("Commits: 2 ahead, 1 behind main");
     expect(screen.getByRole("button", { name: "Base Branch" }).textContent).toBe("main");
     expect(screen.getByRole("button", { name: "Head Branch" }).textContent).toBe("feature");
-    expect(vcsMergeBase).toHaveBeenCalledWith(REPO, "main", "feature");
-    expect(vcsDiffRevisions).toHaveBeenCalledWith(REPO, MB, "feature");
+    expect(vcsMergeBase).toHaveBeenCalledWith(REPO, "refs/heads/main", "refs/heads/feature");
+    expect(vcsDiffRevisions).toHaveBeenCalledWith(REPO, MB, "refs/heads/feature");
     // Grouped by directory (#226): the folder, then its files with the rename's source.
     const files = screen.getByRole("tree", { name: "Changed Files" });
     expect(
@@ -719,11 +719,11 @@ describe("Git Graph PR view", () => {
         .map((f) => f.textContent),
     ).toEqual(["src2 files", "app.ts", "new.tsrenamed from old.ts"]);
     // The first file's diff is embedded: merge base on the left, head on the right.
-    expect(screen.getByTestId("embedded-diff").textContent).toBe(`${MB}:feature:src/app.ts`);
+    expect(screen.getByTestId("embedded-diff").textContent).toBe(`${MB}:refs/heads/feature:src/app.ts`);
     expect(bridge.revisionDiffInput).toHaveBeenLastCalledWith(
       REPO,
       { rev: MB, label: "merge-base (main)" },
-      { rev: "feature", label: "feature" },
+      { rev: "refs/heads/feature", label: "feature" },
       expect.objectContaining({ path: "src/app.ts" }),
       // The tree's files are the chain, so F7 past the last difference moves along the tree.
       expect.objectContaining({
@@ -733,7 +733,7 @@ describe("Git Graph PR view", () => {
     // F7 past the last difference: the host moves the tree's selection to the next file.
     const nav = bridge.revisionDiffInput.mock.lastCall![4]!;
     act(() => nav.onNeighbour(nav.files[1]!, "first"));
-    expect(screen.getByTestId("embedded-diff").textContent).toBe(`${MB}:feature:src/new.ts`);
+    expect(screen.getByTestId("embedded-diff").textContent).toBe(`${MB}:refs/heads/feature:src/new.ts`);
     expect(within(files).getByText("new.ts").closest("[role=treeitem]")).toHaveAttribute("aria-selected", "true");
     expect(bridge.revisionDiffInput.mock.lastCall![4]!.reveal).toBe("first");
     // Picking files in the tree drops the pending reveal: back on new.ts, nothing is selected or focused.
@@ -744,18 +744,18 @@ describe("Git Graph PR view", () => {
     // A directory row takes the selection; the diff keeps showing the last file.
     fireEvent.mouseDown(within(files).getByText("src"));
     expect(within(files).getByText("src").closest("[role=treeitem]")).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByTestId("embedded-diff").textContent).toBe(`${MB}:feature:src/app.ts`);
+    expect(screen.getByTestId("embedded-diff").textContent).toBe(`${MB}:refs/heads/feature:src/app.ts`);
     fireEvent.mouseDown(within(files).getByText("app.ts"));
     const firstViewer = screen.getByTestId("embedded-diff");
     fireEvent.mouseDown(within(files).getByText("new.ts"));
-    expect(screen.getByTestId("embedded-diff").textContent).toBe(`${MB}:feature:src/new.ts`);
+    expect(screen.getByTestId("embedded-diff").textContent).toBe(`${MB}:refs/heads/feature:src/new.ts`);
     // Another file mounts a fresh viewer instead of rebuilding the previous one (#226).
     expect(screen.getByTestId("embedded-diff")).not.toBe(firstViewer);
     fireEvent.doubleClick(within(files).getByText("new.ts"));
     expect(bridge.openRevisionDiff).toHaveBeenCalledWith(
       REPO,
       { rev: MB, label: "merge-base (main)" },
-      { rev: "feature", label: "feature" },
+      { rev: "refs/heads/feature", label: "feature" },
       expect.any(Array),
       1,
     );
@@ -804,15 +804,86 @@ describe("Git Graph PR view", () => {
     fireEvent.change(search, { target: { value: "v1" } });
     expect(options()).toEqual(["v1"]);
     fireEvent.keyDown(search, { key: "Enter" });
-    await waitFor(() => expect(useGraphView.getState().pr[REPO]?.base).toBe("v1"));
-    await waitFor(() => expect(vcsMergeBase).toHaveBeenLastCalledWith(REPO, "v1", "feature"));
+    await waitFor(() => expect(useGraphView.getState().pr[REPO]?.base).toBe("refs/tags/v1"));
+    await waitFor(() => expect(vcsMergeBase).toHaveBeenLastCalledWith(REPO, "refs/tags/v1", "refs/heads/feature"));
+  });
+
+  it("keeps a local branch apart from a tag of the same name (#1011)", async () => {
+    vcsBranches.mockImplementation(() => ok([branch("feature", { current: true }), branch("main"), branch("release")]));
+    vcsTags.mockImplementation(() => ok(["release"]));
+    await openPr();
+    fireEvent.click(screen.getByRole("button", { name: "Head Branch" }));
+    const list = await screen.findByRole("listbox", { name: "Branches and Tags" });
+    const releases = within(list).getAllByText("release");
+    expect(releases).toHaveLength(2);
+    // The first one is under Local, the second under Tags.
+    fireEvent.click(releases[0]!);
+    await waitFor(() => expect(vcsMergeBase).toHaveBeenLastCalledWith(REPO, "refs/heads/main", "refs/heads/release"));
+    expect(vcsDiffRevisions).toHaveBeenLastCalledWith(REPO, MB, "refs/heads/release");
+    expect(screen.getByRole("button", { name: "Head Branch" }).textContent).toBe("release");
+    fireEvent.click(screen.getByRole("button", { name: "Head Branch" }));
+    const reopened = await screen.findByRole("listbox", { name: "Branches and Tags" });
+    const checked = within(reopened)
+      .getAllByRole("option")
+      .filter((o) => o.querySelector("svg") && o.textContent === "release" && o.innerHTML.includes("check"));
+    expect(checked).toHaveLength(1);
+  });
+
+  it("compares the branch whose tip the clicked label sits on when a local branch is named like a remote one", async () => {
+    vcsLog.mockImplementation(() =>
+      ok([
+        commit("a", ["b"], { refs: ["HEAD", "main", "origin/topic"] }),
+        commit("b", [], { refs: ["origin/topic"], summary: "remote tip" }),
+      ]),
+    );
+    vcsBranches.mockImplementation(() =>
+      ok([
+        branch("main", { current: true, commit: "a".padEnd(40, "0") }),
+        branch("origin/topic", { commit: "a".padEnd(40, "0") }),
+        branch("origin/topic", { remote: true, commit: "b".padEnd(40, "0") }),
+      ]),
+    );
+    state = { ...state, heads: { [REPO]: { head: "main", headCommit: "a".padEnd(40, "0") } } };
+    render(<GitGraphEditor />);
+    await screen.findByText("remote tip");
+    const compare = async (row: string) => {
+      showContextMenu.mockClear();
+      fireEvent.contextMenu(within(rowOf(row)).getByRole("button", { name: "origin/topic" }));
+      await waitFor(() => expect(showContextMenu).toHaveBeenCalled());
+      const items = showContextMenu.mock.calls.at(-1)![1] as MenuItem[];
+      const item = items.find((i) => "label" in i && i.label === "Compare in PR View") as { run: () => void };
+      act(() => item.run());
+      return useGraphView.getState().pr[REPO]?.head;
+    };
+    expect(await compare("subject a")).toBe("refs/heads/origin/topic");
+    act(() => useGraphView.setState({ mode: "graph" }));
+    expect(await compare("remote tip")).toBe("refs/remotes/origin/topic");
+  });
+
+  it("compares a label by name when the branch list failed to load", async () => {
+    vcsLog.mockImplementation(() =>
+      ok([
+        commit("a", ["b"], { refs: ["HEAD", "main"] }),
+        commit("b", [], { refs: ["origin/topic"], summary: "remote tip" }),
+      ]),
+    );
+    vcsBranches.mockImplementation(() => ok([branch("origin/topic", { remote: true, commit: "b".padEnd(40, "0") })]));
+    vcsTags.mockImplementation(() => Promise.resolve({ status: "error", error: { message: "tags failed" } }));
+    render(<GitGraphEditor />);
+    await screen.findByText("remote tip");
+    fireEvent.contextMenu(within(rowOf("remote tip")).getByRole("button", { name: "origin/topic" }));
+    await waitFor(() => expect(showContextMenu).toHaveBeenCalled());
+    const items = showContextMenu.mock.calls.at(-1)![1] as MenuItem[];
+    const item = items.find((i) => "label" in i && i.label === "Compare in PR View") as { run: () => void };
+    act(() => item.run());
+    expect(useGraphView.getState().pr[REPO]?.head).toBe("origin/topic");
   });
 
   it("swaps base and head", async () => {
     await openPr();
     fireEvent.click(screen.getByRole("button", { name: "Swap Base and Head" }));
-    expect(useGraphView.getState().pr[REPO]).toMatchObject({ base: "feature", head: "main" });
-    await waitFor(() => expect(vcsMergeBase).toHaveBeenLastCalledWith(REPO, "feature", "main"));
+    expect(useGraphView.getState().pr[REPO]).toMatchObject({ base: "refs/heads/feature", head: "refs/heads/main" });
+    await waitFor(() => expect(vcsMergeBase).toHaveBeenLastCalledWith(REPO, "refs/heads/feature", "refs/heads/main"));
   });
 
   it("asks for a base when no default branch exists", async () => {
@@ -833,7 +904,7 @@ describe("Git Graph PR view", () => {
   });
 
   it("shows an empty state for the same branch and an inline error on failure", async () => {
-    useGraphView.setState({ pr: { [REPO]: { base: "feature", head: null, tab: "files", file: null } } });
+    useGraphView.setState({ pr: { [REPO]: { base: "refs/heads/feature", head: null, tab: "files", file: null } } });
     render(<GitGraphEditor />);
     fireEvent.click(screen.getByRole("tab", { name: "PR" }));
     expect(await screen.findByText("Base and head are the same")).toBeTruthy();
@@ -866,14 +937,16 @@ describe("Git Graph PR view", () => {
         ? ok([branch("dev", { current: true }), branch("master")])
         : ok([branch("feature", { current: true }), branch("main")]),
     );
-    useGraphView.setState({ pr: { [REPO]: { base: "v1", head: "main", tab: "files", file: null } } });
+    useGraphView.setState({
+      pr: { [REPO]: { base: "refs/tags/v1", head: "refs/heads/main", tab: "files", file: null } },
+    });
     render(<GitGraphEditor />);
     fireEvent.click(screen.getByRole("tab", { name: "PR" }));
-    await waitFor(() => expect(vcsMergeBase).toHaveBeenLastCalledWith(REPO, "v1", "main"));
+    await waitFor(() => expect(vcsMergeBase).toHaveBeenLastCalledWith(REPO, "refs/tags/v1", "refs/heads/main"));
     act(() => useGraphView.setState({ repo: OTHER }));
-    await waitFor(() => expect(vcsMergeBase).toHaveBeenLastCalledWith(OTHER, "master", "dev"));
+    await waitFor(() => expect(vcsMergeBase).toHaveBeenLastCalledWith(OTHER, "refs/heads/master", "refs/heads/dev"));
     expect(screen.getByRole("button", { name: "Base Branch" }).textContent).toBe("master");
-    expect(useGraphView.getState().pr[REPO]).toMatchObject({ base: "v1", head: "main" });
+    expect(useGraphView.getState().pr[REPO]).toMatchObject({ base: "refs/tags/v1", head: "refs/heads/main" });
     expect(useGraphView.getState().pr[OTHER]).toBeUndefined();
   });
 });
@@ -881,15 +954,18 @@ describe("Git Graph PR view", () => {
 describe("PR view defaults", () => {
   it("heads from the current branch into main, master or develop, else a remote one, else none", () => {
     expect(defaultPrRefs([branch("feature"), branch("master"), branch("develop")], "feature")).toEqual({
-      base: "master",
-      head: "feature",
+      base: "refs/heads/master",
+      head: "refs/heads/feature",
     });
-    expect(defaultPrRefs([branch("main"), branch("develop")], "main")).toEqual({ base: "develop", head: "main" });
+    expect(defaultPrRefs([branch("main"), branch("develop")], "main")).toEqual({
+      base: "refs/heads/develop",
+      head: "refs/heads/main",
+    });
     expect(defaultPrRefs([branch("x"), branch("origin/main", { remote: true })], null)).toEqual({
-      base: "origin/main",
+      base: "refs/remotes/origin/main",
       head: "HEAD",
     });
-    expect(defaultPrRefs([branch("x")], "x")).toEqual({ base: null, head: "x" });
+    expect(defaultPrRefs([branch("x")], "x")).toEqual({ base: null, head: "refs/heads/x" });
   });
 });
 
