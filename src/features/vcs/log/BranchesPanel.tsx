@@ -132,20 +132,8 @@ export function BranchesPanel() {
   const [allBranches, setAllBranches] = useState<Record<string, Branch[]>>({});
   const [allTags, setAllTags] = useState<Record<string, string[]>>({});
   const [grouped, setGrouped] = useState(loadGrouped);
-  useEffect(() => {
-    const onGrouping = (event: Event) => setGrouped((event as CustomEvent<boolean>).detail);
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === GROUP_KEY || event.key === null) setGrouped(loadGrouped());
-    };
-    window.addEventListener(GROUP_KEY, onGrouping);
-    window.addEventListener("storage", onStorage);
-    return () => {
-      window.removeEventListener(GROUP_KEY, onGrouping);
-      window.removeEventListener("storage", onStorage);
-    };
-  }, []);
   const toggleGrouped = () => {
-    window.dispatchEvent(new CustomEvent(GROUP_KEY, { detail: !grouped }));
+    setGrouped(!grouped);
     try {
       localStorage.setItem(GROUP_KEY, String(!grouped));
     } catch {

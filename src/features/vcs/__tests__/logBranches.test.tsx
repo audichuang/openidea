@@ -1215,25 +1215,6 @@ describe("Git Log branches pane with several repositories", () => {
     },
   );
 
-  it("shares repository grouping between open branch panels", async () => {
-    render(
-      <>
-        <BranchesPanel />
-        <BranchesPanel />
-      </>,
-    );
-    const toggles = screen.getAllByRole("button", { name: "Group by Repository" });
-    fireEvent.click(toggles[0]!);
-    expect(toggles[1]).toHaveAttribute("aria-pressed", "true");
-    await waitFor(() => expect(screen.getAllByText("dev")).toHaveLength(4));
-    act(() => {
-      const key = "openidea.vcs.branchesPane.groupByRepository";
-      localStorage.setItem(key, "false");
-      window.dispatchEvent(new StorageEvent("storage", { key }));
-    });
-    for (const toggle of toggles) expect(toggle).toHaveAttribute("aria-pressed", "false");
-  });
-
   it("a multi-selection keeps the menu acting on every selected branch", async () => {
     render(
       <>
