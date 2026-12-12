@@ -15,14 +15,13 @@ import type {
   ClipPasteResult,
   Commit,
 } from "@/bindings";
-import { readClipboardText } from "@/platform/clipboard";
+import { readClipboardText, writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { call, commands, IpcError } from "@/platform/ipc";
 import { loadSettings, useProject } from "@/platform/project";
 import { workflowSettings, type ClipCodeSettingsValid } from "@/platform/workflowSettings";
 import { registerActions, type Action } from "@/platform/actions";
 import { Button, Checkbox, Dialog, Icon, T, Tree } from "@/ui";
-import { copyText } from "@/ui/selectableText";
 import { editorService, notifications, registerMenuGroup } from "@/workbench/contributions";
 import { confirmDialog, openDialog, promptText } from "./dialogs";
 import type { LogChange } from "./logChanges";
@@ -175,7 +174,7 @@ export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick 
     });
     if (!ok) return false;
   }
-  await copyText(result.text);
+  await writeClipboardText(result.text);
   notifyCopied(result, result !== first);
   return true;
 }
@@ -657,7 +656,7 @@ const currentRepoPath = () => useVcs.getState().repo ?? useVcs.getState().root ?
 export async function copyBranchSeries(branch: string, full: boolean) {
   try {
     const r = await call(commands.clipCopyBranchSeries(currentRepoPath(), branch, null, full));
-    await copyText(r.text);
+    await writeClipboardText(r.text);
     const { commits } = r;
     const base = r.base?.slice(0, 8);
     notifications().notify({

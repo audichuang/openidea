@@ -14,9 +14,9 @@ vi.mock("@/workbench/contributions", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/workbench/contributions")>();
   return { ...real, notifications: () => ({ notify: (n: unknown) => notify(n) }) };
 });
-vi.mock("@/ui/selectableText", async (importOriginal) => {
-  const real = await importOriginal<typeof import("@/ui/selectableText")>();
-  return { ...real, copyText: (t: string) => copied(t) };
+vi.mock("@/platform/clipboard", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/platform/clipboard")>();
+  return { ...real, writeClipboardText: (t: string) => copied(t) };
 });
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -104,6 +104,13 @@ describe("copyClip non-text decision", () => {
     expect(ask).not.toHaveBeenCalled();
     expect(call).toHaveBeenCalledTimes(1);
     expect(copied).toHaveBeenCalledWith("TEXT");
+  });
+
+  it("does not report a copy the clipboard refused", async () => {
+    call.mockResolvedValueOnce(result("TEXT", summary()));
+    copied.mockRejectedValueOnce(new Error("denied"));
+    await expect(copyClip(source)).rejects.toThrow("denied");
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it("Exclude writes the first payload without a second call", async () => {

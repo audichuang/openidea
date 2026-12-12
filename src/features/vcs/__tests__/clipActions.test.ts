@@ -16,14 +16,9 @@ vi.mock("@/workbench/contributions", async (importOriginal) => {
   };
 });
 
-vi.mock("@/ui/selectableText", async (importOriginal) => {
-  const real = await importOriginal<typeof import("@/ui/selectableText")>();
-  return { ...real, copyText: (t: string) => copyText(t) };
-});
-
 vi.mock("@/platform/clipboard", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/clipboard")>();
-  return { ...real, readClipboardText: () => readClipboardText() };
+  return { ...real, readClipboardText: () => readClipboardText(), writeClipboardText: (t: string) => copyText(t) };
 });
 
 vi.mock("@/platform/ipc", async (importOriginal) => {

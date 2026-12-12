@@ -41,6 +41,8 @@ vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
   return {
     ...real,
+    // The app's path: copyText writes through writeClipboardText in Tauri.
+    isTauri: () => true,
     commands: {
       ...real.commands,
       vcsCommitsChanges: (...args: unknown[]) => api.commitsChanges(...args),
