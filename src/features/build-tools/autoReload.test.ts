@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { BuildModel, MavenModel, ProjectInfo } from "@/platform/ipc";
+import { IpcError } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { changedOutsideIde, loadModel, noteExternalBuildChange, noteIdeSave, syncTool, useBuild } from "./store";
 
@@ -116,3 +117,44 @@ it("targets the attached primary explicitly and accepts older workspace models",
   expect(await reload()).toEqual([root]);
   expect(await reload()).toEqual([null, other]);
 });
+
+it.each([false, true])(
+  "reloads members an external change made stale during another reload (cancelled: %s)",
+  async (cancelled) => {
+    const [a, b] = ["/ws/a", "/ws/b"];
+    useProject.setState({
+      project: { root: "/ws", trusted: true, workspace: { version: 1, name: "ws", projects: [a, b] } } as ProjectInfo,
+    });
+    const stale = (staleRoots: string[]) => ({
+      ...model(true),
+      maven: { ...maven(true), staleRoots, projects: [{ projectRoot: a }, { projectRoot: b }] },
+    });
+    let finishA = (_: BuildModel) => {};
+    let stopA = (_: Error) => {};
+    mocks.sync
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            finishA = resolve;
+            stopA = reject;
+          }),
+      )
+      .mockResolvedValue(model(false));
+    mocks.model
+      .mockResolvedValueOnce(stale([a]))
+      .mockResolvedValueOnce(stale([a, b]))
+      .mockResolvedValue(stale([b]));
+    noteExternalBuildChange();
+    await loadModel();
+    // B changes outside the IDE while A is still reloading.
+    noteExternalBuildChange();
+    await loadModel();
+    // Stop in the status bar cancels the request without clearing anything else.
+    if (cancelled) stopA(new IpcError({ kind: "cancelled", message: "cancelled" } as never));
+    else finishA(model(false));
+    await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+    await vi.waitFor(() => expect(mocks.sync.mock.calls.map((args) => args[4])).toEqual(cancelled ? [a] : [a, b]));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.sync).toHaveBeenCalledTimes(cancelled ? 1 : 2);
+  },
+);

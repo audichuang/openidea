@@ -224,6 +224,28 @@ mod tests {
     }
 
     #[test]
+    fn external_reload_skips_a_reactor_made_only_of_its_own_poms() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        std::fs::create_dir_all(root.join("child")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><groupId>g</groupId><artifactId>parent</artifactId><version>1</version>\
+             <packaging>pom</packaging><modules><module>child</module></modules></project>",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("child/pom.xml"),
+            "<project><parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version></parent>\
+             <artifactId>child</artifactId></project>",
+        )
+        .unwrap();
+        let maven = ide_build::maven::load(&root);
+        assert_eq!(maven.projects.len(), 2);
+        assert!(!needs_maven_reload(&maven));
+    }
+
+    #[test]
     fn external_reload_keeps_stale_and_failed_members() {
         let mut model = ide_build::MavenModel::default();
         assert!(!needs_maven_reload(&model));

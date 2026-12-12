@@ -207,6 +207,10 @@ export function pushHistory(tool: BuildTool, line: string) {
 
 let generation = 0;
 let externalChange = false;
+/** The members of the running automatic Maven reload; `null` when it covers every member. */
+let scopedReload: readonly string[] | null = null;
+/** Members made stale while that reload ran that it does not cover: reloaded after it. */
+const staleLater = new Set<string>();
 
 /**
  * A build file changed outside the editor (VCS update, another tool): the next model load
@@ -269,8 +273,11 @@ export async function loadModel(): Promise<void> {
     if (externalChange) {
       externalChange = false;
       const maven = model.maven;
-      if (maven?.stale && maven.syncedAt !== null && !useBuild.getState().syncing.maven) {
-        void syncTool("maven", null, maven.staleRoots);
+      if (maven?.stale && maven.syncedAt !== null) {
+        if (!useBuild.getState().syncing.maven) void syncTool("maven", null, maven.staleRoots);
+        else
+          for (const member of maven.staleRoots ?? [])
+            if (scopedReload && !scopedReload.includes(member)) staleLater.add(member);
       }
       if (model.sbt?.some((b) => b.stale && b.syncedAt !== null)) void syncSbt();
     }
@@ -737,6 +744,7 @@ export async function syncTool(
   const cancel = () => void commands.cancelRequest(request);
   const setSync = (s: SyncState | undefined) => useBuild.setState((st) => ({ syncing: { ...st.syncing, [tool]: s } }));
   setSync({ request, message: TITLES[tool], fraction: null });
+  if (tool === "maven") scopedReload = staleRoots ?? null;
   upsertTask({ id: taskId, title: TITLES[tool], message: null, fraction: null, done: false, cancel });
   const channel = new Channel<SyncProgress>();
   channel.onmessage = (p) => {
@@ -746,6 +754,7 @@ export async function syncTool(
   };
   const { settings, model } = state;
   const offline = tool === "maven" ? settings.maven.offline : settings.gradle.offline;
+  let cancelled = false;
   try {
     const roots =
       tool === "maven" && useProject.getState().project?.workspace
@@ -770,7 +779,8 @@ export async function syncTool(
       // oxlint-disable-next-line no-await-in-loop -- roots sync in order; cancellation is checked between them and the last model wins
       next = await call(commands.buildSync(tool, request, offline, profiles, dir, channel));
     }
-    if (!next) return;
+    // No member of a scoped reload had projects left to sync.
+    if (!next || (staleRoots && next === model)) return;
     if (useBuild.getState().root !== root || gen !== generation) return;
     const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
     if (useBuild.getState().root !== root || gen !== generation) return;
@@ -794,7 +804,8 @@ export async function syncTool(
     else notifications().expire?.(`build-sync-${tool}`);
     notifyBuildSynced(tool, !error);
   } catch (e) {
-    if (!isCancelled(e)) {
+    cancelled = isCancelled(e);
+    if (!cancelled) {
       notifications().notify({
         group: "run",
         level: "error",
@@ -806,6 +817,11 @@ export async function syncTool(
     }
   } finally {
     if (useBuild.getState().syncing[tool]?.request === request) {
+      const later = tool === "maven" ? [...staleLater] : [];
+      if (tool === "maven") {
+        scopedReload = null;
+        staleLater.clear();
+      }
       setSync(undefined);
       upsertTask({ id: taskId, title: TITLES[tool], message: null, fraction: 1, done: true });
       const queued = queuedSyncs.get(tool);
@@ -814,6 +830,8 @@ export async function syncTool(
         queued!.delete(next.value);
         if (!queued!.size) queuedSyncs.delete(tool);
         void syncTool(tool, next.value);
+      } else if (later.length && !cancelled && useBuild.getState().root === root) {
+        void syncTool(tool, null, later);
       }
     }
   }
@@ -881,6 +899,8 @@ export function resetBuild() {
   profileReload = undefined;
   profileRoots.clear();
   queuedSyncs.clear();
+  scopedReload = null;
+  staleLater.clear();
   linkedByUser.clear();
   useAnalyzer.setState({ module: null });
   for (const tool of ["maven", "gradle"] as const) {
