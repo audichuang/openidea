@@ -146,7 +146,7 @@ function CompressionPreview({ paths }: { paths: string[] }) {
         size="small"
         disabled={!paths.length || running}
         onClick={() => void measure()}
-        title={tx("Estimate Brotli size including non-text files without changing the clipboard")}
+        title={tx("Estimate compressed size including non-text files without changing the clipboard")}
       >
         {tx("Estimate compression")}
       </Button>
@@ -157,14 +157,14 @@ function CompressionPreview({ paths }: { paths: string[] }) {
           setDense(v);
           setEstimate(undefined);
         }}
-        label={tx("High compression (slower)")}
+        label={tx("Brotli high compression (slower)")}
       />
       <span aria-live="polite">
         {running
           ? tx("Estimating compression…")
           : estimate?.paths === paths
             ? sizeText(estimate.text)
-            : tx("Brotli · includes non-text files")}
+            : tx("Local estimate · includes non-text files")}
       </span>
     </div>
   );

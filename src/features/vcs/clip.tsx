@@ -163,7 +163,7 @@ async function reportCompression(text: string, id: number) {
     group: "clipcode",
     key: "clipcode.compression",
     level: "info",
-    title: tx("Brotli estimate for copied text"),
+    title: tx("Compression estimate for copied text"),
     body,
   });
 }
