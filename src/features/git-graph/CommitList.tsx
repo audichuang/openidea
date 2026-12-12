@@ -73,7 +73,8 @@ interface RowActions {
   click(e: ReactMouseEvent, i: number): void;
   menu(e: ReactMouseEvent, i: number): void;
   drag(e: ReactPointerEvent<HTMLElement>, entry: GraphEntry): void;
-  openRef(e: ReactMouseEvent, l: GraphRefLabel): void;
+  /** `at`: the commit whose row the label was clicked on. */
+  openRef(e: ReactMouseEvent, l: GraphRefLabel, at?: string): void;
   /** Selects the row at an arrow's other end (scrolled into view with the selection). */
   navigate(targetRow: number): void;
 }
@@ -202,7 +203,7 @@ export function CommitList(p: CommitListProps) {
           payload: JSON.stringify({ kind: "commit", commit: c } satisfies DragItem),
         });
       },
-      openRef: async (e, l) => {
+      openRef: async (e, l, at) => {
         e.preventDefault();
         e.stopPropagation();
         if (l.kind === "head") return;
@@ -227,7 +228,13 @@ export function CommitList(p: CommitListProps) {
           items = [
             ...(await bridge.branchMenu(branch, p.repo)),
             ...branchExtras(branch, p.repo, [...p.remoteBranches]),
-            ...compareExtras(branch, p.repo, currentBranch),
+            // A label's kind comes from its name, so a local branch named like a remote one is labelled
+            // remote; the branch whose tip is this row is the one the label stands for.
+            ...compareExtras(
+              p.branches.find((b) => b.name === l.name && at !== undefined && b.commit === at) ?? branch,
+              p.repo,
+              currentBranch,
+            ),
           ];
         }
         if (items.length) showContextMenu(point, items);
@@ -425,6 +432,7 @@ const CommitRow = memo(function CommitRow({
             ) : (
               <RefPills
                 refs={entry.commit.refs}
+                commit={entry.commit.id}
                 remoteBranches={remoteBranches}
                 currentBranch={currentBranch}
                 onOpen={actions.openRef}
@@ -486,9 +494,10 @@ export const refClass = (kind: GraphRefLabel["kind"]) => REF_CLASS[kind];
 
 const RefPills = memo(function RefPills(p: {
   refs: string[];
+  commit: string;
   remoteBranches: ReadonlySet<string>;
   currentBranch: string | null;
-  onOpen: (e: ReactMouseEvent, l: GraphRefLabel) => void;
+  onOpen: (e: ReactMouseEvent, l: GraphRefLabel, at: string) => void;
 }) {
   const bridge = gitGraphBridge();
   if (!bridge || !p.refs.length) return null;
@@ -505,8 +514,8 @@ const RefPills = memo(function RefPills(p: {
             l.kind === "local" && l.name === p.currentBranch && styles.refCurrent,
           )}
           title={l.name}
-          onClick={(e) => p.onOpen(e, l)}
-          onContextMenu={(e) => p.onOpen(e, l)}
+          onClick={(e) => p.onOpen(e, l, p.commit)}
+          onContextMenu={(e) => p.onOpen(e, l, p.commit)}
           onPointerDown={(e) => {
             e.stopPropagation();
             if (l.kind !== "head")

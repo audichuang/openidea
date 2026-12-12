@@ -829,6 +829,37 @@ describe("Git Graph PR view", () => {
     expect(checked).toHaveLength(1);
   });
 
+  it("compares the branch whose tip the clicked label sits on when a local branch is named like a remote one", async () => {
+    vcsLog.mockImplementation(() =>
+      ok([
+        commit("a", ["b"], { refs: ["HEAD", "main", "origin/topic"] }),
+        commit("b", [], { refs: ["origin/topic"], summary: "remote tip" }),
+      ]),
+    );
+    vcsBranches.mockImplementation(() =>
+      ok([
+        branch("main", { current: true, commit: "a".padEnd(40, "0") }),
+        branch("origin/topic", { commit: "a".padEnd(40, "0") }),
+        branch("origin/topic", { remote: true, commit: "b".padEnd(40, "0") }),
+      ]),
+    );
+    state = { ...state, heads: { [REPO]: { head: "main", headCommit: "a".padEnd(40, "0") } } };
+    render(<GitGraphEditor />);
+    await screen.findByText("remote tip");
+    const compare = async (row: string) => {
+      showContextMenu.mockClear();
+      fireEvent.contextMenu(within(rowOf(row)).getByRole("button", { name: "origin/topic" }));
+      await waitFor(() => expect(showContextMenu).toHaveBeenCalled());
+      const items = showContextMenu.mock.calls.at(-1)![1] as MenuItem[];
+      const item = items.find((i) => "label" in i && i.label === "Compare in PR View") as { run: () => void };
+      act(() => item.run());
+      return useGraphView.getState().pr[REPO]?.head;
+    };
+    expect(await compare("subject a")).toBe("refs/heads/origin/topic");
+    act(() => useGraphView.setState({ mode: "graph" }));
+    expect(await compare("remote tip")).toBe("refs/remotes/origin/topic");
+  });
+
   it("swaps base and head", async () => {
     await openPr();
     fireEvent.click(screen.getByRole("button", { name: "Swap Base and Head" }));
