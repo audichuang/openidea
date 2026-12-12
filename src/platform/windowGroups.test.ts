@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { startupProjectDecided, useProject } from "./project";
+import { useProject } from "./project";
+import { startupProjectDecided } from "./forkStartupProject";
 import { installWindowGroups, reorderedTabs } from "./windowGroups";
 
 const mocks = vi.hoisted(() => ({ restore: vi.fn(async () => null) }));

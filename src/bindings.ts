@@ -3426,11 +3426,6 @@ export const commands = {
 	 */
 	windowOpenSettings: (page: string | null, newProjects: boolean, background: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_settings", { page, newProjects, background })),
 	/**
-	 *  Whether this window records the project reopened on the next launch: `main` while it is
-	 *  open, then a window left when it closed (told by `openidea://session-owner`).
-	 */
-	windowOwnsSession: () => __TAURI_INVOKE<boolean>("window_owns_session"),
-	/**
 	 *  Signals that this window passed its close checks and waits for peers closing in the same
 	 *  batch/tab group so they hide together in one frame. Returns `false` if the batch was cancelled.
 	 */
