@@ -8,7 +8,7 @@ import { call, commands } from "@/platform/ipc";
 import type { MenuItem } from "@/ui";
 import { gitGraphBridge, type GraphCommit, type GraphRefLabel } from "@/workbench/gitGraphBridge";
 import type { GraphEntry } from "./entries";
-import { setPrChoice, useGraphView } from "./viewState";
+import { branchRef, setPrChoice, useGraphView } from "./viewState";
 
 function refOp(repo: string, title: string, op: GraphRefOp, success: string) {
   return gitGraphBridge()?.runOp(title, () => call(commands.graphRefOp(repo, op)), success);
@@ -123,9 +123,10 @@ export function branchExtras(branch: Branch, repo: string, remoteBranches: reado
 
 /**
  * Opens the PR view with `branch` as the head going into the current branch; on the current
- * branch itself, into the remembered or default base.
+ * branch itself, into the remembered or default base. `known`: `branch` is a record from the
+ * branch list; without one (the list failed to load) its namespace is a guess, so git resolves the name.
  */
-export function compareExtras(branch: Branch, repo: string, current: string | null): MenuItem[] {
+export function compareExtras(branch: Branch, repo: string, current: string | null, known = true): MenuItem[] {
   return [
     { kind: "separator" },
     {
@@ -134,8 +135,8 @@ export function compareExtras(branch: Branch, repo: string, current: string | nu
       run: () => {
         const isCurrent = !branch.remote && branch.name === current;
         setPrChoice(repo, {
-          head: branch.name,
-          ...(isCurrent || !current ? {} : { base: current }),
+          head: known ? branchRef(branch.name, branch.remote) : branch.name,
+          ...(isCurrent || !current ? {} : { base: branchRef(current, false) }),
           tab: "files",
           file: null,
         });

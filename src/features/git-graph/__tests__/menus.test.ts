@@ -205,8 +205,8 @@ describe("compare in PR view", () => {
     await runLabel(compareExtras(branch("origin/feature", { remote: true }), REPO, "main"), "Compare in PR View");
     expect(useGraphView.getState().mode).toBe("pr");
     expect(useGraphView.getState().pr[REPO]).toEqual({
-      base: "main",
-      head: "origin/feature",
+      base: "refs/heads/main",
+      head: "refs/remotes/origin/feature",
       tab: "files",
       file: null,
     });
@@ -215,7 +215,12 @@ describe("compare in PR view", () => {
   it("keeps the remembered base for the current branch itself", async () => {
     useGraphView.setState({ pr: { [REPO]: { base: "develop", head: "x", tab: "commits", file: "a.ts" } } });
     await runLabel(compareExtras(branch("main", { current: true }), REPO, "main"), "Compare in PR View");
-    expect(useGraphView.getState().pr[REPO]).toEqual({ base: "develop", head: "main", tab: "files", file: null });
+    expect(useGraphView.getState().pr[REPO]).toEqual({
+      base: "develop",
+      head: "refs/heads/main",
+      tab: "files",
+      file: null,
+    });
   });
 });
 
