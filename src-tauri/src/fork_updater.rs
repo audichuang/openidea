@@ -1,36 +1,87 @@
-//! Fork-owned updater source and automatic proxy policy.
+//! Fork-owned updater source and Windows automatic proxy policy.
 
-pub(crate) struct UpdateEndpoints {
-    pub(crate) urls: Vec<String>,
+/// The fork's endpoint list, which replaces upstream's (`_upstream`: the update channel,
+/// the source picker and the CNB mirror): `OPENIDEA_UPDATE_ENDPOINT` when set, else the
+/// configured endpoints, which a fork release points at the fork's own manifest.
+pub(crate) fn endpoints(config: &tauri::Config, _upstream: Vec<String>) -> Vec<String> {
+    resolve(std::env::var("OPENIDEA_UPDATE_ENDPOINT").ok().as_deref(), config.plugins.0.get("updater"))
 }
 
-impl UpdateEndpoints {
-    pub(crate) fn configured(config: &tauri::Config) -> Self {
-        Self::resolve(std::env::var("OPENIDEA_UPDATE_ENDPOINT").ok().as_deref(), config.plugins.0.get("updater"))
+fn resolve(override_url: Option<&str>, updater: Option<&serde_json::Value>) -> Vec<String> {
+    match override_url.filter(|url| !url.trim().is_empty()) {
+        Some(url) => vec![url.to_owned()],
+        None => updater
+            .and_then(|updater| updater.get("endpoints"))
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .collect(),
     }
+}
 
-    fn resolve(override_url: Option<&str>, updater: Option<&serde_json::Value>) -> Self {
-        let urls = match override_url.filter(|url| !url.trim().is_empty()) {
-            Some(url) => vec![url.to_owned()],
-            None => updater
-                .and_then(|updater| updater.get("endpoints"))
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::to_owned)
-                .collect(),
-        };
-        Self { urls }
+/// The endpoint a PAC decision is made for: only a single one, since the updater shares one
+/// proxy decision across every endpoint and the artifact download.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn auto_proxy_target<T>(endpoints: &[T]) -> Option<&T> {
+    match endpoints {
+        [endpoint] => Some(endpoint),
+        _ => None,
     }
+}
 
-    pub(crate) fn auto_proxy_target(&self) -> Option<&str> {
-        // The updater shares one proxy decision across every endpoint and the download.
-        match self.urls.as_slice() {
-            [url] => Some(url),
-            _ => None,
+/// How long the automatic proxy configuration (PAC download, WPAD) may hold up an update check.
+#[cfg(windows)]
+const AUTO_PROXY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Windows: where the PAC / WPAD sends `url` in Auto proxy mode. reqwest's system proxy misses
+/// both, which company networks hand out alone, so the updater went direct and was blocked
+/// (#523). Upstream reads a PAC on macOS only.
+#[cfg(windows)]
+async fn auto_proxy(url: &str) -> Option<ide_http::system_proxy::AutoProxy> {
+    if ide_core::proxy_settings::proxy().mode != ide_core::proxy_settings::ProxyMode::Auto {
+        return None;
+    }
+    let route = tokio::time::timeout(AUTO_PROXY_TIMEOUT, ide_http::system_proxy::auto_proxy_for(url)).await;
+    if route.is_err() {
+        tracing::warn!("updates: automatic proxy configuration timed out; using the system proxy");
+    }
+    let route = route.ok().flatten();
+    if let Some(route) = &route {
+        tracing::info!(?route, "updates: route from the automatic proxy configuration");
+    }
+    route
+}
+
+/// The update check through the automatic proxy configuration's route.
+#[cfg(windows)]
+pub(crate) async fn with_auto_proxy(
+    builder: tauri_plugin_updater::UpdaterBuilder,
+    endpoints: &[tauri::Url],
+) -> ide_core::IdeResult<tauri_plugin_updater::UpdaterBuilder> {
+    use ide_http::system_proxy::AutoProxy;
+    let Some(endpoint) = auto_proxy_target(endpoints) else { return Ok(builder) };
+    Ok(match auto_proxy(endpoint.as_str()).await {
+        Some(AutoProxy::Via(via)) => {
+            builder.proxy(via.parse().map_err(|e| ide_core::IdeError::invalid(format!("proxy {via}: {e}")))?)
         }
+        Some(AutoProxy::Direct) => builder.no_proxy(),
+        None => builder,
+    })
+}
+
+/// The client upstream's resumable download fetches `url` with: on Windows the automatic proxy
+/// configuration's route, as the check takes; the shared client reads no PAC there.
+#[cfg_attr(not(windows), allow(unused_variables))]
+pub(crate) async fn download_client(url: &str) -> ide_core::IdeResult<reqwest::Client> {
+    #[cfg(windows)]
+    if let Some(route) = auto_proxy(url).await
+        && let Some(client) = ide_http::system_proxy::client_for(&route)?
+    {
+        return Ok(client);
     }
+    ide_http::client::shared()
 }
 
 #[cfg(test)]
@@ -41,8 +92,7 @@ mod tests {
     #[test]
     fn multiple_endpoints_do_not_share_an_automatic_proxy_decision() {
         let config = json!({"endpoints": ["https://internal.example/update", "https://external.example/update"]});
-        let endpoints = UpdateEndpoints::resolve(None, Some(&config));
-        assert_eq!(endpoints.auto_proxy_target(), None);
+        assert_eq!(auto_proxy_target(&resolve(None, Some(&config))), None);
     }
 
     #[test]
@@ -52,34 +102,33 @@ mod tests {
             .lines()
             .find_map(|line| line.trim().strip_prefix("UPDATER_ENDPOINT: "))
             .expect("fork release updater endpoint");
-        let config = json!({"endpoints": [endpoint]});
-        let endpoints = UpdateEndpoints::resolve(None, Some(&config));
-        assert_eq!(endpoints.urls, ["https://github.com/audichuang/openidea/releases/latest/download/latest.json"]);
-        assert_eq!(endpoints.auto_proxy_target(), Some(endpoint));
-        assert!(endpoints.urls.iter().all(|url| !url.contains("cnb.cool") && !url.contains("l0ng-ai")));
+        let urls = resolve(None, Some(&json!({"endpoints": [endpoint]})));
+        assert_eq!(urls, ["https://github.com/audichuang/openidea/releases/latest/download/latest.json"]);
+        assert_eq!(auto_proxy_target(&urls).map(String::as_str), Some(endpoint));
     }
 
     #[test]
     fn environment_override_replaces_all_configured_endpoints() {
         let config = json!({"endpoints": ["https://first.example/update", "https://second.example/update"]});
-        let endpoints = UpdateEndpoints::resolve(Some("https://override.example/update"), Some(&config));
-        assert_eq!(endpoints.urls, ["https://override.example/update"]);
-        assert_eq!(endpoints.auto_proxy_target(), Some("https://override.example/update"));
+        assert_eq!(
+            resolve(Some("https://override.example/update"), Some(&config)),
+            ["https://override.example/update"]
+        );
     }
 
     #[test]
     fn blank_override_preserves_configured_endpoints_in_order() {
         let config = json!({"endpoints": ["https://first.example/update", "https://second.example/update"]});
-        let endpoints = UpdateEndpoints::resolve(Some("  "), Some(&config));
-        assert_eq!(endpoints.urls, ["https://first.example/update", "https://second.example/update"]);
+        assert_eq!(
+            resolve(Some("  "), Some(&config)),
+            ["https://first.example/update", "https://second.example/update"]
+        );
     }
 
     #[test]
-    fn empty_configuration_has_no_source_or_automatic_proxy_target() {
+    fn empty_configuration_has_no_source() {
         for config in [None, Some(json!({"endpoints": []}))] {
-            let endpoints = UpdateEndpoints::resolve(None, config.as_ref());
-            assert!(endpoints.urls.is_empty());
-            assert_eq!(endpoints.auto_proxy_target(), None);
+            assert!(resolve(None, config.as_ref()).is_empty());
         }
     }
 }

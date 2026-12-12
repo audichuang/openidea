@@ -2,7 +2,9 @@
 
 mod download;
 
-use crate::commands::window::{UpdateSource, check_update, update_endpoint_env, updater, updates_configured};
+use crate::commands::window::{
+    UpdateChannel, UpdateSource, check_update, update_endpoint_env, updater, updates_configured,
+};
 use crate::state::AppState;
 use ide_core::updates::{UpdateCheck, UpdatePolicy};
 use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult};
@@ -71,6 +73,11 @@ pub fn configured_source(state: &AppState) -> UpdateSource {
         &settings.appearance.locale,
         &state.updates.system_locale.lock(),
     )
+}
+
+/// The update channel the settings pick (Stable or Nightly; the build's own by default).
+pub fn configured_channel(state: &AppState) -> UpdateChannel {
+    UpdateChannel::resolve(&state.global_settings.effective().general.update_channel)
 }
 
 #[derive(Default)]
@@ -187,8 +194,7 @@ pub(crate) async fn download_update(
     token: &CancellationToken,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> IdeResult<DownloadedUpdate> {
-    let _ = source; // fork_updater owns the endpoint list
-    let updater = updater(app).await?.ok_or_else(|| IdeError::unavailable("updates are not configured"))?;
+    let updater = updater(app, source).await?.ok_or_else(|| IdeError::unavailable("updates are not configured"))?;
     let update = cancellable(token, async {
         updater.check().await.map_err(|error| IdeError::unavailable(ide_http::client::describe(&error)))
     })
@@ -205,7 +211,8 @@ pub(crate) async fn download_update(
     if let Err(error) = cleanup_stale_cache_files(&path).await {
         tracing::warn!(%error, "cannot clean obsolete update downloads");
     }
-    let client = ide_http::client::shared()?;
+    // fork: Windows downloads through the PAC / WPAD route, as the check does.
+    let client = crate::fork_updater::download_client(update.download_url.as_str()).await?;
     for attempt in 0..3 {
         let outcome =
             cancellable(token, download::fetch(&client, update.download_url.as_str(), &path, &mut progress)).await?;

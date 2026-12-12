@@ -14,7 +14,6 @@ mod commands;
 mod dev;
 mod dictation;
 mod events;
-#[cfg(windows)]
 mod fork_update_install;
 mod fork_updater;
 mod jump_list;
