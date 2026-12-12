@@ -272,6 +272,25 @@ fn sparse_checkout_status_preserves_staged_renames() {
 }
 
 #[test]
+fn sparse_checkout_lists_a_tracked_file_written_back_outside_the_cone() {
+    let fx = Fixture::new();
+    fx.write("keep/a.txt", "inside\n");
+    fx.write("omit/other.txt", "outside the sparse checkout\n");
+    fx.commit_all("base");
+    fx.git(&["sparse-checkout", "init", "--cone"]);
+    fx.git(&["sparse-checkout", "set", "keep"]);
+    assert!(!fx.path("omit/other.txt").exists());
+    fx.write("omit/other.txt", "written back with other content\n");
+
+    let repo = fx.repo();
+    repo.set_execution_allowed(true);
+    let status = repo.status().unwrap();
+    assert_eq!(status_of(&status, "omit/other.txt").unstaged, Some(ChangeKind::Modified), "{status:#?}");
+    let scoped = repo.status_paths(&[fx.path("omit/other.txt")]).unwrap();
+    assert_eq!(status_of(&scoped, "omit/other.txt").unstaged, Some(ChangeKind::Modified), "{scoped:#?}");
+}
+
+#[test]
 fn status_reports_git_error_when_fallback_fails() {
     let fx = Fixture::new();
     fx.write("file.txt", "committed content\n");
