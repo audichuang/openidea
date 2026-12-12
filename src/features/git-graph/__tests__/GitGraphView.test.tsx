@@ -860,6 +860,25 @@ describe("Git Graph PR view", () => {
     expect(await compare("remote tip")).toBe("refs/remotes/origin/topic");
   });
 
+  it("compares a label by name when the branch list failed to load", async () => {
+    vcsLog.mockImplementation(() =>
+      ok([
+        commit("a", ["b"], { refs: ["HEAD", "main"] }),
+        commit("b", [], { refs: ["origin/topic"], summary: "remote tip" }),
+      ]),
+    );
+    vcsBranches.mockImplementation(() => ok([branch("origin/topic", { remote: true, commit: "b".padEnd(40, "0") })]));
+    vcsTags.mockImplementation(() => Promise.resolve({ status: "error", error: { message: "tags failed" } }));
+    render(<GitGraphEditor />);
+    await screen.findByText("remote tip");
+    fireEvent.contextMenu(within(rowOf("remote tip")).getByRole("button", { name: "origin/topic" }));
+    await waitFor(() => expect(showContextMenu).toHaveBeenCalled());
+    const items = showContextMenu.mock.calls.at(-1)![1] as MenuItem[];
+    const item = items.find((i) => "label" in i && i.label === "Compare in PR View") as { run: () => void };
+    act(() => item.run());
+    expect(useGraphView.getState().pr[REPO]?.head).toBe("origin/topic");
+  });
+
   it("swaps base and head", async () => {
     await openPr();
     fireEvent.click(screen.getByRole("button", { name: "Swap Base and Head" }));

@@ -216,7 +216,8 @@ export function CommitList(p: CommitListProps) {
         if (l.kind === "tag")
           items = [...(await bridge.tagMenu(l.name, p.repo)), ...tagExtras(l.name, p.repo, p.remotes)];
         else {
-          const branch: Branch = p.branches.find((b) => b.name === l.name && b.remote === (l.kind === "remote")) ?? {
+          const record = p.branches.find((b) => b.name === l.name && b.remote === (l.kind === "remote"));
+          const branch: Branch = record ?? {
             name: l.name,
             remote: l.kind === "remote",
             current: l.name === currentBranch,
@@ -230,11 +231,10 @@ export function CommitList(p: CommitListProps) {
             ...branchExtras(branch, p.repo, [...p.remoteBranches]),
             // A label's kind comes from its name, so a local branch named like a remote one is labelled
             // remote; the branch whose tip is this row is the one the label stands for.
-            ...compareExtras(
-              p.branches.find((b) => b.name === l.name && at !== undefined && b.commit === at) ?? branch,
-              p.repo,
-              currentBranch,
-            ),
+            ...(() => {
+              const tip = p.branches.find((b) => b.name === l.name && at !== undefined && b.commit === at);
+              return compareExtras(tip ?? branch, p.repo, currentBranch, !!(tip ?? record));
+            })(),
           ];
         }
         if (items.length) showContextMenu(point, items);
