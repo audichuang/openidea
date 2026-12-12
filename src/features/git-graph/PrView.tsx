@@ -35,7 +35,7 @@ import { useContributions } from "@/workbench/contributions";
 import { gitGraphBridge } from "@/workbench/gitGraphBridge";
 import { usePaneList } from "./panels";
 import { PickerPopup, type PickerItem } from "./PickerPopup";
-import { prChoice, setPrChoice, useGraphView } from "./viewState";
+import { branchRef, prChoice, setPrChoice, shortRef, useGraphView } from "./viewState";
 import styles from "./GitGraph.module.css";
 
 interface Refs {
@@ -60,7 +60,6 @@ function useRefs(repo: string, version: number): Refs | null {
 }
 
 const BASE_CANDIDATES = ["main", "master", "develop"];
-
 /**
  * Base and head while nothing is remembered for the repository: head is the current branch
  * (`HEAD` when detached); base is the first of main / master / develop other than head that
@@ -71,11 +70,13 @@ export function defaultPrRefs(
   branches: readonly Branch[],
   current: string | null,
 ): { base: string | null; head: string } {
-  const head = current ?? "HEAD";
   const has = (name: string, remote: boolean) => branches.some((b) => b.name === name && b.remote === remote);
-  const local = BASE_CANDIDATES.find((n) => n !== head && has(n, false));
-  const remote = BASE_CANDIDATES.map((n) => `origin/${n}`).find((n) => n !== head && has(n, true));
-  return { base: local ?? remote ?? null, head };
+  const local = BASE_CANDIDATES.find((n) => n !== current && has(n, false));
+  const remote = BASE_CANDIDATES.map((n) => `origin/${n}`).find((n) => has(n, true));
+  return {
+    base: local ? branchRef(local, false) : remote ? branchRef(remote, true) : null,
+    head: current ? branchRef(current, false) : "HEAD",
+  };
 }
 
 /** Commits fetched per page for the PR Commits list. */
@@ -236,7 +237,7 @@ function usePrData(repo: string, base: string | null, head: string, version: num
 function refItems(refs: Refs | null, checked: string | null): PickerItem[] {
   const item = (value: string, section: string, icon: Parameters<typeof Icon>[0]["name"]): PickerItem => ({
     value,
-    label: value,
+    label: shortRef(value),
     section,
     icon: <Icon name={icon} size={14} />,
     checked: value === checked,
@@ -244,9 +245,11 @@ function refItems(refs: Refs | null, checked: string | null): PickerItem[] {
   const branches = refs?.branches ?? [];
   return [
     item("HEAD", "HEAD", "current-branch"),
-    ...branches.filter((b) => !b.remote).map((b) => item(b.name, tx("Local"), "branch")),
-    ...branches.filter((b) => b.remote && !b.name.endsWith("/HEAD")).map((b) => item(b.name, tx("Remote"), "branch")),
-    ...(refs?.tags ?? []).map((t) => item(t, tx("Tags"), "tag")),
+    ...branches.filter((b) => !b.remote).map((b) => item(branchRef(b.name, false), tx("Local"), "branch")),
+    ...branches
+      .filter((b) => b.remote && !b.name.endsWith("/HEAD"))
+      .map((b) => item(branchRef(b.name, true), tx("Remote"), "branch")),
+    ...(refs?.tags ?? []).map((t) => item(`refs/tags/${t}`, tx("Tags"), "tag")),
   ];
 }
 
@@ -277,8 +280,8 @@ export function PrView(p: {
       aria-label={side === "base" ? tx("Base Branch") : tx("Head Branch")}
       aria-haspopup="dialog"
     >
-      <Icon name="branch" size={14} />
-      <span>{value ?? tx("Choose…")}</span>
+      <Icon name={value?.startsWith("refs/tags/") ? "tag" : "branch"} size={14} />
+      <span>{value ? shortRef(value) : tx("Choose…")}</span>
       <Icon name="chevron-down" size={12} />
     </button>
   );
@@ -345,7 +348,7 @@ function PrBody(p: {
   if (data.status === "unrelated")
     return (
       <EmptyState title="No common history" className={styles.empty}>
-        {tx`${base} and ${head} have no common commit to compare from.`}
+        {tx`${shortRef(base)} and ${shortRef(head)} have no common commit to compare from.`}
       </EmptyState>
     );
   if (data.status === "error")
@@ -359,7 +362,7 @@ function PrBody(p: {
   return (
     <>
       <div className={styles.prSummary} role="status">
-        {tx`Commits: ${ahead} ahead, ${behind} behind ${base}`}
+        {tx`Commits: ${ahead} ahead, ${behind} behind ${shortRef(base)}`}
       </div>
       <div className={styles.paneTabs} role="tablist" aria-label={tx("Pull Request")}>
         {(["files", "commits"] as const).map((tab) => (
@@ -430,8 +433,8 @@ function PrFiles(p: {
     ordered.findIndex((f) => f.path === p.file),
   );
   const selected = ordered[index] ?? null;
-  const from = useMemo(() => ({ rev: mergeBase, label: tx`merge-base (${base})` }), [mergeBase, base]);
-  const to = useMemo(() => ({ rev: head, label: head }), [head]);
+  const from = useMemo(() => ({ rev: mergeBase, label: tx`merge-base (${shortRef(base)})` }), [mergeBase, base]);
+  const to = useMemo(() => ({ rev: head, label: shortRef(head) }), [head]);
   // F7 / Shift+F7 past the last / first difference moves along the tree here, not to a new tab.
   const [reveal, setReveal] = useState<{ path: string; at: "first" | "last" } | null>(null);
   // A directory row picked in the tree: it shows as selected while the diff keeps the last file.
