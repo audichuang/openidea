@@ -1003,9 +1003,11 @@ async fn restore_groups(app: &AppHandle, caller: &str, root: Option<&Path>) -> I
             wait_fullscreen_transition(app, &window).await;
             // `main`'s group takes its saved fullscreen state (`SavedGroup::fullscreen`), not the
             // one `main` reopened in (`main-window-fullscreen.json`): leave it before tabs move in.
-            let fullscreen = in_fullscreen(app, &window);
-            let plan = merged(plan, fullscreen);
-            let leave = plan.iter().any(|g| g.main && g.grouped() && g.fullscreen_change(fullscreen) == Some(false));
+            #[cfg(target_os = "macos")]
+            let (now, kept) = (in_fullscreen(app, &window), true);
+            #[cfg(not(target_os = "macos"))]
+            let (now, kept) = (window.is_fullscreen().unwrap_or(false), false);
+            let (plan, leave, main_fullscreen) = fullscreen_plan(plan, now, kept, merged);
             if leave {
                 if let Err(e) = window.set_fullscreen(false) {
                     tracing::warn!("cannot reopen a window group out of full screen: {e}");
@@ -1013,14 +1015,15 @@ async fn restore_groups(app: &AppHandle, caller: &str, root: Option<&Path>) -> I
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 wait_fullscreen_transition(app, &window).await;
             }
-            (plan, fullscreen && !leave)
+            (plan, main_fullscreen)
         }
         None => (merged(plan, false), false),
     };
     // Every group is merged before any enters fullscreen, so no tab moves during a transition.
     let (mut fullscreen, mut failed) = (Vec::new(), Vec::new());
+    let skip_failed = open_in_tab_enabled(app);
     for group in &plan {
-        match restore_group(app, caller, root, group).await {
+        match restore_group(app, caller, root, group, skip_failed, &mut failed).await {
             Ok(Some(selected)) if group.fullscreen_change(main_fullscreen) == Some(true) => fullscreen.push(selected),
             Ok(_) => {}
             Err(e) => {
@@ -1052,24 +1055,25 @@ fn saved_form<'a>(saved: &'a [SavedGroup], root: &'a Path) -> &'a Path {
 }
 
 /// Opens `group`'s projects (`root` in `caller`) and tabs them together; returns the shown tab.
+/// `skip_failed`: see [`open_each`]; the projects left out go to `failed`.
 async fn restore_group(
     app: &AppHandle,
     caller: &str,
     root: Option<&Path>,
     group: &PlannedGroup,
+    skip_failed: bool,
+    failed: &mut Vec<SavedGroup>,
 ) -> IdeResult<Option<String>> {
-    let mut labels = Vec::new();
-    for path in &group.projects {
-        let label = if group.main && root.is_some_and(|root| windows::same_saved_project(path, root)) {
-            caller.to_owned()
-        } else {
-            windows::reopen_saved_window(app, path)?
-                .ok_or_else(|| IdeError::not_found(format!("{} no longer exists", path.display())))?
-                .label()
-                .to_owned()
-        };
-        labels.push(label);
-    }
+    let (labels, group, left_out) = open_each(group, skip_failed, |path| {
+        if group.main && root.is_some_and(|root| windows::same_saved_project(path, root)) {
+            return Ok(caller.to_owned());
+        }
+        Ok(windows::reopen_saved_window(app, path)?
+            .ok_or_else(|| IdeError::not_found(format!("{} no longer exists", path.display())))?
+            .label()
+            .to_owned())
+    })?;
+    failed.extend(left_out);
     if !group.grouped() {
         return Ok(None);
     }
@@ -1098,6 +1102,51 @@ async fn restore_group(
         tracing::warn!("cannot show the saved tab of a reopened window group: {}", e.message);
     }
     Ok(Some(selected))
+}
+
+/// Opens each of `group`'s projects with `open`; returns their windows and `group` as opened.
+/// `skip_failed` (`openProjectIn == "tab"`, every saved group reopened as one): a project that
+/// fails is left out, the rest still open, and it is returned as a group of one so the next start
+/// retries it. Otherwise the first failure fails the group, which stays saved as it was.
+fn open_each(
+    group: &PlannedGroup,
+    skip_failed: bool,
+    mut open: impl FnMut(&Path) -> IdeResult<String>,
+) -> IdeResult<(Vec<String>, PlannedGroup, Vec<SavedGroup>)> {
+    let (mut labels, mut kept, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, path) in group.projects.iter().enumerate() {
+        match open(path) {
+            Ok(label) => {
+                labels.push(label);
+                kept.push(i);
+            }
+            Err(e) if skip_failed => {
+                tracing::warn!("cannot reopen {} in the window group: {}", path.display(), e.message);
+                failed.push(SavedGroup { projects: vec![path.clone()], selected: 0, fullscreen: false });
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    // A dropped shown tab passes to the next one, else the last, as in `snapshot`.
+    let selected = kept.iter().position(|i| *i >= group.selected).unwrap_or(kept.len().saturating_sub(1));
+    let projects = kept.iter().map(|i| group.projects[*i].clone()).collect();
+    Ok((labels, PlannedGroup { projects, selected, ..group.clone() }, failed))
+}
+
+/// The plan, whether `main` leaves fullscreen before tabs move in, and whether its group is in
+/// fullscreen once grouped. `now`: `main` is in fullscreen; `kept`: grouping keeps it there
+/// (macOS; elsewhere `group_windows` leaves it, and the group enters it again after).
+fn fullscreen_plan(
+    plan: Vec<PlannedGroup>,
+    now: bool,
+    kept: bool,
+    merged: impl FnOnce(Vec<PlannedGroup>, bool) -> Vec<PlannedGroup>,
+) -> (Vec<PlannedGroup>, bool, bool) {
+    // `main` saved on its own keeps the fullscreen it reopened in, which grouping may leave.
+    let plan = merged(plan, now);
+    let fullscreen = now && kept;
+    let leave = plan.iter().any(|g| g.main && g.grouped() && g.fullscreen_change(fullscreen) == Some(false));
+    (plan, leave, fullscreen && !leave)
 }
 
 async fn wait_transitions(app: &AppHandle, labels: &[String]) {
@@ -1264,6 +1313,50 @@ mod tests {
         let current = snapshot(&[], &opened, false, resolver(&[]), &set(&[]));
         let on_disk = vec![saved(&["/x", "/y"], 1, false)];
         assert_eq!(groups_to_save(current, on_disk), [saved(&["/x", "/y"], 1, false)]);
+    }
+
+    fn planned(projects: &[&str], selected: usize, main: bool) -> PlannedGroup {
+        PlannedGroup { projects: projects.iter().map(PathBuf::from).collect(), selected, fullscreen: false, main }
+    }
+
+    // Tab mode reopens every saved group as one: a project that fails to open leaves the others
+    // opening, and stays saved on its own for the next start, though `main`'s project is open.
+    #[test]
+    fn tab_mode_restore_opens_the_projects_after_one_that_fails() {
+        let group = planned(&["/main", "/b", "/c", "/d"], 1, true);
+        let open = |path: &Path| match path.to_str() {
+            Some("/b") => Err(IdeError::not_found("gone")),
+            Some(path) => Ok(path.trim_start_matches('/').to_owned()),
+            None => unreachable!(),
+        };
+        let (labels, opened, failed) = open_each(&group, true, open).unwrap();
+        assert_eq!(labels, ["main", "c", "d"]);
+        // The failed shown tab passes to the next one, as in `snapshot`.
+        assert_eq!(opened, planned(&["/main", "/c", "/d"], 1, true));
+        assert_eq!(failed, [saved(&["/b"], 0, false)]);
+        let current = vec![saved(&["/main", "/c", "/d"], 1, false)];
+        assert_eq!(groups_to_save(current.clone(), failed), [current[0].clone(), saved(&["/b"], 0, false)]);
+        // Without `main` (Welcome), the group anchors on the first project that opened.
+        let (labels, opened, _) = open_each(&planned(&["/b", "/c"], 0, false), true, open).unwrap();
+        assert_eq!((labels, opened), (vec!["c".to_owned()], planned(&["/c"], 0, false)));
+        // Other modes keep restoring each saved group whole.
+        assert!(open_each(&group, false, open).is_err());
+    }
+
+    // Windows and Linux: `main` reopened in fullscreen, saved on its own, takes the other saved
+    // groups in as tabs; grouping leaves fullscreen there, so the group enters it again.
+    #[test]
+    fn a_fullscreen_main_saved_alone_keeps_fullscreen_where_grouping_leaves_it() {
+        let plan = vec![planned(&["/main"], 0, true), planned(&["/b", "/c"], 0, false)];
+        let merged = |plan, fullscreen| merged_restore_plan(plan, Some(Path::new("/main")), fullscreen);
+        let (plan, leave, after) = fullscreen_plan(plan.clone(), true, false, merged);
+        assert!(!leave);
+        assert_eq!(plan[0].fullscreen_change(after), Some(true));
+        // macOS: the group stays in the fullscreen `main` reopened in.
+        let (plan, leave, after) =
+            fullscreen_plan(vec![planned(&["/main"], 0, true), planned(&["/b"], 0, false)], true, true, merged);
+        assert!(!leave);
+        assert_eq!(plan[0].fullscreen_change(after), None);
     }
 
     // Before the restore has run, saved groups not reopened yet stay saved, also when a member
