@@ -17,7 +17,7 @@ use std::{
     cell::{Cell, RefCell},
     ffi::CStr,
     sync::{OnceLock, mpsc::SyncSender},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager, WebviewWindow};
 
@@ -142,6 +142,7 @@ enum PrewarmOutcome {
     Switched,
     MissingNative,
     Waiting { generation: u64, rx: std::sync::mpsc::Receiver<()> },
+    LeavingFullScreen,
 }
 
 thread_local! {
@@ -295,17 +296,80 @@ pub fn sync_tab_group(
     let target = selected.clone();
     if MainThreadMarker::new().is_some() {
         cancel_pending_tab_switch();
+        // The full-screen transition runs on this thread, so it cannot be waited for here.
+        if tab_join_must_wait(&members, &anchor) {
+            return Err(leaving_full_screen());
+        }
         if switch_tab_group_now(&members, &anchor, &target) {
             return Ok(());
         }
         return Err(tauri::Error::WindowNotFound);
     }
 
-    let members_for_setup = members.clone();
+    let deadline = Instant::now() + TAB_JOIN_WAIT;
+    let outcome = loop {
+        let outcome = prewarm_or_switch(&members, &anchor, &target)?;
+        if !matches!(outcome, PrewarmOutcome::LeavingFullScreen) {
+            break outcome;
+        }
+        if Instant::now() >= deadline {
+            return Err(leaving_full_screen());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    if matches!(&outcome, PrewarmOutcome::MissingNative) {
+        return Err(tauri::Error::WindowNotFound);
+    }
+    if let PrewarmOutcome::Waiting { generation, rx } = outcome
+        && rx.recv_timeout(TAB_PREWARM_TIMEOUT).is_err()
+    {
+        on_main(selected, move || {
+            complete_pending_tab_switch(generation, &members, &anchor, &target);
+        })?;
+    }
+    Ok(())
+}
+
+/// Longest a tab group change waits for its windows to finish leaving full screen.
+const TAB_JOIN_WAIT: Duration = Duration::from_secs(3);
+
+fn leaving_full_screen() -> tauri::Error {
+    tauri::Error::Io(std::io::Error::other("Project windows are still leaving full screen"))
+}
+
+/// Whether a window `anchor` would add to its tab group, or `anchor` itself, is leaving full
+/// screen, when `addTabbedWindow` raises an Objective-C exception that aborts the app. Main thread only.
+fn tab_join_must_wait(members: &[WebviewWindow], anchor: &WebviewWindow) -> bool {
+    let Some(anchor_window) = native(anchor) else { return false };
+    let joining: Vec<WebviewWindow> = members
+        .iter()
+        .filter(|m| m.label() != anchor.label() && native(m).is_some_and(|w| !same_group(anchor_window, w)))
+        .cloned()
+        .collect();
+    if joining.is_empty() {
+        return false;
+    }
+    let windows: Vec<WebviewWindow> = std::iter::once(anchor.clone()).chain(joining).collect();
+    let Ok(states) = crate::titlebar::fullscreen_states(&windows) else { return false };
+    ide_workspace::window_groups::tab_join_must_wait(states[0].1, states[1..].iter().map(|&(_, leaving)| leaving))
+}
+
+/// One main-thread turn of [`sync_tab_group`]: checked for a full-screen exit in the same turn
+/// that moves the tabs.
+fn prewarm_or_switch(
+    members: &[WebviewWindow],
+    anchor: &WebviewWindow,
+    target: &WebviewWindow,
+) -> tauri::Result<PrewarmOutcome> {
+    let members_for_setup = members.to_vec();
     let anchor_for_setup = anchor.clone();
     let target_for_setup = target.clone();
-    let outcome = on_main(selected, move || {
+    on_main(target, move || {
         cancel_pending_tab_switch();
+        if tab_join_must_wait(&members_for_setup, &anchor_for_setup) {
+            return PrewarmOutcome::LeavingFullScreen;
+        }
         let Some(shown) = native(&target_for_setup) else {
             tracing::debug!(
                 target = target_for_setup.label(),
@@ -364,19 +428,7 @@ pub fn sync_tab_group(
         } else {
             PrewarmOutcome::MissingNative
         }
-    })?;
-
-    if matches!(&outcome, PrewarmOutcome::MissingNative) {
-        return Err(tauri::Error::WindowNotFound);
-    }
-    if let PrewarmOutcome::Waiting { generation, rx } = outcome
-        && rx.recv_timeout(TAB_PREWARM_TIMEOUT).is_err()
-    {
-        on_main(selected, move || {
-            complete_pending_tab_switch(generation, &members, &anchor, &target);
-        })?;
-    }
-    Ok(())
+    })
 }
 
 pub fn fullscreen_in_background(window: &WebviewWindow) -> bool {

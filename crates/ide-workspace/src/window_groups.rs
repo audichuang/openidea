@@ -92,6 +92,15 @@ pub fn should_group_new_project(
         }
 }
 
+/// Whether moving windows into a native tab group must wait: AppKit throws from
+/// `addTabbedWindow` while the group's anchor, or a window joining it, is leaving full screen.
+/// `joining_leaving` has one entry per window not yet in the anchor's group; with none, the call
+/// only switches tabs, which never waits.
+pub fn tab_join_must_wait(anchor_leaving: bool, joining_leaving: impl IntoIterator<Item = bool>) -> bool {
+    let mut joining = joining_leaving.into_iter().peekable();
+    joining.peek().is_some() && (anchor_leaving || joining.any(|leaving| leaving))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowGroup {
     pub members: Vec<String>,
@@ -251,6 +260,14 @@ mod tests {
     use super::*;
     fn members(values: &[&str]) -> Vec<String> {
         values.iter().map(|s| (*s).into()).collect()
+    }
+
+    #[test]
+    fn tab_join_waits_only_while_a_window_moved_into_the_group_or_its_anchor_leaves_full_screen() {
+        assert!(!tab_join_must_wait(true, []), "a tab switch never waits");
+        assert!(!tab_join_must_wait(false, [false, false]));
+        assert!(tab_join_must_wait(true, [false]));
+        assert!(tab_join_must_wait(false, [false, true]));
     }
 
     #[test]
