@@ -71,17 +71,22 @@ pub(crate) async fn with_auto_proxy(
     })
 }
 
-/// The client upstream's resumable download fetches `url` with: on Windows the automatic proxy
-/// configuration's route, as the check takes; the shared client reads no PAC there.
-#[cfg_attr(not(windows), allow(unused_variables))]
-pub(crate) async fn download_client(url: &str) -> ide_core::IdeResult<reqwest::Client> {
-    #[cfg(windows)]
-    if let Some(route) = auto_proxy(url).await
-        && let Some(client) = ide_http::system_proxy::client_for(&route)?
-    {
-        return Ok(client);
+/// The client upstream's resumable download fetches `update` with: the route its check took
+/// (`Update::proxy` / `no_proxy`, which only [`with_auto_proxy`] sets, on Windows), so the
+/// download cannot drift from it to the shared client, which reads no PAC there.
+pub(crate) fn download_client(update: &tauri_plugin_updater::Update) -> ide_core::IdeResult<reqwest::Client> {
+    if update.proxy.is_none() && !update.no_proxy {
+        return ide_http::client::shared();
     }
-    ide_http::client::shared()
+    let fail = |e: reqwest::Error| ide_core::IdeError::internal(format!("update download client: {e}"));
+    let builder = reqwest::Client::builder()
+        .tls_backend_preconfigured(ide_http::client::tls_config()?)
+        .connect_timeout(std::time::Duration::from_secs(30));
+    let builder = match &update.proxy {
+        Some(via) => builder.proxy(reqwest::Proxy::all(via.as_str()).map_err(fail)?),
+        None => builder.no_proxy(),
+    };
+    builder.build().map_err(fail)
 }
 
 #[cfg(test)]

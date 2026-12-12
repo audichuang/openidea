@@ -211,8 +211,8 @@ pub(crate) async fn download_update(
     if let Err(error) = cleanup_stale_cache_files(&path).await {
         tracing::warn!(%error, "cannot clean obsolete update downloads");
     }
-    // fork: Windows downloads through the PAC / WPAD route, as the check does.
-    let client = crate::fork_updater::download_client(update.download_url.as_str()).await?;
+    // fork: the download takes the proxy route its check took (Windows PAC / WPAD).
+    let client = crate::fork_updater::download_client(&update)?;
     for attempt in 0..3 {
         let outcome =
             cancellable(token, download::fetch(&client, update.download_url.as_str(), &path, &mut progress)).await?;

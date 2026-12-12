@@ -35,29 +35,6 @@ fn env_proxy_set() -> bool {
     PROXY_ENV.iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
 }
 
-/// Settings that send a client where `route` says (direct, or through its proxy), or `None` for a
-/// proxy they cannot express (WinINet's SOCKS 4), which keeps the caller on its usual client.
-fn settings_for(route: &AutoProxy) -> Option<ide_core::proxy_settings::ProxySettings> {
-    use ide_core::proxy_settings::{ProxyKind, ProxyMode, ProxySettings};
-    let AutoProxy::Via(via) = route else {
-        return Some(ProxySettings { mode: ProxyMode::None, ..Default::default() });
-    };
-    let url = reqwest::Url::parse(via).ok()?;
-    let kind = match url.scheme() {
-        "http" => ProxyKind::Http,
-        "socks5" | "socks5h" => ProxyKind::Socks,
-        _ => return None,
-    };
-    let host = url.host_str()?.trim_start_matches('[').trim_end_matches(']').to_owned();
-    let port = url.port_or_known_default().unwrap_or(kind.default_port());
-    Some(ProxySettings { mode: ProxyMode::Manual, kind, host, port, ..Default::default() })
-}
-
-/// A client for [`settings_for`]`(route)`.
-pub fn client_for(route: &AutoProxy) -> ide_core::IdeResult<Option<reqwest::Client>> {
-    settings_for(route).map(|settings| crate::client::build(&settings)).transpose()
-}
-
 /// How long a PAC script may take to download.
 #[cfg_attr(not(windows), allow(dead_code))]
 const PAC_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -222,18 +199,6 @@ mod tests {
         assert_eq!(pick_from_list(list, "http").as_deref(), Some("http://web:80"));
         assert_eq!(pick_from_list("http=web:80;socks=sock:1080", "https").as_deref(), Some("socks4a://sock:1080"));
         assert_eq!(pick_from_list("http=web:80", "https"), None);
-    }
-
-    #[test]
-    fn a_route_becomes_proxy_settings() {
-        use ide_core::proxy_settings::{ProxyKind, ProxyMode};
-        assert_eq!(settings_for(&AutoProxy::Direct).unwrap().mode, ProxyMode::None);
-        let via = settings_for(&AutoProxy::Via("http://proxy.corp:8080".into())).unwrap();
-        assert_eq!(via.proxy_url().as_deref(), Some("http://proxy.corp:8080"));
-        assert!(via.mode == ProxyMode::Manual && via.kind == ProxyKind::Http);
-        let socks = settings_for(&AutoProxy::Via("socks5h://[::1]:1080".into())).unwrap();
-        assert_eq!(socks.proxy_url().as_deref(), Some("socks5h://[::1]:1080"));
-        assert!(settings_for(&AutoProxy::Via("socks4a://sock:1080".into())).is_none());
     }
 
     #[test]
