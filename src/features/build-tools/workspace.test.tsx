@@ -8,7 +8,7 @@ import { MavenView, GradleView } from "./BuildToolView";
 import { activate } from "./index";
 import { expandableKeys, gradleChildren, gradleRoots, mavenChildren, mavenRoots, profileKey } from "./model";
 import { executeBuildLine } from "./runAnything";
-import { loadModel, PROFILE_RELOAD_DELAY_MS, resetBuild, setProfile, syncTool, useBuild } from "./store";
+import { loadModel, PROFILE_RELOAD_DELAY_MS, requestSync, resetBuild, setProfile, syncTool, useBuild } from "./store";
 
 const mocks = vi.hoisted(() => ({ model: vi.fn(), sync: vi.fn() }));
 vi.mock("@/platform/ipc", async (original) => {
@@ -132,7 +132,15 @@ it("lists linked Maven projects and keeps duplicate profile choices and goal dir
   await act(async () => {
     await vi.advanceTimersByTimeAsync(PROFILE_RELOAD_DELAY_MS);
   });
-  expect(mocks.sync).toHaveBeenCalledWith("maven", expect.any(Number), false, ["local"], members[1], expect.anything());
+  expect(mocks.sync).toHaveBeenCalledWith(
+    "maven",
+    expect.any(Number),
+    false,
+    ["local"],
+    members[1],
+    expect.anything(),
+    false,
+  );
   const runs: { config: RunConfig; select?: boolean }[] = [];
   const off = registerAction({
     id: "run.runConfig",
@@ -206,7 +214,15 @@ it("shows and runs duplicate Gradle tasks with each member's wrapper and refresh
   off();
   expect(runs[0]).toMatchObject({ cwd: members[1], command: `${members[1]}/gradlew`, args: ["test"] });
   await syncTool("gradle", members[1]);
-  expect(mocks.sync).toHaveBeenCalledWith("gradle", expect.any(Number), false, [], members[1], expect.anything());
+  expect(mocks.sync).toHaveBeenCalledWith(
+    "gradle",
+    expect.any(Number),
+    false,
+    [],
+    members[1],
+    expect.anything(),
+    false,
+  );
 });
 
 it("refreshes availability after workspace membership changes and does not load untrusted windows", async () => {
@@ -255,4 +271,51 @@ it("generates sources in each project, then reloads so generated folders become 
   } finally {
     off();
   }
+});
+
+it("imports every member of a new workspace asking the backend to leave current ones, and Reload All runs them all", async () => {
+  const unsynced = { ...model, maven: { ...model.maven!, syncedAt: null } };
+  mocks.model.mockResolvedValue(unsynced);
+  let finish!: (value: BuildModel) => void;
+  mocks.sync.mockReturnValueOnce(new Promise<BuildModel>((resolve) => (finish = resolve)));
+  mocks.sync.mockResolvedValue(model);
+  mocks.sync.mockClear();
+  await act(async () => {
+    useProject.setState({
+      project: {
+        root: "/new-workspace",
+        trusted: true,
+        workspace: { version: 1, name: "New", projects: members },
+      } as ProjectInfo,
+    });
+  });
+  // The second member waits for the first: it keeps the initial import's request.
+  expect(mocks.sync.mock.calls.map((c) => [c[4], c[6]])).toEqual([[members[0], true]]);
+  await act(async () => finish(model));
+  await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+  expect(mocks.sync.mock.calls.map((c) => [c[4], c[6]])).toEqual([
+    [members[0], true],
+    [members[1], true],
+  ]);
+  mocks.sync.mockClear();
+  await syncTool("maven");
+  expect(mocks.sync.mock.calls.map((c) => [c[4], c[6]])).toEqual([
+    [members[0], false],
+    [members[1], false],
+  ]);
+});
+
+it("runs a queued member in full when a reload of it is also requested", async () => {
+  let finish!: (value: BuildModel) => void;
+  mocks.sync.mockReturnValueOnce(new Promise<BuildModel>((resolve) => (finish = resolve)));
+  mocks.sync.mockClear();
+  requestSync("maven", members[0]!);
+  requestSync("maven", members[1]!);
+  requestSync("maven", members[1]!, true);
+  await act(async () => finish(model));
+  await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+  expect(mocks.sync.mock.calls.map((c) => [c[4], c[6]])).toEqual([
+    [members[0], false],
+    [members[1], false],
+  ]);
 });

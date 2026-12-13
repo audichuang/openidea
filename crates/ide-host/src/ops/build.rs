@@ -702,6 +702,8 @@ pub async fn build_sync(
     profiles: Vec<String>,
     build_dir: Option<String>,
     on_progress: Channel<SyncProgress>,
+    // An initial import: leave each Maven member whose last sync still holds. Clients before it send none.
+    #[default] skip_current: bool,
 ) -> IdeResult<BuildModel> {
     host.require_trust(window)?;
     let project = host.project(window)?;
@@ -717,58 +719,98 @@ pub async fn build_sync(
         }
         let mut profiles_changed = false;
         let mut offline_changed = false;
-        for scope in selected {
-            if token.is_cancelled() {
-                return Err(IdeError::cancelled());
+        let mut save_choices = |cache: &Path| {
+            let changed = ide_build::save_maven_profiles(cache, &profiles).unwrap_or_else(|e| {
+                tracing::warn!("Maven profiles not saved: {e}");
+                false
+            });
+            if changed {
+                p.sink.emit(IdeEvent::ProjectRootsChanged { root: p.root.clone().into() });
             }
-            let (root, cache, settings) = (&scope.root, &scope.cache, &scope.settings);
-            let current = load(root, cache, settings);
-            if tool == BuildTool::Maven && current.maven.is_some() {
-                let changed = ide_build::save_maven_profiles(cache, &profiles).unwrap_or_else(|e| {
-                    tracing::warn!("Maven profiles not saved: {e}");
-                    false
-                });
-                if changed {
-                    p.sink.emit(IdeEvent::ProjectRootsChanged { root: p.root.clone().into() });
+            profiles_changed |= changed;
+            offline_changed |= ide_build::save_maven_offline(cache, offline).unwrap_or_else(|e| {
+                tracing::warn!("Maven offline mode not saved: {e}");
+                false
+            });
+        };
+        let (mut batch, mut skip) = (selected, skip_current);
+        while !batch.is_empty() {
+            let mut reused = Vec::new();
+            for scope in batch {
+                if token.is_cancelled() {
+                    return Err(IdeError::cancelled());
                 }
-                profiles_changed |= changed;
-                offline_changed |= ide_build::save_maven_offline(cache, offline).unwrap_or_else(|e| {
-                    tracing::warn!("Maven offline mode not saved: {e}");
-                    false
-                });
-            }
-            let options = sync_options(root, settings, &current, offline, &profiles);
-            let progress = |p: SyncProgress| {
-                let _ = on_progress.send(p);
-            };
-            match tool {
-                BuildTool::Maven if current.maven.is_some() => ide_build::sync_maven_skipping(
-                    root,
-                    cache,
-                    &options,
-                    &token,
-                    &progress,
-                    skip_maven_dir(root, settings),
-                )?,
-                BuildTool::Maven => {}
-                BuildTool::Gradle => {
-                    for g in current
-                        .gradle
-                        .iter()
-                        .filter(|g| build_dir.as_ref().is_none_or(|dir| p.root.join(dir) == root.join(&g.dir)))
-                    {
-                        if token.is_cancelled() {
-                            return Err(IdeError::cancelled());
+                let (root, cache, settings) = (&scope.root, &scope.cache, &scope.settings);
+                let current = load(root, cache, settings);
+                // A member run again is the cache of another window's sync until this one is
+                // written: its choices are saved after, so a cancel leaves both as they were.
+                let resync = skip_current && !skip;
+                if tool == BuildTool::Maven && current.maven.is_some() && !resync {
+                    save_choices(cache);
+                }
+                let options = sync_options(root, settings, &current, offline, &profiles);
+                if skip
+                    && tool == BuildTool::Maven
+                    && current.maven.as_ref().is_some_and(|m| {
+                        m.synced_at.is_some()
+                            && !workspace::needs_maven_reload(m)
+                            && ide_build::maven_sync_inputs_unchanged(root, m, &options, &token)
+                    })
+                {
+                    let state = maven_sync_state(&current);
+                    reused.push((scope, state));
+                    continue;
+                }
+                if token.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                let progress = |p: SyncProgress| {
+                    let _ = on_progress.send(p);
+                };
+                match tool {
+                    BuildTool::Maven if current.maven.is_some() => {
+                        ide_build::sync_maven_skipping(
+                            root,
+                            cache,
+                            &options,
+                            &token,
+                            &progress,
+                            skip_maven_dir(root, settings),
+                        )?;
+                        if resync {
+                            save_choices(cache);
                         }
-                        let options = SyncOptions {
-                            env: g.env.clone(),
-                            gradle_command: Some(g.command.clone()),
-                            ..options.clone()
-                        };
-                        ide_build::sync_gradle_model(root, cache, g, &options, &token, &progress)?;
+                    }
+                    BuildTool::Maven => {}
+                    BuildTool::Gradle => {
+                        for g in current
+                            .gradle
+                            .iter()
+                            .filter(|g| build_dir.as_ref().is_none_or(|dir| p.root.join(dir) == root.join(&g.dir)))
+                        {
+                            if token.is_cancelled() {
+                                return Err(IdeError::cancelled());
+                            }
+                            let options = SyncOptions {
+                                env: g.env.clone(),
+                                gradle_command: Some(g.command.clone()),
+                                ..options.clone()
+                            };
+                            ide_build::sync_gradle_model(root, cache, g, &options, &token, &progress)?;
+                        }
                     }
                 }
             }
+            // Another window may have synced a member left out since it was checked: what it
+            // wrote was not, so that member runs in full, saving this request's choices again.
+            batch = reused
+                .into_iter()
+                .filter(|(scope, state): &(workspace::Scope, _)| {
+                    maven_sync_state(&load(&scope.root, &scope.cache, &scope.settings)) != *state
+                })
+                .map(|(scope, _)| scope)
+                .collect();
+            skip = false;
         }
         let scopes = workspace::scopes(&p, &config)?;
         let model = workspace::load_scopes(&p.root, &scopes);
@@ -850,6 +892,11 @@ pub async fn build_sync(
     .await;
     host.end_request(request);
     result
+}
+
+/// What a member's last Maven sync left: when, whether it failed and what it read.
+fn maven_sync_state(model: &BuildModel) -> Option<(Option<f64>, Option<String>, Option<String>)> {
+    model.maven.as_ref().map(|m| (m.synced_at, m.sync_error.clone(), m.sync_inputs.clone()))
 }
 
 /// Runs the sbt report task of every sbt build of the window's project (the sbt tool

@@ -20,8 +20,9 @@ mod activation;
 pub mod completion;
 pub mod sources;
 
+pub(crate) use activation::MavenConfig;
 pub use activation::ProfileActivation;
-use activation::{Activation, Env, MavenConfig};
+use activation::{Activation, Env};
 
 /// Lets the IDE's own Maven runs (Reload, Build) use what the local repository already
 /// has. Maven 3.9 re-resolves an artifact whose recorded origin repository (`_remote.repositories`)
@@ -49,6 +50,10 @@ pub struct MavenModel {
     #[serde(skip)]
     #[specta(skip)]
     pub untracked_inputs: bool,
+    /// What the last sync read besides the build files, as its cache recorded it.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub sync_inputs: Option<String>,
     /// Pre-order: every aggregator comes before its modules.
     pub projects: Vec<MavenProject>,
     /// Profiles declared by any project, first declaration wins.

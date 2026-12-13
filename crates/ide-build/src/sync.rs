@@ -70,6 +70,9 @@ struct MavenCache {
     /// Hash of the `.mvn` option files of the sync; `None` in caches from before they were hashed.
     #[serde(default)]
     option_hash: Option<String>,
+    /// [`inputs_hash`] of the sync; `None` in caches from before it was recorded.
+    #[serde(default)]
+    inputs: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -338,6 +341,87 @@ fn now_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
 }
 
+/// What a Maven sync of `projects` reads besides the build files its cache hashes: its options,
+/// and the files of each launch as a launch build fingerprints them. `None` when a file cannot be read.
+fn inputs_hash(
+    root: &Path,
+    projects: &[maven::MavenProject],
+    options: &SyncOptions,
+    cancel: &CancellationToken,
+) -> Option<String> {
+    let SyncOptions { maven_settings, offline, profiles, env, jdk_version, maven_command, maven_options, .. } = options;
+    let mut files = Vec::new();
+    let mut configs = BTreeSet::new();
+    let args = sync_maven_options(maven_options);
+    for top in projects.iter().filter(|p| !p.aggregated) {
+        let cwd = root.join(&top.dir);
+        // `.mvn/maven.config` can name more files Maven reads: reuse only a sync whose
+        // config holds none.
+        let config = maven::MavenConfig::file(&cwd);
+        if configs.insert(config.clone())
+            && !maven::MavenConfig::args(&config).is_some_and(|args| args.iter().all(|arg| plain_config_arg(arg)))
+        {
+            return None;
+        }
+        let program = process::program_path(maven_command.as_deref().unwrap_or(&top.command), env, &cwd);
+        crate::compile::fingerprint::maven_config_files(root, &program, &args, &cwd, &mut files);
+    }
+    files.extend(maven::user_settings_file(root, maven_settings));
+    files.extend(dirs::home_dir().map(|home| home.join(".m2").join("toolchains.xml")));
+    for key in ["MAVEN_HOME", "M2_HOME"] {
+        if let Some(home) = env.get(key).cloned().or_else(|| std::env::var(key).ok()) {
+            files.extend(["settings.xml", "toolchains.xml"].map(|file| Path::new(&home).join("conf").join(file)));
+        }
+    }
+    // Of a `.mvn` folder only the wrapper's distribution: the option files there are hashed as
+    // the model's `option_files`, and the rest (a repository, downloaded jars) is not configuration.
+    let files: BTreeSet<PathBuf> = files
+        .into_iter()
+        .map(|file| match file.file_name() == Some(".mvn".as_ref()) {
+            true => file.join("wrapper").join("maven-wrapper.properties"),
+            false => file,
+        })
+        .collect();
+    // A folder named as a settings file would be scanned whole; Maven rejects it anyway.
+    if files.iter().any(|file| file.is_dir()) {
+        return None;
+    }
+    let files = crate::compile::fingerprint::scan_all(root, files.into_iter().collect(), cancel).ok()?;
+    let values = (maven_settings, offline, profiles, env, jdk_version, maven_command, maven_options, files);
+    let json = serde_json::to_vec(&values).ok()?;
+    Some(hash_contents(&[PathBuf::new()], |_| json.clone()))
+}
+
+/// A `maven.config` argument that names no file and asks for no repository update. Values of
+/// `-P`, `-D` and `-T` may follow on their own line. One with blanks (Maven before 3.9 splits
+/// lines at them, a lone CR ends a line) may hide another option.
+fn plain_config_arg(arg: &str) -> bool {
+    let flags = ["-B", "--batch-mode", "-ntp", "--no-transfer-progress", "-q", "--quiet", "-e", "--errors"];
+    let valued = ["-P", "--activate-profiles", "-D", "--define", "-T", "--threads"];
+    if arg.contains(char::is_whitespace) {
+        return false;
+    }
+    flags.contains(&arg)
+        || ["-X", "--debug", "-o", "--offline", "-V", "--show-version", "-fae", "--fail-at-end"].contains(&arg)
+        || valued.iter().any(|option| arg.starts_with(option))
+        || !arg.starts_with('-')
+}
+
+/// Whether a sync of `model` with `options` would read what its last sync read, by the inputs
+/// [`apply_maven_cache`] took from that sync's cache. Never when the sync must check remote
+/// snapshots for updates.
+pub fn maven_sync_inputs_unchanged(
+    root: &Path,
+    model: &MavenModel,
+    options: &SyncOptions,
+    cancel: &CancellationToken,
+) -> bool {
+    let update_snapshots = options.maven_options.iter().any(|arg| arg == "-U" || arg == "--update-snapshots");
+    !(update_snapshots && !options.offline)
+        && model.sync_inputs.is_some()
+        && model.sync_inputs == inputs_hash(root, &model.projects, options, cancel)
+}
+
 /// Merges the cached effective build into `model`.
 pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) {
     let Some(cache) = read_cache::<MavenCache>(cache_dir, MAVEN_CACHE) else { return };
@@ -346,6 +430,7 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
     }
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
+    model.sync_inputs = cache.inputs;
     // Keep an older cache usable, but include it in the next workspace reload until options are hashed.
     model.untracked_inputs |= cache.option_hash.is_none();
     // Another JDK can switch profiles of the same build files.
@@ -535,8 +620,13 @@ pub fn sync_maven_skipping(
         verbose: true,
         jdk_activations: Some(model.jdk_activations.clone()),
         option_hash: Some(hash_files(&model.option_files)),
+        // Before Maven starts: a file changed while it runs then differs from what is recorded.
+        inputs: inputs_hash(root, &model.projects, options, cancel),
         ..MavenCache::default()
     };
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
     // Where the build resolves its jars, and therefore where the plugin goals are read from.
     let repo = maven::local_repository_for(&options.maven_options);
     let mut errors: Vec<String> = Vec::new();
@@ -1097,6 +1187,7 @@ mod tests {
             verbose: true,
             jdk_activations: None,
             option_hash: None,
+            inputs: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
@@ -1130,6 +1221,81 @@ mod tests {
         assert_eq!(model.projects[0].dependencies[0].artifact_id, "fresh");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn inputs_are_recorded_before_maven_starts() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        let cache_dir = tmp.path().join("cache");
+        let properties = root.join(".mvn/wrapper/maven-wrapper.properties");
+        std::fs::create_dir_all(properties.parent().unwrap()).unwrap();
+        std::fs::write(root.join("pom.xml"), "<project><groupId>g</groupId><artifactId>a</artifactId></project>")
+            .unwrap();
+        std::fs::write(&properties, "distributionUrl=3.8.8").unwrap();
+        let launcher = |name: &str, script: String| {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            SyncOptions { maven_command: Some(path.to_string_lossy().into_owned()), ..SyncOptions::default() }
+        };
+        let cancel = CancellationToken::new();
+        let synced = |options: &SyncOptions| {
+            sync_maven_skipping(&root, &cache_dir, options, &cancel, &|_| {}, |_| false).unwrap();
+            let mut model = maven::load_with_repo(&root, None);
+            apply_maven_cache(&root, &cache_dir, &mut model);
+            assert!(model.sync_inputs.is_some());
+            maven_sync_inputs_unchanged(&root, &model, options, &cancel)
+        };
+        // The wrapper's distribution changes while Maven runs: what it read is not what is there now.
+        let editing =
+            launcher("edit.sh", format!("#!/bin/sh\nprintf 'distributionUrl=3.9.9' > '{}'\n", properties.display()));
+        assert!(!synced(&editing));
+        assert!(synced(&launcher("noop.sh", "#!/bin/sh\n".into())));
+    }
+
+    #[test]
+    fn reuse_is_judged_by_the_cache_the_model_was_loaded_with() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        let cache_dir = tmp.path().join("cache");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("pom.xml"), "<project><groupId>g</groupId><artifactId>a</artifactId></project>")
+            .unwrap();
+        let offline = SyncOptions { offline: true, ..SyncOptions::default() };
+        let online = SyncOptions::default();
+        let cancel = CancellationToken::new();
+        let mut model = maven::load_with_repo(&root, None);
+        let (hash, jdks, option_hash) = (
+            hash_files(&maven::build_files(&root, &model)),
+            model.jdk_activations.clone(),
+            hash_files(&model.option_files),
+        );
+        let (offline_inputs, online_inputs) = (
+            inputs_hash(&root, &model.projects, &offline, &cancel),
+            inputs_hash(&root, &model.projects, &online, &cancel),
+        );
+        let cache = |error: Option<&str>, inputs: &Option<String>| MavenCache {
+            version: MAVEN_CACHE_VERSION,
+            hash: hash.clone(),
+            at_ms: 5.0,
+            error: error.map(str::to_owned),
+            verbose: true,
+            jdk_activations: Some(jdks.clone()),
+            option_hash: Some(option_hash.clone()),
+            inputs: inputs.clone(),
+            projects: Vec::new(),
+        };
+        write_cache(&cache_dir, MAVEN_CACHE, &cache(None, &offline_inputs)).unwrap();
+        apply_maven_cache(&root, &cache_dir, &mut model);
+        assert!(maven_sync_inputs_unchanged(&root, &model, &offline, &cancel));
+        // Another window's online sync fails after this model was loaded.
+        write_cache(&cache_dir, MAVEN_CACHE, &cache(Some("failed"), &online_inputs)).unwrap();
+        assert!(!maven_sync_inputs_unchanged(&root, &model, &online, &cancel));
+        apply_maven_cache(&root, &cache_dir, &mut model);
+        assert!(model.sync_error.is_some());
+    }
+
     #[test]
     fn a_cache_from_an_older_ide_is_ignored() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1149,6 +1315,7 @@ mod tests {
             verbose: true,
             jdk_activations: None,
             option_hash: None,
+            inputs: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
