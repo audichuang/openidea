@@ -369,16 +369,7 @@ async function consumePendingLaunch(): Promise<void> {
     }
     const files = launch.files ?? [];
     const positions = launch.positions ?? [];
-    if (launch.project) {
-      let opened = false;
-      try {
-        opened = await openHere(launch.project);
-      } finally {
-        // Opened, the window holds it; otherwise its window group keeps saving it, retried next launch.
-        await commands.windowLaunchSettled().catch(() => {});
-      }
-      if (!opened) return;
-    }
+    if (launch.project && !(await openHere(launch.project))) return;
     if (launch.diff && launch.diffBeforeFiles) {
       const diff = launch.diff;
       await openCliDiff(diff).catch((e) => openFailed(diff.right, e));

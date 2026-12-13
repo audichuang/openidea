@@ -354,21 +354,14 @@ fn main_was_fullscreen(app: &AppHandle) -> bool {
 #[derive(Default)]
 pub struct WindowsState {
     pub groups: Mutex<ide_workspace::window_groups::WindowGroups>,
-    /// `main` has decided whether this launch reopens the saved window groups, and started if so.
     pub groups_restored: AtomicBool,
-    /// ... and has finished: until then saving keeps the saved groups not reopened yet. Stays
-    /// unset when the saved groups could not be read, so saving never overwrites them.
-    pub groups_restore_done: AtomicBool,
-    /// The saved groups the restore failed to reopen, kept in what is saved.
-    pub groups_unrestored: Mutex<Vec<ide_workspace::window_groups::SavedGroup>>,
-    pub groups_persist: tokio::sync::Mutex<()>,
+    /// Serialises writes of the saved session. Holds the previous run's session once read: it is
+    /// read before this run first overwrites the file, so restoring still sees it.
+    pub groups_persist: tokio::sync::Mutex<Option<Vec<ide_workspace::window_groups::SavedWindows>>>,
     launches: Mutex<HashMap<String, Launch>>,
     /// A taken launch still owns its window until the frontend finishes opening it.
     opening: Mutex<HashMap<String, Launch>>,
     cli: Mutex<cli::Queue>,
-    /// The project each window took a launch for, until it opens a project: still opening it, or
-    /// it failed to open (or its trust prompt was cancelled) and is retried next launch.
-    launched: Mutex<HashMap<String, PathBuf>>,
     /// Most recently focused window label (menu events go there).
     last_focused: Mutex<Option<String>>,
     /// Set by Quit while windows close in parallel.
@@ -609,9 +602,6 @@ impl WindowsState {
         if launch.project.is_some() || launch.remote.is_some() || !launch.files.is_empty() || launch.diff.is_some() {
             self.opening.lock().insert(label.to_owned(), launch.clone());
         }
-        if let Some(project) = launch.project.clone() {
-            self.launched.lock().insert(label.to_owned(), project.into());
-        }
         Some(launch)
     }
 
@@ -643,30 +633,6 @@ impl WindowsState {
         opening.get(label).or_else(|| launches.get(label)).cloned()
     }
 
-    /// The project `label` took a launch for and has not opened: still opening, failed, or cancelled.
-    pub(crate) fn launched(&self, label: &str) -> Option<PathBuf> {
-        self.launched.lock().get(label).cloned()
-    }
-
-    /// `label`'s frontend is done with the launch it took. A project it did not open stays
-    /// launched, so the window group saves it and the next launch retries it.
-    pub fn launch_settled(&self, label: &str, opened: bool) {
-        if opened {
-            self.forget_launch(label);
-        }
-    }
-
-    /// `label` explicitly closed its project: nothing to retry.
-    pub fn forget_launch(&self, label: &str) {
-        self.launched.lock().remove(label);
-    }
-
-    /// The project saved for window-group member `label`: the one it `holds`, else the one it is
-    /// launched with (pending, opening, or failed to open).
-    pub fn saved_project(&self, label: &str, holds: Option<PathBuf>) -> Option<PathBuf> {
-        holds.or_else(|| self.pending(label).and_then(|l| l.project).map(Into::into)).or_else(|| self.launched(label))
-    }
-
     pub fn focused(&self, label: &str) {
         *self.last_focused.lock() = Some(label.to_owned());
     }
@@ -684,7 +650,6 @@ impl WindowsState {
             launches.remove(label);
             opening.remove(label);
         }
-        self.forget_launch(label);
         let mut last = self.last_focused.lock();
         if last.as_deref() == Some(label) {
             *last = None;
@@ -4176,30 +4141,6 @@ mod tests {
         st.set_launch("project-1", Launch { project: Some("/p".into()), ..Default::default() });
         assert_eq!(st.take_launch("project-1").and_then(|l| l.project), Some("/p".into()));
         assert_eq!(st.take_launch("project-1"), None);
-    }
-
-    // A taken project launch stays launched until the window opens a project: a failed or cancelled
-    // one is retried next launch with its window group.
-    #[test]
-    fn a_taken_project_launch_stays_until_opened() {
-        let st = WindowsState::default();
-        st.set_launch("project-1", Launch { project: Some("/p".into()), ..Default::default() });
-        st.set_launch("project-2", Launch { files: vec!["/x/a.txt".into()], ..Default::default() });
-        st.take_launch("project-1");
-        st.take_launch("project-2");
-        assert_eq!(st.launched("project-1"), Some(p("/p")));
-        assert_eq!(st.launched("project-2"), None);
-        st.launch_settled("project-1", false);
-        assert_eq!(st.launched("project-1"), Some(p("/p")));
-        assert_eq!(st.saved_project("project-1", None), Some(p("/p")));
-        assert_eq!(st.saved_project("project-1", Some(p("/q"))), Some(p("/q")));
-        st.launch_settled("project-1", true);
-        assert_eq!(st.launched("project-1"), None);
-        st.set_launch("project-3", Launch { project: Some("/q".into()), ..Default::default() });
-        assert_eq!(st.saved_project("project-3", None), Some(p("/q")));
-        st.take_launch("project-3");
-        st.forget("project-3");
-        assert_eq!(st.launched("project-3"), None);
     }
 
     #[test]

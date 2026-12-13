@@ -345,14 +345,6 @@ pub fn window_complete_launch(window: WebviewWindow, windows: State<'_, WindowsS
     Ok(())
 }
 
-/// This window is done with the launch it took: its project opened, failed to, or was cancelled.
-#[desktop_command(trust = trusted)]
-#[tauri::command]
-#[specta::specta]
-pub fn window_launch_settled(window: WebviewWindow, windows: State<'_, WindowsState>, state: State<'_, AppState>) {
-    windows.launch_settled(window.label(), state.project(window.label()).is_ok_and(|p| !p.light));
-}
-
 #[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenProject {
@@ -473,7 +465,7 @@ pub fn app_quit(app: AppHandle, windows: State<'_, WindowsState>) {
     }
     // Before any window closes; once quitting, nothing is saved.
     #[cfg(target_os = "macos")]
-    crate::window_groups::save_before_quit(&app);
+    crate::window_groups::fork_fullscreen::save_before_quit(&app);
     windows.set_quitting(true);
     windows::start_quit(&app);
 }
@@ -1234,7 +1226,6 @@ ide_command::desktop_domain!(
     window_end_prompt,
     window_flash_taskbar,
     window_is_fullscreen,
-    window_launch_settled,
     window_new,
     window_open_clone,
     window_open_comparison,

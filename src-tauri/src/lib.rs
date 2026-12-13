@@ -437,7 +437,7 @@ pub fn run() {
             // saved these before closing any window.
             #[cfg(target_os = "macos")]
             if app.try_state::<WindowsState>().is_some_and(|w| !w.quitting()) {
-                window_groups::save_before_quit(app);
+                window_groups::fork_fullscreen::save_before_quit(app);
             }
             if let Some(state) = app.try_state::<AppState>() {
                 let reason = if restart {
