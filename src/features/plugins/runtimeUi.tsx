@@ -4,12 +4,8 @@
  * workbench events it subscribed to (`events.subscribe`), reported in
  * batches.
  */
-import {
-  readClipboardPng,
-  readClipboardText,
-  readClipboardTextWithFiles,
-  writeClipboardText,
-} from "@/platform/clipboard";
+import { readClipboardPng, writeClipboardText } from "@/platform/clipboard";
+import { pluginClipboardText } from "./forkClipboard";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
 import {
   onBuildSynced,
@@ -56,7 +52,7 @@ import { isTauri, onIdeEvent } from "@/platform/ipc";
 import { onLocalDiagnostics } from "@/platform/localDiagnostics";
 import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
-import { basename, useProject } from "@/platform/project";
+import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { ipcPath } from "@/platform/paths";
 import { shortcutLabel } from "@/platform/keymap";
@@ -730,16 +726,6 @@ async function answerCommit(requestId: string, request: CommitRequest) {
  * window's plugin runs on its server, so the user confirms first. A read that fails is reported, not
  * sent as an empty clipboard.
  */
-/**
- * The clipboard's text for a plugin, including text an app wrote beside file URLs, which the paste
- * read hides on macOS. Copied files give their names, as the system's text does.
- */
-async function pluginClipboardText(): Promise<string> {
-  const text = await readClipboardTextWithFiles();
-  if (text || !isTauri()) return text;
-  return readClipboardText(undefined, (paths) => paths.map(basename).join("\n"));
-}
-
 async function answerClipboard(requestId: string, pluginId: string) {
   const controller = new AbortController();
   openPrompts.set(requestId, controller);
