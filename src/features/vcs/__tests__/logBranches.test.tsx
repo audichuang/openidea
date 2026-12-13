@@ -1123,6 +1123,32 @@ describe("Git Log branches pane with several repositories", () => {
     expect(screen.getByRole("menuitem", { name: "Delete" })).toBeInTheDocument();
   });
 
+  it.each(["Update", "Push…"])("runs %s in the single repository of a writable log", async (action) => {
+    repoData.branches["/p/b"] = [b("dev", { current: true, upstream: "origin/dev" })];
+    useGitLog.setState({
+      shownLog: "b-log",
+      logTabs: [{ id: "b-log", kind: "external", target: "", repositories: ["/p/b"] }],
+    });
+    execute.mockClear();
+    render(
+      <>
+        <BranchesPanel />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.contextMenu(await screen.findByText("dev"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: action }));
+    if (action === "Update") {
+      await waitFor(() =>
+        expect(execute).toHaveBeenCalledWith("vcs.log.branches.update", [
+          expect.objectContaining({ repo: "/p/b", ref: "dev" }),
+        ]),
+      );
+    } else {
+      await waitFor(() => expect(execute).toHaveBeenCalledWith("vcs.push", { repo: "/p/b", branch: "dev" }));
+    }
+  });
+
   it("updates only the clicked repository when a branch filter highlights two rows", async () => {
     repoData.branches = {
       "/p/a": [b("dev", { upstream: "origin/dev" })],
