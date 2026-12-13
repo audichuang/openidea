@@ -438,6 +438,7 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.log.maximizeCommitMessage": [],
   "vcs.log.copyCommitSubject": [],
   "vcs.log.copyCommitMessage": [],
+  "clip.paste": ["Ctrl+Alt+Shift+V"],
   "vcs.log.goToRef": ["Ctrl+F"],
   "vcs.log.editMessage": ["F2", "Shift+F6"],
   "vcs.log.newBranch": ["Ctrl+Alt+N"],
