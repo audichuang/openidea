@@ -104,6 +104,8 @@ Run what Fork CI runs for the parts you touched before opening a PR:
 
 ## Running and verifying the app
 
+- Do not wrap `pnpm dev:app` in `heavy`: it stays running, so it holds the machine-wide build slot until stopped and
+  other worktrees' builds queue behind it (hours, 2026-12-12). Stop it when you are done.
 - Launch with `pnpm tauri dev` / `pnpm dev:app` (the latter also enables the global Tauri API), not the raw
   `pnpm exec tauri dev` CLI. The wrapper gives each worktree its own Vite port, app identity, data, settings,
   logs and single-instance scope, so worktrees and the installed release coexist; it reports an existing
