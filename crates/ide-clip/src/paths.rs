@@ -893,6 +893,16 @@ pub fn is_git_dir(dir: &Path) -> bool {
     dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir()
 }
 
+/// Check both policies against the same resolution, fresh for each operation:
+/// a preceding write may have created a directory or changed an alias.
+pub(crate) fn safe_restore_target(roots: &[PathBuf], target: &Path) -> bool {
+    let Some(real) = containment_target(target, 0) else {
+        return false;
+    };
+    roots.iter().any(|r| containment_target(r, 0).is_some_and(|root| is_contained(&real, &root)))
+        && !real.ancestors().any(is_git_dir)
+}
+
 /// True when a write to `target`, following symlinks as the write would,
 /// lands in a Git directory (a repository's `.git`, a bare repository, a
 /// separate git dir), or where that cannot be established. Writing there

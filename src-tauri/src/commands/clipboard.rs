@@ -9,6 +9,15 @@ use ide_host::ops::blocking;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, WebviewWindow};
 
+/// Measure the supplied payload on this computer even when the project is remote.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn clipboard_compression_sizes(text: String, dense: bool) -> IdeResult<(u32, u32, u32)> {
+    ide_host::ops::blocking(move || ide_clipboard::compression_sizes(&text, dense).map_err(ide_core::IdeError::from))
+        .await
+}
+
 /// Writes text locally, without WebView user-activation requirements.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -200,6 +209,7 @@ fn slash(path: &Path) -> String {
 }
 
 ide_command::desktop_domain!(
+    clipboard_compression_sizes,
     clipboard_file_list,
     clipboard_has_files,
     clipboard_has_image,

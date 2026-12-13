@@ -20,12 +20,23 @@ export const defaultChecked = (roots: readonly ClipScanNode[]): Set<string> =>
  */
 export function pathsToCopy(roots: readonly ClipScanNode[], checked: ReadonlySet<string>): string[] {
   const out: string[] = [];
-  const visit = (n: ClipScanNode) => {
-    const ls = leaves(n);
-    const on = ls.filter((l) => checked.has(l.path)).length;
-    if (on === 0) return;
-    if (on === ls.length) out.push(n.path);
-    else n.children.forEach(visit);
+  const visit = (n: ClipScanNode): boolean => {
+    if (!n.dir || n.collapsed) {
+      if (!checked.has(n.path)) return false;
+      out.push(n.path);
+      return true;
+    }
+    // Collapse a complete subtree in place, without allocating every ancestor's leaf list.
+    const start = out.length;
+    let all = true;
+    for (const child of n.children) {
+      if (!visit(child)) all = false;
+    }
+    if (all && out.length > start) {
+      out.length = start;
+      out.push(n.path);
+    }
+    return all;
   };
   roots.forEach(visit);
   return out;
@@ -43,14 +54,16 @@ export interface PickTotals {
 
 export function totals(roots: readonly ClipScanNode[], checked: ReadonlySet<string>): PickTotals {
   const t: PickTotals = { files: 0, bytes: 0, tokens: 0, unmeasured: 0, largest: 0 };
-  for (const l of roots.flatMap(leaves)) {
-    if (!checked.has(l.path)) continue;
+  const visit = (l: ClipScanNode) => {
+    if (l.dir && !l.collapsed) return l.children.forEach(visit);
+    if (!checked.has(l.path)) return;
     t.files += l.files;
     t.bytes += l.size ?? 0;
     t.tokens += l.tokens ?? 0;
     if (l.collapsed) t.unmeasured++;
     t.largest = Math.max(t.largest, l.size ?? 0);
-  }
+  };
+  roots.forEach(visit);
   return t;
 }
 
@@ -139,13 +152,16 @@ export function pathMatcher(query: string): ((relative: string) => boolean) | nu
 }
 
 /** `roots` cut down to the leaves whose relative path matches, and the folders holding them. */
-export function filterRoots(roots: readonly ClipScanNode[], query: string): readonly ClipScanNode[] {
+export function filterRoots(roots: readonly ClipScanNode[], query: string, minBytes = 0): readonly ClipScanNode[] {
   const match = pathMatcher(query);
-  if (!match) return roots;
+  if (!match && !minBytes) return roots;
   const out: ClipScanNode[] = [];
   for (const root of roots) {
     const keep = (n: ClipScanNode): ClipScanNode | null => {
-      if (!n.dir || n.collapsed) return match(relativePath(root, n.path)) ? n : null;
+      if (!n.dir || n.collapsed) {
+        if (minBytes && (n.dir || (n.size ?? 0) < minBytes)) return null;
+        return !match || match(relativePath(root, n.path)) ? n : null;
+      }
       const children = n.children.flatMap((c) => keep(c) ?? []);
       return children.length ? { ...n, children } : null;
     };
@@ -171,7 +187,7 @@ export function openFolders(roots: readonly ClipScanNode[]): string[] {
 export function sortBySize(roots: readonly ClipScanNode[]): ClipScanNode[] {
   const sort = (n: ClipScanNode): ClipScanNode =>
     n.dir && !n.collapsed ? { ...n, children: n.children.map(sort).sort((a, b) => (b.size ?? 0) - (a.size ?? 0)) } : n;
-  return roots.map(sort);
+  return roots.map(sort).sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
 }
 
 export interface Ranked {

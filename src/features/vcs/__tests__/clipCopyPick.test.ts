@@ -165,3 +165,17 @@ describe("paste Change Destination", () => {
     expect(chosenFolder("/wx/lib", "/w")).toBeNull();
   });
 });
+
+describe("copy picker file sizes", () => {
+  it("intersects the threshold with the path filter without admitting collapsed caches", () => {
+    const shown = filterRoots([app], "*.ts !a.ts", 20);
+    expect(shown.flatMap(leaves).map((n) => n.name)).toEqual(["b.ts"]);
+    expect(filterRoots([app], "", 21)).toEqual([]);
+    expect(totals([app], defaultChecked([app])).bytes).toBe(30);
+  });
+  it("orders multiple roots without reordering the clipboard selection", () => {
+    const roots = [file("a", 30, 1), app];
+    expect(sortBySize(roots).map((n) => n.name)).toEqual(["app", "a"]);
+    expect(roots[0]!.name).toBe("a");
+  });
+});
