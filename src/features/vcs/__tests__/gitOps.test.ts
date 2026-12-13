@@ -552,4 +552,14 @@ describe("status refresh", () => {
     await refreshNow();
     expect(useVcs.getState().statusError).toBeNull();
   });
+
+  it("clears the status error when the status reads again but the branch info fails (fork)", async () => {
+    useVcs.setState({ statusError: "git: earlier failure" });
+    vcsStatus.mockImplementationOnce(async () => ({ status: "ok", data: [fs("new.ts", { unstaged: "modified" })] }));
+    vcsBranchInfo.mockRejectedValueOnce(new Error("refs unavailable"));
+    await refreshNow().catch(() => {});
+    const s = useVcs.getState();
+    expect(s.status.map((f) => f.relPath)).toEqual(["new.ts"]);
+    expect(s.statusError).toBeNull();
+  });
 });
