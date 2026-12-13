@@ -16,6 +16,7 @@ import {
   type CheckState,
 } from "./changes";
 import { withListDefaults } from "./changelists";
+import { forkStagingRepos } from "./forkStagingRepos";
 import { rootOf, stripSlash } from "./model";
 import { useCommit } from "./commitStore";
 import { useVcs } from "./store";
@@ -135,7 +136,7 @@ export function stagedRepositories(status: readonly FileStatus[], roots: readonl
 
 /** Repository inclusion is available when the staging tree shows more than one staged repository. */
 export function stagedRepositoryScope(status: readonly FileStatus[], roots: readonly string[], groupByRepo: boolean) {
-  if (!groupByRepo || roots.length < 2) return null;
+  if (!forkStagingRepos.upstream || !groupByRepo || roots.length < 2) return null;
   const staged = stagedRepositories(status, roots);
   return staged.size > 1 ? staged : null;
 }
@@ -173,17 +174,38 @@ export function isCommitAll(status: readonly FileStatus[]): boolean {
 }
 
 /**
+ * With several repositories, the ones unticked on their repository row: their changes stay
+ * out of the commit (IDEA's `rootsToCommit`). Ignored with fewer than two repositories.
+ */
+export interface RepoExclusion {
+  roots: readonly string[];
+  excluded: ReadonlySet<string>;
+}
+
+const excludedRepo = (path: string, ex: RepoExclusion | undefined) => {
+  if (!ex || ex.roots.length < 2 || !ex.excluded.size) return false;
+  const repo = rootOf(path, ex.roots);
+  return !!repo && ex.excluded.has(repo);
+};
+
+/**
  * The inclusion the index means: staged files with their staged content, nothing else;
  * with nothing staged (Commit All), every tracked change with its working-tree content.
+ * Files of `exclusion`'s unticked repositories are left out either way.
  */
-export function stagingChecks(status: readonly FileStatus[], allowCommitAll = true): Map<string, CheckState> {
+export function stagingChecks(
+  status: readonly FileStatus[],
+  allowCommitAll = true,
+  exclusion?: RepoExclusion,
+): Map<string, CheckState> {
   const all = allowCommitAll && isCommitAll(status);
   const out = new Map<string, CheckState>();
   for (const f of status) {
+    const left = excludedRepo(f.path, exclusion);
     // A staged addition deleted from disk is committed as staged (nothing against HEAD for Commit All).
-    if (addedThenDeleted(f) && !all) out.set(f.path, "staged");
+    if (addedThenDeleted(f) && !all) out.set(f.path, left ? "none" : "staged");
     if (groupOf(f) !== "changes") continue;
-    out.set(f.path, all ? "all" : staged(f) ? "staged" : "none");
+    out.set(f.path, left ? "none" : all ? "all" : staged(f) ? "staged" : "none");
   }
   return out;
 }
@@ -197,11 +219,12 @@ export function inclusionChecks(
   staging = stagingAreaOn(),
   allowCommitAll = workflowSettings().vcs.commit.commitAllWhenNothingStaged,
   includeByDefault = workflowSettings().vcs.commit.includeChangesByDefault,
+  exclusion?: RepoExclusion,
 ): Map<string, CheckState> {
   if (!staging) return withListDefaults(status, root, lists, checks);
   const vcs = useVcs.getState();
   const indexed = status.filter((f) => hasIndex(f.path, vcs));
-  if (indexed.length === status.length) return stagingChecks(status, allowCommitAll);
+  if (indexed.length === status.length) return stagingChecks(status, allowCommitAll, exclusion);
   // Files of a root without an index commit by their checkboxes (only theirs: a Git file's
   // checkbox state from before the staging area must not override the index).
   const others = status.filter((f) => !hasIndex(f.path, vcs));
@@ -214,7 +237,7 @@ export function inclusionChecks(
   // An unversioned file checked counts too (the Changes group holds it when unversioned files are
   // not shown apart).
   const ownChosen = others.some((f) => groupOf(f) !== null && checkOf(f, own, includeByDefault) !== "none");
-  return new Map([...stagingChecks(indexed, allowCommitAll && !ownChosen), ...own]);
+  return new Map([...stagingChecks(indexed, allowCommitAll && !ownChosen, exclusion), ...own]);
 }
 
 /** Whether the commit is Git's Commit All (nothing staged, nothing else chosen): the button says so. */
