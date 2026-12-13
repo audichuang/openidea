@@ -106,7 +106,7 @@ fn enter_fullscreen(
 }
 
 /// A window `before_grouping` waited for was closed meanwhile: the restore then leaves every window
-/// on its own rather than group or enter fullscreen from a stale plan.
+/// on its own rather than group from a stale plan (the planned fullscreen still applies).
 pub(super) fn closed_meanwhile(app: &AppHandle, restored: &[(Vec<String>, Option<String>)], anchor: &str) -> bool {
     restored
         .iter()
