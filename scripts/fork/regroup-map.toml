@@ -54,7 +54,7 @@ globs = [".agents/*", ".claude/*", "AGENTS.md", "FORK.md", "GLOSSARY.md", ".oxli
 [[topic]]
 name = "CI 與發版"
 about = "Fork CI, release workflow, nextest/deny config, rebase helper scripts."
-globs = [".github/*", ".config/*", "deny.toml", ".gitignore", "scripts/fork/*"]
+globs = [ ".oxfmtrc.json", "knip.ts",".github/*", ".config/*", "deny.toml", ".gitignore", "scripts/fork/*"]
 
 [[topic]]
 name = "更新器與版本顯示"
@@ -71,7 +71,7 @@ globs = [
 [[topic]]
 name = "ClipCode"
 about = "ClipCode copy/paste across IDEs: ide-clip crate, host ops, VCS UI, settings, clipboard plumbing."
-globs = [
+globs = [ "vendor/kanzi-preview/*",
   "crates/ide-clip/*",
   "crates/ide-host/src/ops/clip.rs",
   "crates/ide-host/tests/clip_*",
@@ -131,7 +131,7 @@ globs = [
 [[topic]]
 name = "文件別名與存檔修正"
 about = "What is left after the #291 save guard was dropped (2026-12-09): one document under several path spellings, a released document's autosave waiting for typing still in flight, the comparison windows' close check for text typed during their last save, and Open in New Window keeping a file changed on disk. Also carries upstream PR 9081 in controller.ts (drop it once upstream has it, FORK.md). Other fork changes in these files: CombinedDiff, status items."
-globs = [
+globs = [ "crates/ide-host/tests/integration/shared_project.rs", "crates/ide-workspace/src/documents/fork_overwritten.rs", "crates/ide-workspace/tests/integration/documents/fork.rs",
   "src/editor/core/backend*",
   "src/editor/core/controller*",
   "src/editor/core/EditorWindow.tsx",
@@ -205,7 +205,7 @@ globs = [
 [[topic]]
 name = "Java 工具鏈"
 about = "Project JDK pin, Java run command line."
-globs = ["crates/ide-sdk/*", "crates/ide-run/*", "src/features/settings/languages/*"]
+globs = [ "crates/ide-build/src/maven.rs", "crates/ide-build/src/maven/*", "crates/ide-build/src/sync.rs", "crates/ide-lsp/tests/integration/mock_server.rs","crates/ide-sdk/*", "crates/ide-run/*", "src/features/settings/languages/*"]
 
 [[topic]]
 name = "輸入法與文字欄位"
