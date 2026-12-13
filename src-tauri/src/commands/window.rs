@@ -350,7 +350,7 @@ pub fn window_complete_launch(window: WebviewWindow, windows: State<'_, WindowsS
 #[tauri::command]
 #[specta::specta]
 pub fn window_launch_settled(window: WebviewWindow, windows: State<'_, WindowsState>, state: State<'_, AppState>) {
-    windows.launch_settled(window.label(), state.opened_project(window.label()).is_some());
+    windows.launch_settled(window.label(), state.project(window.label()).is_ok_and(|p| !p.light));
 }
 
 #[derive(Serialize, Deserialize, Type)]
@@ -383,7 +383,7 @@ pub fn window_open_projects(
                 let name = c.root.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_owned();
                 return Some(OpenProject { name, root, current, remote: Some(c.target.clone()) });
             }
-            let project = state.opened_project(&label)?;
+            let project = state.project(&label).ok().filter(|p| !p.light)?;
             Some(OpenProject {
                 name: project.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                 root: project.root.clone(),
