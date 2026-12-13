@@ -53,7 +53,7 @@ colours and metrics).
 ## Issues, PRs, branches
 
 - Cut work branches from `fork/develop` (not `origin/main`), one worktree each:
-  `git worktree add ../openidea-wt/<name> -b <branch> fork/develop`, then `pnpm install` in it. Not the
+  `git worktree add ../openidea-wt/<name> -b <branch> fork/develop`, then `pnpm install --frozen-lockfile --ignore-scripts` in it (without `--ignore-scripts`, simple-git-hooks rewrites the `.git/hooks/pre-commit` every worktree shares from this branch's `package.json`, which flips it between the fork and upstream variants). Not the
   `rebase/` or `ci-base/` prefix. After a rebase moved `develop`, update a branch with `git rebase --onto` as
   `FORK.md` describes.
 - Pass `-R audichuang/openidea` to every `gh issue` and `gh pr` command. Upstream `l0ng-ai/openidea` is read
