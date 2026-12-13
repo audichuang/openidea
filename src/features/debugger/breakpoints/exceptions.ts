@@ -7,7 +7,7 @@
  */
 import { create } from "zustand";
 import { useProject } from "@/platform/project";
-import { call, commands, isTauri, type ExceptionFilter } from "@/platform/ipc";
+import { call, commands, isTauri, type ExceptionFilter, type SessionExceptionFilters } from "@/platform/ipc";
 
 interface ExceptionState {
   root: string | null;
@@ -17,6 +17,8 @@ interface ExceptionState {
   conditions: Record<string, string>;
   /** Adapter name → filters it offered last time. */
   known: Record<string, ExceptionFilter[]>;
+  /** Live JVM session adapters that lack exception-class support (ephemeral, never persisted). */
+  unsupportedClassAdapters: string[];
 }
 
 const CHOICES_PREFIX = "openidea.debugger.exceptions:";
@@ -114,11 +116,14 @@ export function conditionField(adapter: string): { label: string; placeholder: s
   return adapter === "netcoredbg" ? { label: "Exception types", placeholder: "System.IO.IOException" } : null;
 }
 
+const JVM_ADAPTERS = new Set(["java-debug", "java-analyzer", "kotlin-debug-adapter", "kotlin-lsp"]);
+
 export const useExceptionBreakpoints = create<ExceptionState>(() => ({
   root: null,
   choices: {},
   conditions: {},
   known: { ...BUILTIN_FILTERS, ...sanitizeKnown(readJson(KNOWN_KEY)) },
+  unsupportedClassAdapters: [],
 }));
 
 /** Choice key of an adapter's filter (adapters reuse ids such as `uncaught`). */
@@ -224,17 +229,47 @@ export function setExceptionCondition(adapter: string, filter: string, condition
   void push();
 }
 
-/** Pulls the filters of live sessions (after a session starts, when the dialog opens). */
-export async function refreshExceptionFilters() {
+/** Live JVM sessions whose adapter has no exception-class backend (sorted, unique). */
+export function unsupportedExceptionClassAdapters(
+  sessions: ReadonlyArray<Pick<SessionExceptionFilters, "adapter" | "classes">>,
+): string[] {
+  const out = new Set<string>();
+  for (const s of sessions) {
+    if (JVM_ADAPTERS.has(s.adapter) && s.classes == null) out.add(s.adapter);
+  }
+  return [...out].sort();
+}
+
+const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+let refreshSeq = 0;
+
+/** Clears ephemeral live-session adapter state (when the last session ends or project resets). */
+export function clearUnsupportedExceptionClassAdapters() {
+  refreshSeq++;
+  if (useExceptionBreakpoints.getState().unsupportedClassAdapters.length) {
+    useExceptionBreakpoints.setState({ unsupportedClassAdapters: [] });
+  }
+}
+
+/**
+ * Pulls the filters of live sessions (after a session starts, when the dialog opens). `isLive`:
+ * the frontend's own view, since the backend can still list a session it has reported terminated.
+ */
+export async function refreshExceptionFilters(isLive: (session: SessionExceptionFilters["session"]) => boolean) {
   if (!isTauri()) return;
+  const seq = ++refreshSeq;
   try {
     const sessions = await call(commands.debugExceptionFilters());
-    const { known } = useExceptionBreakpoints.getState();
-    const next = mergeKnown(known, sessions);
-    if (next !== known) {
-      useExceptionBreakpoints.setState({ known: next });
-      writeJson(KNOWN_KEY, next);
-    }
+    const { known, unsupportedClassAdapters } = useExceptionBreakpoints.getState();
+    const nextKnown = mergeKnown(known, sessions);
+    const live = sessions.filter((s) => isLive(s.session));
+    const nextUnsupported = seq === refreshSeq ? unsupportedExceptionClassAdapters(live) : unsupportedClassAdapters;
+    const patch: Partial<ExceptionState> = {};
+    if (nextKnown !== known) patch.known = nextKnown;
+    if (!sameList(unsupportedClassAdapters, nextUnsupported)) patch.unsupportedClassAdapters = nextUnsupported;
+    if (Object.keys(patch).length) useExceptionBreakpoints.setState(patch);
+    if (nextKnown !== known) writeJson(KNOWN_KEY, nextKnown);
   } catch (e) {
     console.warn("debugExceptionFilters failed", e);
   }

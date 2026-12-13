@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as TauriCore from "@tauri-apps/api/core";
 import { EditorState } from "@codemirror/state";
 import type { IdeEvent, JupyterServer, NotebookSnapshot } from "@/bindings";
@@ -13,6 +13,9 @@ import {
   notebookSession,
   notebookSessions,
 } from "./session";
+import { forkNotebookReload } from "./forkNotebookReload";
+
+const defaultReload = forkNotebookReload.upstream;
 
 type KernelEvent = Extract<IdeEvent, { type: "notebookKernel" }>;
 type FsEvent = Extract<IdeEvent, { type: "fsChanged" }>;
@@ -35,7 +38,13 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
     onmessage = (_event: unknown) => {};
   },
 }));
+// fork: automatic reload sits behind forkNotebookReload.upstream (#872); upstream's tests run with it on.
+beforeEach(() => {
+  forkNotebookReload.upstream = true;
+});
+
 afterEach(() => {
+  forkNotebookReload.upstream = false;
   kernelListeners.clear();
   fsListeners.clear();
 });
@@ -128,6 +137,19 @@ function model() {
 }
 
 describe("shared notebook mutation session", () => {
+  it("does not reload a change another program made on disk by default (fork #872)", async () => {
+    forkNotebookReload.upstream = defaultReload;
+    const m = model();
+    const reloadExternal = vi.fn(async () => null);
+    m.backend.reloadExternal = reloadExternal;
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    changedOnDisk("/p/a.ipynb");
+    await Promise.resolve();
+    expect(reloadExternal).not.toHaveBeenCalled();
+    await session.close();
+  });
+
   it("takes a change another program made on disk unless there are unsaved changes", async () => {
     const m = model();
     let onDisk: NotebookSnapshot | null = null;
