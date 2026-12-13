@@ -49,6 +49,8 @@ colours and metrics).
   Other locales may lack entries; their UI shows the English text until a translator adds it.
 - Keep comments sparse and purposeful; match surrounding style.
 - Do not use Impeccable or its related skills in this repository, including globally installed copies.
+- A new repo skill goes in `.agents/skills/` with a symlink in `.claude/skills/`, so Codex and Claude Code both load it.
+  `openidea-fork-auto-rebase` lives only in `.claude/skills/` on purpose: Codex only reviews inside that flow.
 
 ## Issues, PRs, branches
 
