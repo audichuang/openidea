@@ -521,11 +521,15 @@ export async function confirmLeave(
   saveConfirmed = false,
 ): Promise<boolean> {
   if (!(await closeDocumentWindows())) return false;
-  const stopsProject = !saveConfirmed && !isRemoteWindow() && !(await isShared(deps));
+  const shared = await isShared(deps);
+  const stopsProject = !saveConfirmed && !isRemoteWindow() && !shared;
   const confirmTerminate = stopsProject && workflowSettings().run.confirmTerminate;
   const confirmTerminateAgents = stopsProject && confirmTerminateAgentsEnabled(useProject.getState().settings);
   // Untitled buffers follow the window into another project: they are neither counted nor
   // saved then (the window keeps them open). Closing to Welcome drops them, so they count.
+  // fork: only a project's last window carries its untitled buffers away (upstream PR 9749). Leaving
+  // a project another window has open would leave them there without a tab, so they count as for Welcome.
+  keepUntitled &&= !shared;
   const untitled = new Set(keepUntitled ? (maybeEditorService()?.untitledDirtyDocumentIds?.() ?? []) : []);
   const saveDeps: CloseDeps =
     untitled.size > 0
