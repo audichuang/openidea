@@ -586,9 +586,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       };
       if ("error" in selected) {
         // Publish the successful worktree scan with its repository ownership while keeping the selection.
-        // fork: the status read succeeded or failed on its own; its banner follows it here too.
-        const statusError = "error" in status ? errorMessage(status.error) : null;
-        useVcs.setState({ ...ownership, roots: sameRoots ? s.roots : roots, statusError });
+        useVcs.setState({ ...ownership, roots: sameRoots ? s.roots : roots });
         if (nextStatus) applyStatus(nextStatus, currentState.branch, currentState.branchRoot);
         throw selected.error;
       }
