@@ -109,6 +109,7 @@ about = "macOS window groups / native tabs, window frames, close guard, detached
 globs = [
   "src-tauri/src/window*",
   "src-tauri/src/macos.rs",
+  "src-tauri/src/macos/*",
   "src-tauri/src/linux_window_state.rs",
   "src-tauri/src/commands/window.rs",
   "crates/ide-workspace/src/window_groups.rs",
