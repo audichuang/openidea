@@ -13,5 +13,6 @@ import type { DocSync } from "./DocSync";
 export const forkDocResume = { upstream: false };
 
 export function forkUncertainResume(sync: DocSync) {
-  return !forkDocResume.upstream && !!(sync.inflight || sync.buffer);
+  // Typing undone while offline leaves an empty buffer: nothing to resend.
+  return !forkDocResume.upstream && !!(sync.inflight || (sync.buffer && !sync.buffer.empty));
 }

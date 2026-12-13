@@ -120,6 +120,26 @@ describe("fork #1122: phone resume with edits the disconnect left unacknowledged
     expect(sent).toEqual([]);
   });
 
+  it.each([
+    ["unchanged", "abc", 0],
+    ["changed", "abcZ", 1],
+  ] as const)(
+    "resumes after typing undone while offline, backend %s, without sending anything",
+    async (_, text, version) => {
+      const { sync, server, sent, local, desktop, resume } = await disconnect("none");
+      local(ChangeSet.of([{ from: 1, insert: "X" }], 3));
+      local(ChangeSet.of([{ from: 1, to: 2 }], 4));
+      expect(sync.buffer?.empty).toBe(true);
+      desktop(text, version);
+      expect(await resume()).toBe(true);
+      expect(sent).toEqual([]);
+      expect(server).toMatchObject({ text, version });
+      expect(sync.localText.toString()).toBe(text);
+      expect(sync.buffer).toBeNull();
+      expect(sync.idle).toBe(true);
+    },
+  );
+
   it("resumes a document with nothing unacknowledged and takes the desktop's edits", async () => {
     const { sync, server, sent, desktop, resume } = await disconnect("none");
     desktop("abcZ", 1);
