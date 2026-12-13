@@ -23,6 +23,7 @@ mod distribution;
 #[cfg(unix)]
 mod docker_run_targets_real;
 mod external_log;
+mod fork_window_groups;
 mod gradle_linkage;
 mod ij_svn_roots;
 mod ilspy;
