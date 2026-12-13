@@ -305,6 +305,25 @@ it("confirmLeave does not ask about processes or agent tasks another window keep
   expect(asked).toHaveLength(0);
 });
 
+it("counts untitled buffers when leaving a project another window keeps open (fork)", async () => {
+  const service = await import("@/workbench/contributions");
+  const { confirmLeave } = await import("../closeGuard");
+  const spy = vi.spyOn(service, "maybeEditorService").mockReturnValue({
+    dirtyDocumentIds: () => [7],
+    untitledDirtyDocumentIds: () => [7],
+    saveAll: vi.fn(async () => {}),
+  } as never);
+  try {
+    // Only the project's last window carries its drafts away: this one would leave them behind.
+    const shared = deps([{ button: "cancel", checked: false }]);
+    shared.d.projectShared = vi.fn(async () => true);
+    await expect(confirmLeave(shared.d, "openidea", true)).resolves.toBe(false);
+    expect(shared.asked[0]?.body).toContain("1");
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 it("counts untitled buffers only when leaving for Welcome, and stays when one isn't saved", async () => {
   const service = await import("@/workbench/contributions");
   const { confirmLeave } = await import("../closeGuard");
