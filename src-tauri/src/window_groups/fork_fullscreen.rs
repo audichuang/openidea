@@ -55,13 +55,23 @@ pub(super) async fn before_grouping(
     let Some(main) = app.get_webview_window(caller) else { return enter };
     // `create_main_window` may have just started the fullscreen `main` reopened in.
     wait_transition(&main).await;
-    let grouped = groups.iter().any(|g| g.members.iter().any(|m| m == caller));
-    // `main-window-fullscreen.json` is `main`'s state at quit, whatever project it showed then.
-    let alone = (!grouped).then(|| saved_state(restored, saved_fullscreen, caller)).flatten();
-    if alone == Some(true) && !in_fullscreen(&main) {
+    let grouped = groups.iter().find(|g| g.members.iter().any(|m| m == caller));
+    let was_fullscreen = in_fullscreen(&main);
+    // A `main` the saved session doesn't list keeps its own state for the group it joins.
+    if let Some(group) = grouped.filter(|_| was_fullscreen && saved_state(restored, saved_fullscreen, caller).is_none())
+        && !enter.contains(&group.selected)
+    {
+        enter.push(group.selected.clone());
+    }
+    let grouped = grouped.is_some();
+    // `main-window-fullscreen.json` is `main`'s state at quit, whatever project it showed then. Only
+    // macOS saves every entry's state at quit (`save_before_quit`); elsewhere the flag can be stale.
+    let alone =
+        (cfg!(target_os = "macos") && !grouped).then(|| saved_state(restored, saved_fullscreen, caller)).flatten();
+    if alone == Some(true) && !was_fullscreen {
         enter.push(caller.to_owned());
     }
-    if (grouped || alone == Some(false)) && in_fullscreen(&main) {
+    if (grouped || alone == Some(false)) && was_fullscreen {
         if let Err(e) = main.set_fullscreen(false) {
             tracing::warn!("cannot reopen a window group out of full screen: {e}");
         }
@@ -92,6 +102,22 @@ fn enter_fullscreen(
         .iter()
         .filter(|g| if g.members.iter().any(|m| m == caller) { saved(caller) } else { saved(&g.selected) })
         .map(|g| g.selected.clone())
+        .collect()
+}
+
+/// `restored` without the windows closed while `before_grouping` waited.
+pub(super) fn still_open(
+    app: &AppHandle,
+    restored: Vec<(Vec<String>, Option<String>)>,
+) -> Vec<(Vec<String>, Option<String>)> {
+    restored
+        .into_iter()
+        .map(|(labels, selected)| {
+            let labels: Vec<_> = labels.into_iter().filter(|l| app.get_webview_window(l).is_some()).collect();
+            let selected = selected.filter(|s| labels.contains(s));
+            (labels, selected)
+        })
+        .filter(|(labels, _)| !labels.is_empty())
         .collect()
 }
 

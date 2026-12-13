@@ -883,8 +883,14 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
         }
     }
     let merge_all = open_in_tab_enabled(app);
-    let enter = fork_fullscreen::before_grouping(app, caller, &restored, &fullscreen, merge_all).await;
-    for group in ide_workspace::window_groups::plan_restore(&restored, caller, merge_all) {
+    // fork: `main` on Welcome joins no restored group; the first restored window anchors the plan.
+    let anchor = match root {
+        Some(_) => caller.to_owned(),
+        None => restored.first().and_then(|(l, s)| s.clone().or_else(|| l.first().cloned())).unwrap_or_default(),
+    };
+    let enter = fork_fullscreen::before_grouping(app, &anchor, &restored, &fullscreen, merge_all).await;
+    let restored = fork_fullscreen::still_open(app, restored);
+    for group in ide_workspace::window_groups::plan_restore(&restored, &anchor, merge_all) {
         state.groups.lock().merge(group.members, &group.selected)?;
         select(app, &group.selected, &group.selected)?;
     }
