@@ -72,6 +72,8 @@ export interface CommitState extends CommitAuthorDetails {
   excludedStagedRepos: ReadonlySet<string>;
   /** The changelist the Commit Changes dialog shows and commits (its Changelist chooser); null outside it. */
   dialogList: string | null;
+  /** With the staging area and several repositories: repositories unticked on their row (left out of the commit). */
+  stagingExcludedRoots: ReadonlySet<string>;
   /** Changed blocks left out of the commit (absolute path → `hunkKeys`) of `hunks` files. */
   excludedHunks: Map<string, Set<string>>;
   /** Excluded offsets in partially included blocks (path, hunk key, side). */
@@ -129,6 +131,7 @@ export const useCommit = create<CommitState>(() => ({
   checks: new Map(),
   excludedStagedRepos: new Set(),
   dialogList: null,
+  stagingExcludedRoots: new Set(),
   excludedHunks: new Map(),
   excludedHunkLines: new Map(),
   selection: [],
@@ -155,6 +158,8 @@ export function sameCommitDraft(a: CommitState, b: CommitState): boolean {
     a.amendTarget === b.amendTarget &&
     a.checks === b.checks &&
     a.excludedStagedRepos === b.excludedStagedRepos &&
+    a.dialogList === b.dialogList &&
+    a.stagingExcludedRoots === b.stagingExcludedRoots &&
     a.groupByRepo === b.groupByRepo &&
     a.excludedHunks === b.excludedHunks &&
     a.excludedHunkLines === b.excludedHunkLines &&
@@ -189,6 +194,14 @@ export function setGroupByDir(v: boolean) {
   } catch {
     // ignore
   }
+}
+
+/** Ticks or unticks a repository for the next commit (staging area, several repositories). */
+export function setStagingRootIncluded(root: string, included: boolean) {
+  const next = new Set(useCommit.getState().stagingExcludedRoots);
+  if (included) next.delete(root);
+  else next.add(root);
+  useCommit.setState({ stagingExcludedRoots: next });
 }
 
 export function setGroupByStaging(v: boolean) {
@@ -777,6 +790,7 @@ export function installCommitMessages(): () => void {
         fixupTarget: null,
         checks,
         excludedStagedRepos: new Set(),
+        stagingExcludedRoots: new Set(),
         excludedHunks: new Map(),
         excludedHunkLines: new Map(),
         selection: [],
