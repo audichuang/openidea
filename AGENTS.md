@@ -1,9 +1,12 @@
-# OpenIDEA — contributor guide
+# OpenIDEA (personal fork) — agent guide
 
-Rust + Tauri 2 desktop IDE with full-featured, multi-language code intelligence.
-Visual style: rounded content islands on a grey frame, low-contrast greys, one cool accent;
-Islands Light is the default theme. `src/styles/tokens.css` is the source of truth for colours
-and metrics; `DESIGN.md` and `PRODUCT.md` describe the design system and who the product is for.
+Rust + Tauri 2 desktop IDE with full-featured, multi-language code intelligence. This is the user's fork
+(`audichuang/openidea`, remote `fork`) of `l0ng-ai/openidea` (remote `origin`). Read `FORK.md` before changing a
+fork feature or anything ClipCode touches (platform scope: macOS, Windows and Linux; a ClipCode format change
+goes to the user), and before rebasing, merging into `develop`, or releasing.
+
+Visual style: dark, low-contrast greys, one cool accent (`src/styles/tokens.css` is the source of truth for
+colours and metrics).
 
 ## Layout
 
@@ -19,17 +22,10 @@ and metrics; `DESIGN.md` and `PRODUCT.md` describe the design system and who the
   overlays, editor kinds) and cross-feature services (editor, tool windows, notifications).
 - `src/ui/` — design-system primitives. `src/features/<name>/` — one feature each,
   exporting `activate()` registered in `src/features/index.ts`.
-- `languages/<id>.toml` — language definitions (detection, comments, LSP, DAP).
 - `crates/ide-host` — the `openidea-server` binary for remote development and the
   `openidea-plugin` CLI (plugin starter templates live in its `templates.rs`).
-- `wit/` — plugin interface definitions; `plugins/` — sample and bundled plugins.
-  Plugin docs: `plugins/README.md`, `plugins/themes.md`.
-- `java/` — JDT LS extension bundles (`java-usages`, `kotlin-bridge`) and the patched
-  Lombok agent, embedded into the app by `ide-sdk` / `ide-tools`.
-- `e2e/` — Playwright UI tests (`pnpm e2e`). `evals/` — code-intelligence evals (`pnpm eval`).
-  `fixtures/` — sample projects per language for manual and automated testing.
-- `docs/` — the Mintlify documentation site (`docs.json` navigation, `en/` and `zh/` pages);
-  preview with `npx mint dev` in `docs/`.
+- `wit/` — plugin interface definitions; `plugins/` — sample and bundled plugins
+  (`plugins/README.md`, `plugins/themes.md`).
 
 ## Rules
 
@@ -52,148 +48,67 @@ and metrics; `DESIGN.md` and `PRODUCT.md` describe the design system and who the
   `src/platform/locales/text/en.json` and `zh.json` (`textCatalog.test.ts` enforces it).
   Other locales may lack entries; their UI shows the English text until a translator adds it.
 - Keep comments sparse and purposeful; match surrounding style.
-- New regular expressions in frontend code must run on WebKit (no lookbehind):
-  `src/platform/webkitCompatibility.test.ts` checks them.
-- For GUI verification, prefer Tauri MCP; use Computer Use only when Tauri MCP is
-  unavailable or cannot cover the required checks.
+- Do not use Impeccable or its related skills in this repository, including globally installed copies.
 
-## UX changes
+## Issues, PRs, branches
 
-A change to what users see or how they interact must look and behave like the rest of the IDE.
+- Cut work branches from `fork/develop` (not `origin/main`), one worktree each:
+  `git worktree add ../openidea-wt/<name> -b <branch> fork/develop`, then `pnpm install` in it. Not the
+  `rebase/` or `ci-base/` prefix. After a rebase moved `develop`, update a branch with `git rebase --onto` as
+  `FORK.md` describes.
+- Pass `-R audichuang/openidea` to every `gh issue` and `gh pr` command. Upstream `l0ng-ai/openidea` is read
+  only: `gh issue view <n> -R l0ng-ai/openidea` is fine, opening issues or PRs there is not (except upstream PRs
+  under the `openidea-upstream-pr` skill). In fork issues, PRs and comments, write an upstream issue
+  or PR inside backticks (`` `l0ng-ai/openidea#<n>` ``), and in commit messages without `#` (`upstream PR <n>`):
+  the fork is public, so a linked reference adds a "referenced" line to the upstream page (#484–#487 on the
+  upstream PR they tracked). Never a closing keyword: `Closes #<n>` would close the fork's own #<n>.
+- Open a fork issue for each change (`gh issue create -R audichuang/openidea`), docs, CI and refactors included,
+  and link it from the PR with `Closes #<n>`, so every change leaves a trail.
+- PRs go into `develop` and follow `.github/pull_request_template.md`: one problem per PR, reproduce first,
+  keep the diff focused, short plain description, and a **How it was verified** section with commands run,
+  results and, when the change alters what users see, before/after screenshots (not for UI removed along
+  with a feature, copy-only or non-visual changes).
+- Merge without asking once Fork CI is green and you, the main-line agent, have reviewed the change and agree
+  with it (the user's call, 2026-12-02); ask the advisor first for anything beyond docs or a small fix. Ask the
+  user only when the change adds or alters a feature or behaviour they have to confirm (a product call,
+  something they need to try), and leave that PR open until they answer (`FORK.md` Red lines; auto-merge is off).
+- The fork has no `planned` or `needs-decision` labels: ask the user about an unclear product call instead.
 
-- `DESIGN.md` (colours, type, layout, components, Do's and Don'ts) and `PRODUCT.md`
-  (users, principles, accessibility) are the reference; `docs/en/contribute/guidelines/ui.mdx`
-  has the code-level rules. Build from `src/ui/` primitives and workbench contributions;
-  don't create a one-off control, colour or spacing when an existing one fits.
-- Check every theme the change touches (at least Islands Light and Islands Dark) and narrow
-  sizes (e.g. the Commit tool window at its default width, a small window). Long translated
-  strings must not break the layout.
-- Everything works from the keyboard; focus is visible and lands somewhere sensible when a
-  popup or dialog closes. Icon-only buttons have an `aria-label` and a tooltip.
-- Follow the conventions users of this kind of IDE already know: the same action keeps the
-  same name, place and shortcut across views. Don't invent a new pattern for an existing one.
-- Agent and MCP features follow good agent-tool practice: restrained, predictable, reversible.
-- Restructuring a page layout or navigation, or changing a default behaviour, needs a
-  maintainer's decision first: ask in the issue and label it `needs-decision`.
-- The Impeccable design skills may be used for design critique and polish; they read
-  `DESIGN.md`, `PRODUCT.md` and `.impeccable/`. A detector exception goes in
-  `.impeccable/config.json` with a reason.
+## Checks
 
-## Issues & PRs
+Run what Fork CI runs for the parts you touched before opening a PR:
 
-Follow `CONTRIBUTING.md` and `.github/pull_request_template.md`: one problem per PR
-(`Closes #<n>` when it resolves an issue), reproduce first, keep the diff focused, short plain
-description. Unclear product decisions → `needs-decision` and stop.
+- Frontend: `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm knip`, `pnpm test`, `pnpm build`,
+  and `pnpm e2e` for UI flows. Run a subset with `pnpm vitest run <path>`: `pnpm test -- <path>` ignores the
+  filter and runs the whole suite (several minutes).
+- Local Playwright reuses whatever already answers on its port (1450, `reuseExistingServer` outside CI), which
+  can be another worktree's Vite: set `OPENIDEA_E2E_PORT` to a free port per worktree. A log without
+  `[WebServer]` lines tested someone else's server.
+- Rust: where the machine's own agent rules say where to run Cargo or how to handle its build output, follow
+  them instead of any Cargo advice in a skill. On the Mac mini: `rust-remote fmt --all --check`,
+  `rust-remote clippy --workspace --all-targets -- -D warnings`, and
+  `rust-remote nextest run --workspace --profile ubuntu-remote` (`FORK.md` Merge gate). `cargo fmt --all`
+  rewrites files and `rust-remote` brings back only `Cargo.lock` and `--pull` paths, so run it locally
+  (`PATH="$HOME/.cargo/bin:$PATH" cargo fmt --all`). Run clippy once before committing, not while iterating.
+- After changing IPC types, regenerate and commit `src/bindings.ts`; CI fails if it differs.
+- macOS-only code (`cfg(target_os = "macos")`) is invisible to a plain remote check. Crates without Objective-C
+  build scripts check remotely with `--target aarch64-apple-darwin` (`ide-clip` does); `openidea` does not
+  (`objc2-exception-helper` needs Apple's `cc`), so `src-tauri`'s macOS code first compiles in Fork CI's macOS
+  job or `pnpm dev:app`. A local `cargo check -p openidea` at every macOS stop of a rebase needs the user's OK.
+- Node: 22.x, at least 22.22.2.
 
-Every PR carries evidence a reviewer can accept without re-running everything, in
-**How it was verified**. It must come from the final version of the branch:
+## Running and verifying the app
 
-| Change                                          | Evidence                                                                                                                               |
-| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| Bug fix                                         | A test that fails before the fix and passes after, or exact reproduction steps with before/after result                                |
-| Visible UI                                      | Before/after screenshots at the same state and window size; each theme the change touches                                              |
-| Interaction (multi-step, drag, keyboard, focus) | A short recording or numbered screenshots                                                                                              |
-| Code intelligence / language support            | The fixture used and `language_smoke` output; `pnpm eval` numbers for Java                                                             |
-| Run / debug                                     | `pnpm smoke smoke/run.test.ts` / `smoke/debug.test.ts -t <language>` output                                                            |
-| Performance                                     | Before/after numbers on the same machine (`pnpm perf`, `pnpm perf:rust` or a stated measurement), plus proof the results are unchanged |
-| Windows / Linux only                            | The platform's CI job, and a screenshot or log from a real machine                                                                     |
-| Backend / IPC                                   | Test output; regenerated `src/bindings.ts` when types changed                                                                          |
-| Remote development                              | The flow against a real `openidea-server` host                                                                                         |
-| Plugin API / `wit/`                             | `plugins/build.sh` run and `dist/` committed; a sample plugin using the change                                                         |
-| Settings / persisted data                       | Behaviour when starting from data written by the previous version                                                                      |
-| Copy, docs, refactor                            | The commands run; "No visible change" when nothing users see changed                                                                   |
-
-Attach screenshots and recordings to the PR description; never commit them. The `pr` skill
-has the full checklist.
-
-## Skills
-
-Shared agent skills live in `.agents/skills/` (`.claude/skills/` links to them):
-`pr` prepares a pull request — checks to run, evidence for the kind of change, description;
-`verify` drives the running app through Tauri MCP and captures screenshot evidence.
-
-## Commands
-
-- Optional: `mise install` provisions the contributor toolchain; `mise tasks` lists the task aliases.
-  See [Development setup](docs/en/contribute/setup.mdx). The direct commands below still work without mise.
-- `pnpm tauri dev` — run the app with worktree isolation. Use Node 22.22.2 or later on the 22.x line.
-  `pnpm dev:app` also enables the global Tauri API. `pnpm dev:status` reports
-  this worktree's running MCP bridges and actual ports.
-- `pnpm build` — typecheck + bundle frontend.
-- `pnpm dogfood:local [--build-only]` (or `mise run dogfood:local`) — build and locally install the grey-icon dogfood desktop app sharing release settings and data.
-- `pnpm dogfood:remote <remote_name> [--restart | --no-restart] [--clean]` (or `mise run dogfood:remote <remote_name>`) — sync backend sources to a host from **Tools › SSH Configurations**, build `openidea-server`, and stage it for Remote Development.
-- `pnpm dogfood:servers [all | x86_64 | aarch64]` (or `mise run dogfood:servers ...`) — cross-build and locally stage Linux `openidea-server` binaries with Zig.
-- `pnpm dogfood:all [all | x86_64 | aarch64] [--build-only]` (or `mise run dogfood:all ...`) — run `dogfood:local` and `dogfood:servers` in parallel, without requiring an SSH host;
-  `dogfood:all <remote_name> [--restart | --no-restart]` runs `dogfood:local` and `dogfood:remote <remote_name>` in parallel instead.
-- `cargo nextest run --workspace` (or `cargo test`), `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all`.
-- `cargo test -p ide-host --test language_smoke -- --ignored --exact <language>` — code intelligence
-  on `fixtures/` with that language's real server installed (CI: `Language smoke`, pinned versions).
-- `pnpm smoke smoke/run.test.ts -t <language>` — run and test that language's fixture through the
-  run store and a real `openidea-server` (build it first: `cargo build -p ide-host --bin openidea-server`).
-- `pnpm smoke smoke/debug.test.ts -t <language>` — debug that fixture's entry point the same way, with
-  the debugger the IDE installs (on macOS, CodeLLDB and Delve may need Developer Mode:
-  `sudo DevToolsSecurity -enable`).
-- `pnpm test`, `pnpm e2e`, `pnpm lint`, `pnpm format:check`, `pnpm knip`, `pnpm typecheck`,
-  `pnpm gen:bindings`.
-- `pnpm perf` (UI interaction latency / frames / leaks), `pnpm perf:rust` (criterion
-  benches vs budgets). Budgets: `perf/budgets.json`.
-- `pnpm eval [--only <id>] [--runs n] [--save-baseline]` — Java code intelligence (navigation,
-  usages, gutter markers) in the production workbench against a release `openidea-server` and
-  jdtls: time to feedback / first result / complete, results vs `evals/<language>/golden/`.
-  Report: `target/eval/report.json`. Goldens and `evals/budgets.json` are changed by people only.
-  Tool versions: `.github/tool-versions.env` (shared with Language smoke).
-- `pnpm release:prepare <version>` — the release commit's changes: app version everywhere,
-  `Cargo.lock`, and the plugin API snapshot when `wit/` moved to a new version.
-
-## Before opening a PR
-
-Run what CI runs for the parts you touched:
-
-- Rust: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo nextest run --workspace`. After changing IPC types, run `pnpm gen:bindings` and
-  commit `src/bindings.ts`; CI fails if it differs.
-- Frontend: `pnpm typecheck` (vitest does not type-check), `pnpm lint`, `pnpm format:check`,
-  `pnpm knip`, `pnpm test`, `pnpm build`, and every `e2e/` spec of the feature you touched.
-- New text keys: `src/platform/locales/textCatalog.test.ts` and `src/platform/i18n.test.ts`.
-  New or renamed tokens: `pnpm gen:theme-docs`.
-- Changed a `pub fn` signature in a crate: run that crate's whole `cargo test`, not one test.
-- UI or runtime behaviour: verify in the running app (`.agents/skills/verify`) and collect
-  the evidence above (`.agents/skills/pr`).
-
-## Pitfalls
-
-- Run a subset of frontend tests with `pnpm vitest run <path>`. `pnpm test -- <path>` ignores
-  the filter and runs the whole suite, which takes several minutes.
-- Don't run clippy while iterating: `pnpm tauri dev` compiles anyway. Run
-  `cargo fmt --all` + `cargo clippy -p <crate> --all-targets -- -D warnings` once, right
-  before committing. A cold build cache can take around 5 minutes. Run long checks one at
-  a time, not chained in one shell call that may hit the 10-minute tool timeout.
-- `pnpm tauri dev` does a full debug build. Clippy only checks the code, so a passing clippy
-  doesn't make the first launch fast.
-
-## Parallel worktrees
-
-Several worktrees can be developed and run side by side.
-
-- Create one per task: `git worktree add ../<name> -b <branch> origin/main`, then
-  `pnpm install` in it.
-- Launch with `pnpm tauri dev` / `pnpm dev:app`, not the raw `pnpm exec tauri dev` CLI. The
-  wrapper starts Vite on a worktree-derived port (advancing if occupied), passes its actual
-  URL to Tauri, and reports an existing launcher instead of starting another for the same
-  worktree. HMR uses the Vite port.
-- Debug app identity, data, settings, logs and single-instance scope follow the canonical
-  worktree path captured at build time, independent of launch cwd. Launching the same debug
-  binary again focuses its existing instance and forwards its path argument. Different
-  worktrees and the installed release can coexist. `--release` uses normal release identity
-  and bypasses the development wrapper.
-- MCP bridge ports are dynamic (9223–9322). Use `pnpm dev:status`, connect to the reported
-  port, verify identifier/cwd, and pass `appIdentifier: <port>` explicitly. Do not assume the
-  default MCP session belongs to this worktree.
-- Keep each worktree's Cargo output directory separate; do not point `CARGO_TARGET_DIR` or
-  `target` symlinks at a shared directory.
-- Each worktree's first build is cold (several minutes) and `cargo build` output takes
-  around 9 GB; tests, clippy and incremental builds add more. Avoid running several heavy builds on one machine at the same time.
-- Stop only processes started for the current worktree/session. Never use broad
-  process-name kills such as `pkill openidea`.
-- When done: stop that worktree's app and dev session, delete its build output, then
-  `git worktree remove ../<name>`.
+- Launch with `pnpm tauri dev` / `pnpm dev:app` (the latter also enables the global Tauri API), not the raw
+  `pnpm exec tauri dev` CLI. The wrapper gives each worktree its own Vite port, app identity, data, settings,
+  logs and single-instance scope, so worktrees and the installed release coexist; it reports an existing
+  launcher instead of starting a second one for the same worktree.
+- MCP bridge ports are dynamic (9223–9322). Use `pnpm dev:status`, connect to the reported port, verify
+  identifier/cwd, and pass `appIdentifier: <port>` explicitly. Do not assume the default MCP session belongs
+  to this worktree.
+- Prove UI or runtime behaviour with the `fork-verify` skill, also wherever a skill or tool says `verify` or
+  `/verify`. A Tauri MCP event is not proof for ⌘V or other native-menu shortcuts, native menus, real clicks,
+  hover, drags or AppKit chrome: those need the real OS input fork-verify describes (osascript/cliclick on the
+  dev process).
+- Stop only processes started for the current worktree/session. Never use broad process-name kills such as
+  `pkill openidea`. When a worktree is done, stop its app and clean up per the machine rules (`wt-done`).
