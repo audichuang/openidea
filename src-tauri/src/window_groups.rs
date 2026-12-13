@@ -942,7 +942,7 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
     }
     let state = app.state::<WindowsState>();
     let host = app.state::<AppState>();
-    let project = host.opened_project(caller);
+    let project = host.project(caller).ok().filter(|p| !p.light);
     let reopen = match &project {
         Some(project) => project.settings.effective().general.reopen_last_project,
         None => host.global_settings.effective().general.reopen_last_project,
