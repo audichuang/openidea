@@ -1,7 +1,7 @@
 ---
 name: fork-verify
 description: >-
-  Proves any OpenIDEA change in the running app in this fork (macOS); use it wherever a skill or tool says `verify` or `/verify`. Tauri MCP (`mcp__tauri__*`) drives and asserts everything inside the webview; real OS input that synthetic events cannot reach (⌘V and other native-menu shortcuts, real clicks, hover, drags, native menus and dialogs) goes through osascript and cliclick against the same `pnpm dev:app` process, with screencapture for pixels and AppKit chrome (project window tabs, fullscreen). lcu is not needed for the dev build. Lists Tauri MCP pitfalls on this app and the fork feature map (`features/`: Annotate, window tabs, incoming check, clipboard paste, themes, Git Graph, Git performance on a large repo, all-in-one diff scrolling).
+  Proves any OpenIDEA change in the running app in this fork (macOS); use it wherever a skill or tool says `verify` or `/verify`. Tauri MCP (`mcp__tauri__*`) drives and asserts everything inside the webview; real OS input that synthetic events cannot reach (⌘V and other native-menu shortcuts, real clicks, hover, drags, native menus and dialogs) goes through Computer Use (lcu in Claude Code, Computer Use in the Codex app) on the dev app started inside an .app runner, or through osascript and cliclick in a session without Computer Use, with screencapture for pixels and AppKit chrome (project window tabs, fullscreen). Lists Tauri MCP pitfalls on this app and the fork feature map (`features/`: Annotate, window tabs, incoming check, clipboard paste, themes, Git Graph, Git performance on a large repo, all-in-one diff scrolling).
 ---
 
 # Verify OpenIDEA in the real app (fork, macOS)
@@ -13,13 +13,13 @@ Covers launching and driving the dev app through Tauri MCP, when synthetic Tauri
 1. **Pick a path for every case before launching.** List what the change touches and look each item up in the split table below. Webview-only cases use Tauri MCP; anything that starts in AppKit (native-menu shortcuts, native menus, real mouse, window chrome) uses real OS input. A case with no path is unverified, not passed. A change to a shared component (its CSS, or a component several views embed) is one case per host: list the hosts with `rg` and open each, hosts whose height is not fixed (dialogs) included. A diff layout fix measured only in the Git Graph PR view collapsed the diff dialog to 0 px (2026-11-12).
 2. **Launch and connect** (Launch, Doctor): `pnpm dev:app` with `~/.cargo/bin` on `PATH`, wait for `pnpm dev:status`, then `driver_session start` on the reported port. Take window labels from `pnpm dev:status`, not `manage_window list`, and pass `appIdentifier` and `windowId` on every call. Reuse a running app only if it was built after your last Rust change.
 3. **Set up through Tauri MCP.** The app reopens the last projects on launch; open your own fixture with the `openProjectInWindow` recipe, trust it, and note any setting you change so you can restore it.
-4. **Act like a user.** Before the first real OS input or new window, check for another worktree's dev app (Launch). For AppKit cases, `manage_window focus` the window, then send osascript or cliclick to this worktree's pid. Clipboard cases start with a fresh `pbcopy` sentinel from outside the app.
+4. **Act like a user.** Before the first real OS input or new window, check for another worktree's dev app (Launch). For AppKit cases, `manage_window focus` the window, then act through Computer Use on this worktree's app, or send osascript or cliclick to its pid when the session has no Computer Use ("Computer Use on the dev app"). Clipboard cases start with a fresh `pbcopy` sentinel from outside the app.
 5. **Assert on the result, not the action.** "Pressed key" or "Clicked" from a Tauri MCP tool proves nothing: read the document text, DOM or files through Tauri MCP. For system-level results (permission bubbles, dialogs, AppKit chrome) take `screencapture -x` and look at it.
 6. **Record and clean up** (Evidence, Cleanup).
 
 Before reporting PASS, check:
 
-- Every AppKit-path case was driven with osascript or cliclick. A Tauri MCP ⌘V reports success and pastes nothing.
+- Every AppKit-path case was driven with real OS input (Computer Use, osascript or cliclick). A Tauri MCP ⌘V reports success and pastes nothing.
 - Clipboard proof used a sentinel copied from outside OpenIDEA.
 - A `screencapture` was checked for a WebKit permission bubble or an unexpected dialog; Tauri MCP screenshots never show them.
 - The running binary was built after the last Rust change.
@@ -28,15 +28,17 @@ Before reporting PASS, check:
 
 The pitfalls behind these rules are listed in "Tauri MCP on this app"; read them before the first call.
 
-## The split: Tauri MCP for the webview, osascript/cliclick for real OS input
+## The split: Tauri MCP for the webview, real OS input for AppKit
 
 ```text
             ┌───────── one `pnpm dev:app` process ─────────┐
  Tauri MCP ─┤ webview: DOM, CSS, app state, webview menus, │
  (synthetic)│ dialogs, editor text, window screenshots     │
             ├──────────────────────────────────────────────┤
- osascript ─┤ macOS: real keystrokes, native menu bar and  │
- cliclick   │ dialogs, window focus, real clicks and drags │
+ Computer  ─┤ macOS: real keystrokes, native menu bar and  │
+ Use, or    │ dialogs, window focus, real clicks and drags │
+ osascript/ │ (Computer Use needs the .app runner)         │
+ cliclick   │                                              │
             ├──────────────────────────────────────────────┤
  screencap. │ pixels: AppKit chrome, permission bubbles    │
             └──────────────────────────────────────────────┘
@@ -44,14 +46,15 @@ The pitfalls behind these rules are listed in "Tauri MCP on this app"; read them
 
 Tauri MCP events are synthetic (`isTrusted === false`, `event.detail === 0`) and never pass through AppKit. That is enough when a webview handler is the code under test, and not enough when the path starts in AppKit. Measured 2026-11-04 on the same editor:
 
-| Test                                                                                   | Result                                                                                                              |
-| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Tauri MCP `webview_keyboard press v modifiers=[Meta]` with a sentinel on the clipboard | Nothing pasted. ⌘V is the native Edit → Paste menu item (`src-tauri/src/menu.rs`), which a DOM event never reaches. |
-| `osascript` `keystroke "v" using command down` to the `pnpm dev:app` process           | Sentinel pasted, no WebKit "Paste" bubble (`screencapture`).                                                        |
-| `cliclick c:x,y` on a project tab, coordinates from Tauri MCP                          | Real click switched the focused window (`pnpm dev:status`).                                                         |
-| Tauri MCP click vs `cliclick c:x,y` on the same Project tree row                       | MCP: `isTrusted` false, `detail` 0, no `pointerdown`. cliclick: `isTrusted` true, `detail` 1, `pointerdown` fired.  |
-| Tauri MCP `webview_screenshot` vs `screencapture -x`                                   | MCP shows the webview only; system dialogs, notifications and the menu bar appear only in `screencapture`.          |
-| lcu `getApp` with the dev bundle id or the binary path                                 | `Invalid app`: lcu cannot attach to the plain `pnpm dev:app` process.                                               |
+| Test                                                                                          | Result                                                                                                              |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Tauri MCP `webview_keyboard press v modifiers=[Meta]` with a sentinel on the clipboard        | Nothing pasted. ⌘V is the native Edit → Paste menu item (`src-tauri/src/menu.rs`), which a DOM event never reaches. |
+| `osascript` `keystroke "v" using command down` to the `pnpm dev:app` process                  | Sentinel pasted, no WebKit "Paste" bubble (`screencapture`).                                                        |
+| `cliclick c:x,y` on a project tab, coordinates from Tauri MCP                                 | Real click switched the focused window (`pnpm dev:status`).                                                         |
+| Tauri MCP click vs `cliclick c:x,y` on the same Project tree row                              | MCP: `isTrusted` false, `detail` 0, no `pointerdown`. cliclick: `isTrusted` true, `detail` 1, `pointerdown` fired.  |
+| Tauri MCP `webview_screenshot` vs `screencapture -x`                                          | MCP shows the webview only; system dialogs, notifications and the menu bar appear only in `screencapture`.          |
+| lcu `getApp` with the dev bundle id or the binary path                                        | `Invalid app`: lcu cannot attach to the plain `pnpm dev:app` process.                                               |
+| lcu `getApp(<identifier>)` on `pnpm dev:app` started with `app-bundle-runner.sh` (2026-12-13) | Attached; a real click switched the Welcome tab and the native Edit menu's items were readable from the AX tree.    |
 
 | Situation                                                                             | Use                                                                                                 |
 | ------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -62,7 +65,23 @@ Tauri MCP events are synthetic (`isTrusted === false`, `event.detail === 0`) and
 
 Do not accept a Tauri MCP event as proof for rows 2–3.
 
-**lcu is not needed for the dev build.** It reaches a debug process only through a hand-made `.app` wrapper (signing, its own Vite), and everything it added here, osascript and cliclick do on the plain `pnpm dev:app` process. Reach for lcu only outside this skill's scope: the installed release (no bridge) or a side-by-side IntelliJ check, and even there osascript + screencapture usually suffice.
+### Computer Use on the dev app
+
+lcu (Claude Code) and Computer Use (Codex app) attach only to a bundled app, so start `pnpm dev:app` with the runner, which copies the binary into `target/debug/openidea.app` (bundle id = the worktree identifier) and runs it there; Vite, the bridge and `pgrep -f "^<worktree>/target/debug/openidea"` work as before:
+
+```bash
+export PATH="$HOME/.cargo/bin:$PATH"
+env CARGO_PROFILE_DEV_DEBUG=0 \
+  "CARGO_TARGET_$(rustc -vV | sed -n 's/^host: //p' | tr a-z- A-Z_)_RUNNER=$PWD/.agents/skills/fork-verify/scripts/app-bundle-runner.sh" \
+  pnpm dev:app > "$S/dev.log" 2>&1   # run_in_background
+```
+
+Then `getApp("<identifier from pnpm dev:status>")`, never `"OpenIDEA"` (the installed release). Element indices change after every action: read the AX state again before the next click.
+
+- **When to use which.** A session with Computer Use uses it for every real-input case, and keeps the bridge for setup and assertions. A session without it (subagents, `codex exec`, the Orca bot's review workers, profiles without lcu) uses the osascript/cliclick recipes below; both count as real input.
+- **First attach asks the user.** lcu showed an approval prompt the first time it attached to a worktree's app (2026-12-13). An unattended session cannot answer it: use osascript/cliclick there.
+- Set the runner only on the `pnpm dev:app` command, never in `.cargo/config.toml`: Cargo applies it to `cargo test` and nextest too.
+- No `codesign` needed: the linker's ad-hoc signature was enough (2026-12-13). Inside the bundle `resourceDir()` answers "unknown path"; only the bundled plugin catalog reads it, and the dev build has none.
 
 ### Real input recipes
 
@@ -85,11 +104,11 @@ guard_input && cliclick m:X,Y          # hover
 - **Bring the target window forward first**: `manage_window action=focus windowId=project-N`. A window in a tab group, or on another Space (fullscreen), is invisible to System Events until then; only the selected tab of a group is an AX window.
 - **Coordinates**: screen point = window origin (from `osascript ... position`) + the element's CSS rect center (from `webview_find_element` or `getBoundingClientRect`). The webview fills the window (`titleBarStyle: Overlay`; the native `NSToolbar` from `src-tauri/src/titlebar.rs` is empty and only places the traffic lights), so no title-bar offset; recheck it once in windowed mode. In fullscreen keep the pointer off the top edge: there the menu bar slides down over the page toolbar and tab row, and a click or capture lands on it. Upstream's `titlebar.rs` hides the native toolbar for the whole fullscreen stay and makes the `NSToolbarFullScreenWindow` strip transparent, so a native toolbar covering the page (the old fork's `AutoHideToolbar`) is a regression to look for, not expected.
 - Before a paste test, put a fresh sentinel on the clipboard (`printf 'SENTINEL-%s' $RANDOM | pbcopy`) and read the result through Tauri MCP. Copying inside OpenIDEA hides clipboard bugs.
-- `osascript`/`cliclick` drive the real screen: say so to the user first, and don't touch other apps' dialogs (e.g. a "claude wants to control Codex Computer Use" prompt): leave them for the user.
+- Computer Use, `osascript` and `cliclick` drive the real screen: say so to the user first, and don't touch other apps' dialogs (e.g. a "claude wants to control Codex Computer Use" prompt): leave them for the user.
 
 ## Tauri MCP on this app
 
-Registered on this Mac at local scope (2026-11-04):
+Registered at local scope for this repo in the Claude profiles that work on it (MacBook Pro `~/.claude`; Mac mini `~/.claude`, `~/.claude-ethan`, `~/.claude-la`; 2026-12-13); worktrees, Orca's included, use the main checkout's entry. For a new profile, from the main checkout:
 
 ```bash
 claude mcp add tauri --scope local -- npx -y @hypothesi/tauri-mcp-server@0.13
@@ -173,7 +192,7 @@ Shell state does not carry over between Bash calls: start every call that uses `
 
 - Window frames: `osascript -e 'tell application "System Events" to tell (first process whose unix id is <pid>) to get {position, size} of windows'`. Fullscreen should equal the screen (minus the notch safe area on notched displays).
 - Pixels: `screencapture -x <evidence dir>/after-1.png`. Drags: `cliclick dd:x,y dm:x,y du:x,y` in screen points.
-- Run against the `pnpm dev:app` process itself. A plain `cargo build` binary lacks `devUrl` (blank window), and copying the binary into a `.app` needs `codesign --force --sign -` (else POSIX 162) plus your own Vite; past wrappers cost more time than they saved.
+- Run against the `pnpm dev:app` process itself (with or without the `.app` runner). A plain `cargo build` binary lacks `devUrl` (blank window). Earlier hand-made wrappers around such a binary needed `codesign --force --sign -` (else POSIX 162) and their own Vite; the runner avoids both because `pnpm dev:app` still starts it.
 - AppKit view trees: lldb attach hangs (Developer mode off). Temporarily `eprintln!` `_subtreeDescription` behind an env var; remove before committing.
 - AppKit chrome (`hide_tab_bar`, which hides the tab bar's accessory view after each group change, and the fullscreen strip `conceal` and the page-drawn traffic lights in `titlebar.rs`) can only be judged live: AppKit re-applies state on its run loop. Recheck after a resize, a tab switch, a new tab, entering and leaving fullscreen.
 - When something looks broken, `git stash` and check the baseline before blaming your change.
