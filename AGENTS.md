@@ -121,6 +121,8 @@ Run what Fork CI runs for the parts you touched before opening a PR:
   `/verify`. A Tauri MCP event is not proof for ⌘V or other native-menu shortcuts, native menus, real clicks,
   hover, drags or AppKit chrome: those need the real OS input fork-verify describes: Computer Use (lcu in
   Claude Code, Computer Use in the Codex app) on the dev app started with its `.app` runner, or
-  osascript/cliclick in a session without it.
+  osascript/cliclick in a session without it or with nobody to answer its first-attach approval (Orca bot and
+  `pick-claude-account` workers, `codex exec`). Codex has no Tauri MCP: it reaches the webview through
+  fork-verify's `bridge-js.mjs`.
 - Stop only processes started for the current worktree/session. Never use broad process-name kills such as
   `pkill openidea`. When a worktree is done, stop its app and clean up per the machine rules (`wt-done`).
