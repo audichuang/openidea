@@ -81,6 +81,7 @@ Then `getApp("<identifier from pnpm dev:status>")`, never `"OpenIDEA"` (the inst
 - **When to use which.** A session with Computer Use uses it for every real-input case, and keeps the bridge for setup and assertions. A session without it, or with nobody watching, uses the osascript/cliclick recipes below: subagents, `codex exec`, and every Orca bot or `pick-claude-account` worker (their profiles have lcu, but no one answers its approval); both count as real input.
 - **First attach asks the user, per worktree.** lcu stores approvals by bundle id and the runner's id is per worktree, so each new worktree asks once. Nobody answering means `getApp` waits indefinitely (lcu's approval timeout is 2^31-1 ms), and pre-approving with `lcu apps allow <.app>` needs the owner's Touch ID or password (Mac mini, 2026-12-13).
 - Set the runner only on the `pnpm dev:app` command, never in `.cargo/config.toml`: Cargo applies it to `cargo test` and nextest too.
+- A worktree cut from `origin/main` (upstream PRs) has no copy of the runner: point the variable at the main checkout's. The runner takes the identifier from the worktree it runs in.
 - No `codesign` needed: the linker's ad-hoc signature was enough (2026-12-13). Inside the bundle `resourceDir()` answers "unknown path"; only the bundled plugin catalog reads it, and the dev build has none.
 
 ### Real input recipes
