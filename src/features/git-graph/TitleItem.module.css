@@ -1,0 +1,13 @@
+.titleButton {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+}
+
+/* Upstream's toolbar gaps (l0ng-ai/openidea#7829) leave no room for this extra button this narrow;
+   Git Graph stays reachable from Search Everywhere. */
+@media (max-width: 480px) {
+  .titleButton {
+    display: none;
+  }
+}
