@@ -1,5 +1,6 @@
 /** Update Project and Push dialogs. */
 import { useEffect, useMemo, useState } from "react";
+import { ForkPushSelect, forkInitialPushChecked } from "./forkPushSelect";
 import type {
   Branch,
   BranchInfo,
@@ -44,7 +45,7 @@ import { PushChanges, pushChangesKey } from "./PushChanges";
 import { PushCheckStatus } from "./PushCheckStatus";
 import { PushTagOptions, projectPushStorageKey, usePushTagOptions } from "./PushTagOptions";
 import { RepoColor } from "./RepoColor";
-import { PushReview, usePushDiff } from "./PushDiff";
+import { MULTI_REPO_SIDES, PushReview, usePushDiff } from "./PushDiff";
 import {
   PushInspectionBanner,
   pushesCurrentUpstream,
@@ -404,13 +405,15 @@ function RefreshedPushDialog({
       alive = false;
     };
   }, [refreshed, project, onClose]);
+  const isMulti = () =>
+    repositories ? repositories.length > 1 : useVcs.getState().roots.length > 1 && !target.branch && !target.revision;
   if (!ready)
     return (
       <Dialog
         open
         title="Push Commits"
         onClose={onClose}
-        width={PUSH_DIALOG_WIDTH}
+        width={isMulti() ? MULTI_PUSH_DIALOG_WIDTH : PUSH_DIALOG_WIDTH}
         minWidth={PUSH_DIALOG_MIN_WIDTH}
         minHeight={340}
         maxHeight={PUSH_DIALOG_MAX_HEIGHT}
@@ -426,10 +429,7 @@ function RefreshedPushDialog({
       </Dialog>
     );
   // Read after the refresh: the repositories and branches are the ones it found.
-  const multi = repositories
-    ? repositories.length > 1
-    : useVcs.getState().roots.length > 1 && !target.branch && !target.revision;
-  return multi ? (
+  return isMulti() ? (
     <MultiPushDialog
       only={target.review ? undefined : repo}
       repositories={repositories}
@@ -485,6 +485,8 @@ interface PushNode {
 
 const PUSH_DIALOG_MAX_HEIGHT = 720;
 const PUSH_DIALOG_WIDTH = 800;
+/** Each repository row names the repository, its branch, the remote and the target branch. */
+const MULTI_PUSH_DIALOG_WIDTH = 1000;
 const PUSH_DIALOG_MIN_WIDTH = 420;
 const EMPTY_PUSH_COMMITS: Commit[] = [];
 
@@ -627,6 +629,9 @@ function MultiPushDialog({
       );
       const list = pushCandidates(loaded);
       setRepos(list);
+      // Fork decision (#224): the fork's first checked set; upstream's below stays behind `forkPushChecked`.
+      const forkChecked = forkInitialPushChecked(list, repositories, only, hasNothingToPush);
+      if (forkChecked) return setChecked(forkChecked);
       // Push all checks what has outgoing commits, plus a new branch of the current repository;
       // Push… from one repository checks it unless it is up to date.
       const current = currentRepo();
@@ -848,7 +853,7 @@ function MultiPushDialog({
       title={only === undefined ? "Push Commits" : tx`Push Commits to ${repoName(only)}`}
       onClose={onClose}
       primaryEnter
-      width={PUSH_DIALOG_WIDTH}
+      width={MULTI_PUSH_DIALOG_WIDTH}
       minWidth={PUSH_DIALOG_MIN_WIDTH}
       minHeight={340}
       maxHeight={PUSH_DIALOG_MAX_HEIGHT}
@@ -896,6 +901,7 @@ function MultiPushDialog({
       <PushReview
         diff={diff}
         onClose={closeDiff}
+        sides={MULTI_REPO_SIDES}
         commits={
           <div
             className={styles.pushTreeWrap}
@@ -908,6 +914,7 @@ function MultiPushDialog({
               toggle(shown.repo.root);
             }}
           >
+            <ForkPushSelect repos={repos} upToDate={hasNothingToPush} onCheck={setChecked} />
             {loadErrors.map(({ root, message }) => (
               <div key={root} className={styles.error} role="alert">
                 <strong>{repoName(root)}</strong> {message}
@@ -1009,7 +1016,7 @@ function MultiPushDialog({
                       />
                       {shownRemoteOf(n.repo) && !n.repo.branch.upstream && !specialTarget(n.repo) && (
                         <span className={styles.pushSourceBranch} title={tx("new remote branch")}>
-                          {tx("new remote branch")}
+                          {tx("New")}
                         </span>
                       )}
                     </span>

@@ -337,7 +337,7 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
         Some("resolved")
     );
     let opened = fake.docs.lock().clone();
-    assert_eq!(opened.len(), 1);
+    assert_eq!(opened.len(), 1, "{opened:?}");
     assert_eq!(opened.values().next().unwrap(), "    sql       ");
     let virtual_uri = opened.keys().next().unwrap().clone();
     assert!(!ide_lsp::uri_to_path(&virtual_uri).unwrap().exists());
