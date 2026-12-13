@@ -1,6 +1,6 @@
 /** Update Project and Push dialogs. */
 import { useEffect, useMemo, useState } from "react";
-import { forkPushChecked } from "./forkPushChecked";
+import { ForkPushSelect, forkInitialPushChecked } from "./forkPushSelect";
 import type {
   Branch,
   BranchInfo,
@@ -461,14 +461,6 @@ const hasNothingToPush = (r: RepoPush) => !!r.branch.upstream && !r.commits.leng
 const sourceLabel = (branch: PushSource) => branch.head ?? branch.headCommit?.slice(0, 8);
 const detachedTitle = (revision: string | null) => (revision ? tx`Detached HEAD at ${revision}` : undefined);
 
-/**
- * Checked by default: nothing, so pushing one of many repositories needs no unchecking (fork
- * decision, #224); with `only` (Push… from one repository's branch menu), that repository.
- */
-export function defaultPushChecked(repos: readonly RepoPush[], only?: string): Set<string> {
-  return new Set(repos.filter((r) => r.root === only).map((r) => r.root));
-}
-
 /** One node of the multi-repository Push tree: a repo group with its outgoing commits. */
 interface PushNode {
   key: string;
@@ -628,20 +620,9 @@ function MultiPushDialog({
       );
       const list = pushCandidates(loaded);
       setRepos(list);
-      // Fork decision (#224): nothing checked up front, Commit and Push included; Push… from one
-      // repository's branch menu (`only`) checks it unless it is up to date, and a branch picked in
-      // several repositories checks those. Upstream's preselection stays behind `forkPushChecked`.
-      if (!forkPushChecked.upstream) {
-        setChecked(
-          repositories
-            ? new Set(list.map((r) => r.root))
-            : defaultPushChecked(
-                list.filter((r) => !hasNothingToPush(r)),
-                only,
-              ),
-        );
-        return;
-      }
+      // Fork decision (#224): the fork's first checked set; upstream's below stays behind `forkPushChecked`.
+      const forkChecked = forkInitialPushChecked(list, repositories, only, hasNothingToPush);
+      if (forkChecked) return setChecked(forkChecked);
       // Push all checks what has outgoing commits, plus a new branch of the current repository;
       // Push… from one repository checks it unless it is up to date.
       const current = currentRepo();
@@ -919,19 +900,7 @@ function MultiPushDialog({
               toggle(shown.repo.root);
             }}
           >
-            {repos && repos.length > 1 && (
-              <div className={styles.pushTreeActions}>
-                <Button
-                  size="small"
-                  onClick={() => setChecked(new Set(repos.filter((r) => !hasNothingToPush(r)).map((r) => r.root)))}
-                >
-                  Select All
-                </Button>
-                <Button size="small" onClick={() => setChecked(new Set())}>
-                  Select None
-                </Button>
-              </div>
-            )}
+            <ForkPushSelect repos={repos} upToDate={hasNothingToPush} onCheck={setChecked} />
             {loadErrors.map(({ root, message }) => (
               <div key={root} className={styles.error} role="alert">
                 <strong>{repoName(root)}</strong> {message}
