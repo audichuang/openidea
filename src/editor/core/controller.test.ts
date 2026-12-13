@@ -12,6 +12,7 @@ import {
 } from "./controller";
 import { createMemoryBackend } from "./backend";
 import * as light from "./openLightweightEditor";
+import { forkDetach } from "./forkDetach";
 import { findTab, initialTabsState } from "./model/tabs";
 import { useDocMeta } from "./model/document";
 import { storeSession } from "./model/session";
@@ -231,6 +232,9 @@ describe("EditorController disk conflict notification", () => {
 
   it("keeps Load Changes from Disk working after the tab moved to another window and came back", async () => {
     const { backend, editor, slot, doc, conflict } = await editedConflict();
+    // fork: the lightweight editor window sits behind forkDetach.lightweight (#397).
+    forkDetach.lightweight = true;
+    onTestFinished(() => void (forkDetach.lightweight = false));
     ipc.isTauri.mockReturnValue(true);
     onTestFinished(() => void ipc.isTauri.mockReturnValue(false));
     vi.spyOn(light, "openLightweightEditor").mockResolvedValue("editor-main-1");

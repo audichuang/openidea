@@ -9,6 +9,7 @@ import { ask } from "@/workbench/messages";
 import type * as Messages from "@/workbench/messages";
 import { registerEditorKind, type EditorDocumentLifecycle } from "@/workbench/contributions";
 import * as light from "./openLightweightEditor";
+import { forkDetach } from "./forkDetach";
 
 vi.mock("@/workbench/messages", async (original) => ({
   ...(await original<typeof Messages>()),
@@ -40,8 +41,10 @@ beforeEach(() => {
     data: { kind: "opened", label: "second" },
   });
   vi.spyOn(light, "openLightweightEditor").mockResolvedValue("editor-main-1");
+  forkDetach.lightweight = true;
 });
 afterEach(() => {
+  forkDetach.lightweight = false;
   ctrl?.stop();
   unregister?.();
   unregister = undefined;
@@ -157,9 +160,9 @@ describe("detachTab", () => {
   });
 
   it("keeps the tab and opens no window when the file changed on disk", async () => {
-    // A file outside the project: the full window's save-then-open path (#928).
+    forkDetach.lightweight = false;
     useProject.setState({
-      project: { root: "/elsewhere", workspace: { projects: ["/elsewhere"] } } as never,
+      project: { root: "/p", workspace: { projects: ["/p"] } } as never,
       settings: { files: { autoSave: false } } as never,
     });
     const backend = createMemoryBackend({ [path]: "original\n" });
