@@ -8,7 +8,8 @@ shift
 # Only the app binary is wrapped; anything else cargo runs with this runner starts as usual.
 [[ "$(basename "$bin")" == openidea && "$(uname)" == Darwin ]] || exec "$bin" "$@"
 case "$bin" in /*) ;; *) bin="$PWD/$bin" ;; esac
-root=$(cd "$(dirname "$0")/../../../.." && pwd -P)
+# The worktree being run, not the one holding this script: an upstream-based worktree has no copy of it.
+root=$(git rev-parse --show-toplevel)
 id=$(cd "$root" && node -e 'import("./scripts/dev-session.ts").then(m => console.log(m.worktreeId(m.worktreeRoot)))')
 # Next to the binary, so `pgrep -f "^<worktree>/target/debug/openidea"` still finds the process.
 app="$bin.app"
