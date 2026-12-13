@@ -323,7 +323,7 @@ pub fn run() {
             // While quitting, `app_quit` recorded it before closing any window.
             #[cfg(target_os = "macos")]
             if window.label() == "main" && window.try_state::<WindowsState>().is_some_and(|w| !w.quitting()) {
-                windows::save_main_fullscreen(window.app_handle());
+                window_frames::save_main_fullscreen(window.app_handle());
             }
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.close_requested(window.label());
@@ -478,7 +478,7 @@ fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
     #[cfg(not(target_os = "windows"))]
     {
         let flags = StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED;
-        // macOS: `windows::save_main_fullscreen` instead.
+        // macOS: `window_frames::save_main_fullscreen` instead.
         if cfg!(target_os = "macos") { flags } else { flags | StateFlags::FULLSCREEN }
     }
 }
