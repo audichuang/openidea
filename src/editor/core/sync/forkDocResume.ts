@@ -1,19 +1,17 @@
 import type { DocSync } from "./DocSync";
 
 /**
- * Fork #1122: upstream's in-place phone reconnect (upstream PR 9953) resends an edit whose fate the
- * lost connection hid (a reply lost, or a failed send folded back into the buffer) when the backend
- * has since moved on, and wipes another window's later change (a delete the desktop restored comes
- * back deleted). Off by default: such a resume is refused and goes through upstream's "Cannot safely
- * resume document". Drop once upstream checks the version there too.
+ * Fork #1122: upstream's in-place phone reconnect (upstream PR 9953) can resend an edit whose fate
+ * the lost connection hid (its reply was lost, or its send failed) and wipe what another window did
+ * since: a delete the desktop restored comes back deleted, also after a host restart that reopened
+ * the document at version 0. Versions cannot tell those apart, so by default a document that still
+ * holds unacknowledged edits differing from the backend's text does not resume in place: upstream's
+ * "Cannot safely resume document" takes over. Before v0.1.60 a dropped phone connection reloaded the
+ * page and dropped such edits. Drop once upstream resumes these without resending.
  */
 export const forkDocResume = { upstream: false };
 
 export function forkUncertainResume(sync: DocSync, snap: { text: string; version: number }) {
   if (forkDocResume.upstream || (!sync.inflight && !sync.buffer)) return false;
-  // Nothing to resend, or the backend never moved: upstream's resume is exact.
-  if (snap.text === sync.localText.toString() || snap.version <= sync.serverVersion) return false;
-  // One revision past an in-flight batch: upstream tells ours from another window's by its text.
-  if (sync.inflight && snap.version === sync.serverVersion + 1) return false;
-  return true;
+  return snap.text !== sync.localText.toString();
 }

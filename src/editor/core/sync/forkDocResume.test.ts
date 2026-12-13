@@ -14,21 +14,24 @@ function apply(text: string, changes: TextChange[]) {
   return out + text.slice(pos);
 }
 
-// A phone deletes "b" from "abc" and the backend commits it, but the phone never learns so: the
-// reply is lost at the disconnect (`lostReply`), or the send fails and so does the snapshot after
-// it (`failedSend`). The desktop then restores "b". Fork #1122.
-async function deleteThenRestore(how: "lostReply" | "failedSend") {
+type Lost = "lostReply" | "failedSend" | "none";
+
+// A phone deletes "b" from "abc" and loses the connection. `lostReply`: the backend commits it and
+// the reply is lost. `failedSend`: the backend commits it, the send fails and so does the snapshot
+// after it, so the delete is folded back into the buffer. `none`: nothing was being sent. Fork #1122.
+async function disconnect(lost: Lost) {
   const server = { text: "abc", version: 0, edits: [] as Array<{ base: number; changes: TextChange[] }> };
-  let failSnapshots = how === "failedSend" ? 1 : 0;
+  let failSnapshots = lost === "failedSend" ? 1 : 0;
   const queue: Array<() => void> = [];
   const transport = {
     edit: (base: number, changes: TextChange[]) =>
       new Promise<number>((resolve, reject) => {
         queue.push(() => {
           server.edits.push({ base, changes });
+          if (base !== server.version) return reject({ kind: "outOfSync", message: "base" });
           server.text = apply(server.text, changes);
           server.version++;
-          if (how === "failedSend" && server.edits.length === 1) reject({ kind: "unavailable", message: "lost" });
+          if (lost === "failedSend" && server.edits.length === 1) reject({ kind: "unavailable", message: "lost" });
           else resolve(server.version);
         });
       }),
@@ -45,60 +48,89 @@ async function deleteThenRestore(how: "lostReply" | "failedSend") {
     sync.local(changes);
     scheduled.splice(0).forEach((f) => f());
   };
-  local(ChangeSet.of([{ from: 1, to: 2 }], 3));
-  if (how === "lostReply") sync.pause();
-  queue.shift()!();
+  if (lost !== "none") local(ChangeSet.of([{ from: 1, to: 2 }], 3));
+  if (lost === "lostReply") sync.pause();
+  if (lost !== "none") queue.shift()!();
   await new Promise((r) => setTimeout(r, 0));
-  if (how === "failedSend") sync.pause();
-  expect(server).toMatchObject({ text: "ac", version: 1 });
-  server.text = "abc";
-  server.version = 2;
-  return { sync, server, queue, local, snap: await transport.snapshot() };
-}
-
-async function resumeAndSend(sync: DocSync, queue: Array<() => void>, snap: { text: string; version: number }) {
-  sync.resume(snap);
-  sync.flush();
-  queue.splice(0).forEach((f) => f());
-  await Promise.resolve();
+  if (lost !== "lostReply") sync.pause();
+  if (lost === "failedSend") expect(sync.inflight).toBeNull();
+  const desktop = (text: string, version: number) => {
+    server.text = text;
+    server.version = version;
+  };
+  const resume = async () => {
+    const snap = await transport.snapshot();
+    if (!sync.canResume(snap, true)) return false;
+    sync.resume(snap);
+    sync.flush();
+    queue.splice(0).forEach((f) => f());
+    await Promise.resolve();
+    return true;
+  };
+  return { sync, server, local, desktop, resume };
 }
 
 afterEach(() => {
   forkDocResume.upstream = false;
 });
 
-describe("fork #1122: phone resume after an edit whose fate the disconnect hid", () => {
-  it.each(["lostReply", "failedSend"] as const)("refuses by default (%s)", async (how) => {
-    const { sync, server, queue, snap } = await deleteThenRestore(how);
-    expect(sync.canResume(snap, true)).toBe(false);
-    expect(queue).toHaveLength(0);
-    expect(server).toMatchObject({ text: "abc", version: 2 });
+// The desktop restored "b" (version 2), or the host restarted after the desktop restored and saved
+// it, and reopened the document from disk at version 0.
+const restores = [
+  ["lostReply", 2],
+  ["failedSend", 2],
+  ["lostReply", 0],
+] as const;
+
+describe("fork #1122: phone resume with edits the disconnect left unacknowledged", () => {
+  it.each(restores)("refuses by default (%s, restored at version %i)", async (lost, version) => {
+    const { server, desktop, resume } = await disconnect(lost);
+    expect(server).toMatchObject({ text: "ac", version: 1 });
+    desktop("abc", version);
+    expect(await resume()).toBe(false);
+    expect(server.edits.map((e) => e.base)).toEqual([0]);
+    expect(server.text).toBe("abc");
   });
 
-  it.each(["lostReply", "failedSend"] as const)(
-    "with upstream's behaviour switched on, deletes the restored text again (%s)",
-    async (how) => {
+  it.each(restores)(
+    "with upstream's behaviour switched on, deletes the restored text again (%s, restored at version %i)",
+    async (lost, version) => {
       forkDocResume.upstream = true;
-      const { sync, server, queue, snap } = await deleteThenRestore(how);
-      expect(sync.canResume(snap, true)).toBe(true);
-      await resumeAndSend(sync, queue, snap);
-      expect(server.edits.at(-1)).toEqual({ base: 2, changes: [{ from: 1, to: 2, insert: "" }] });
-      expect(server).toMatchObject({ text: "ac", version: 3 });
+      const { server, desktop, resume } = await disconnect(lost);
+      desktop("abc", version);
+      expect(await resume()).toBe(true);
+      expect(server.edits).toEqual([
+        { base: 0, changes: [{ from: 1, to: 2, insert: "" }] },
+        { base: version, changes: [{ from: 1, to: 2, insert: "" }] },
+      ]);
+      expect(server.text).toBe("ac");
     },
   );
 
+  it("refuses typing made while offline once the backend's text differs", async () => {
+    const { server, local, desktop, resume } = await disconnect("none");
+    local(ChangeSet.of([{ from: 0, insert: "X" }], 3));
+    desktop("abcZ", 1);
+    expect(await resume()).toBe(false);
+    expect(server.edits).toEqual([]);
+  });
+
   it("resumes when the phone already holds the backend's text, without sending anything", async () => {
-    const { sync, server, queue, local, snap } = await deleteThenRestore("lostReply");
+    const { sync, server, local, desktop, resume } = await disconnect("lostReply");
     local(ChangeSet.of([{ from: 1, insert: "b" }], 2));
-    expect(sync.canResume(snap, true)).toBe(true);
-    await resumeAndSend(sync, queue, snap);
+    desktop("abc", 2);
+    expect(await resume()).toBe(true);
     expect(server.edits).toHaveLength(1);
     expect(server).toMatchObject({ text: "abc", version: 2 });
     expect(sync.idle).toBe(true);
   });
 
-  it("resumes when only the lost edit itself reached the backend", async () => {
-    const { sync } = await deleteThenRestore("lostReply");
-    expect(sync.canResume({ text: "ac", version: 1 }, true)).toBe(true);
+  it("resumes a document with nothing unacknowledged and takes the desktop's edits", async () => {
+    const { sync, server, desktop, resume } = await disconnect("none");
+    desktop("abcZ", 1);
+    expect(await resume()).toBe(true);
+    expect(server.edits).toEqual([]);
+    expect(sync.localText.toString()).toBe("abcZ");
+    expect(sync.idle).toBe(true);
   });
 });
