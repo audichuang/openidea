@@ -57,6 +57,7 @@ import {
 import { highestImageNumber, prependImagePrompt, retainedImages } from "./composerImages";
 import { withQuote } from "./conversation";
 import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand } from "./swarm";
+import { forkOrganizationSync } from "./forkOrganizationSync";
 import { receiveOrganization, startOrganizationSync, stopOrganizationSync } from "./organizationSync";
 import { EMPTY_ORGANIZE, loadOrganize, pruneOrganize, saveOrganize } from "./organize";
 import {
@@ -675,7 +676,8 @@ export async function connect(resume?: AbortSignal): Promise<void> {
   const root = useProject.getState().project?.root;
   const location = projectLocation(root);
   // Only the main desktop window has a project-local list to seed the host.
-  const organizeRoot = phoneServes("agent_organize") || auxiliaryWindow() ? null : location;
+  const organizeRoot =
+    (forkOrganizationSync.upstream && phoneServes("agent_organize")) || auxiliaryWindow() ? null : location;
   const initialUnread = new Set<string>();
   for (const t of tasks) {
     if (t.unread && t.status !== "archived") {

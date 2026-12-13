@@ -184,7 +184,7 @@ export class DocSync {
 
   /** A lost reply plus subsequent revisions can hide whether the edit was already applied. */
   canResume(snap: { text: string; version: number }, dirty: boolean) {
-    if (forkUncertainResume(this.inflight, this.inflightStale, this.inflightBase, this.confirmed, snap)) return false;
+    if (forkUncertainResume(this, snap)) return false;
     if (snap.text === this.confirmed.toString() || snap.text === this.localText.toString()) return true;
     if (dirty && snap.version < this.serverVersion) return false;
     return (

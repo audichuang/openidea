@@ -206,6 +206,22 @@ it("ignores the phone's old pin, then reapplies a phone edit over a concurrent d
   }
 });
 
+it("keeps a phone's pins on the phone while the task list sync is off (fork #1123)", async () => {
+  forkOrganizationSync.upstream = false;
+  const served = vi.spyOn(phoneRoute, "phoneServes").mockImplementation((name) => name !== "agent_subscribe_mobile");
+  try {
+    backend.tasks = records;
+    await connect();
+    pinTasks(["source"], true);
+    disconnect();
+    await connect();
+    expect(useAgents.getState().organize.pinned).toEqual(["source"]);
+    expect(backend.organize).not.toHaveBeenCalled();
+  } finally {
+    served.mockRestore();
+  }
+});
+
 it("keeps a second edit made before the host acknowledges the first one", async () => {
   backend.tasks = records;
   backend.organize.mockResolvedValueOnce(ok([false, 1, layout]));
