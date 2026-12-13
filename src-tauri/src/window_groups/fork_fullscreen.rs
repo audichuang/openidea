@@ -105,20 +105,14 @@ fn enter_fullscreen(
         .collect()
 }
 
-/// `restored` without the windows closed while `before_grouping` waited.
-pub(super) fn still_open(
-    app: &AppHandle,
-    restored: Vec<(Vec<String>, Option<String>)>,
-) -> Vec<(Vec<String>, Option<String>)> {
+/// A window `before_grouping` waited for was closed meanwhile: the restore then leaves every window
+/// on its own rather than group or enter fullscreen from a stale plan.
+pub(super) fn closed_meanwhile(app: &AppHandle, restored: &[(Vec<String>, Option<String>)], anchor: &str) -> bool {
     restored
-        .into_iter()
-        .map(|(labels, selected)| {
-            let labels: Vec<_> = labels.into_iter().filter(|l| app.get_webview_window(l).is_some()).collect();
-            let selected = selected.filter(|s| labels.contains(s));
-            (labels, selected)
-        })
-        .filter(|(labels, _)| !labels.is_empty())
-        .collect()
+        .iter()
+        .flat_map(|(labels, _)| labels.iter().map(String::as_str))
+        .chain([anchor])
+        .any(|l| app.get_webview_window(l).is_none())
 }
 
 /// The saved fullscreen state of the entry `label` was reopened from.
