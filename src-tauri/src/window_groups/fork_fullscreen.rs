@@ -1,7 +1,7 @@
 //! fork: window groups reopen in the fullscreen Space they were saved in, so a quit in fullscreen
 //! reopens in fullscreen (the user's call, 2026-12-02, #193; FORK.md, window groups). Upstream
 //! saves no fullscreen state. Hooks in `persist` and `restore`; `main` alone is
-//! `windows::save_main_fullscreen`.
+//! `window_frames::save_main_fullscreen`.
 
 use super::*;
 use ide_workspace::window_groups::SavedWindows;
@@ -10,7 +10,7 @@ use ide_workspace::window_groups::SavedWindows;
 /// window groups (once quitting, `persist` writes nothing).
 #[cfg(target_os = "macos")]
 pub fn save_before_quit(app: &AppHandle) {
-    windows::save_main_fullscreen(app);
+    crate::window_frames::save_main_fullscreen(app);
     if let Err(e) = tauri::async_runtime::block_on(persist(app)) {
         tracing::warn!("cannot save window groups: {}", e.message);
     }

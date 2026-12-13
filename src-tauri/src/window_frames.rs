@@ -137,6 +137,34 @@ mod runtime {
     use std::path::PathBuf;
     use tauri::{AppHandle, Manager, RunEvent, WindowEvent, plugin::TauriPlugin};
 
+    /// Whether `main` reopens in fullscreen, kept here instead of by window-state. tao keeps
+    /// every tab a fullscreen group has shown marked fullscreen (AppKit only tells the tab that entered
+    /// or left), so window-state would reopen a group the user took out of fullscreen in fullscreen,
+    /// and reopen each restored group member in a fullscreen Space of its own, which merging into a
+    /// group refuses. Read from AppKit, group-aware; a group's other tabs join `main`'s Space. Only
+    /// a first guess while `main`'s project is unknown: once it is, the saved entry holding it
+    /// decides (`SavedWindows::fullscreen`, `window_groups::fork_fullscreen`).
+    const MAIN_FULLSCREEN: &str = "main-window-fullscreen.json";
+
+    /// Records whether `main` is in fullscreen (main thread; when Quit starts, or `main` closes).
+    pub fn save_main_fullscreen(app: &AppHandle) {
+        let Some(window) = app.get_webview_window("main") else { return };
+        let fullscreen = crate::macos::in_fullscreen(&window);
+        let Ok(dir) = ide_host::data_dirs::config_dir(&app.config().identifier) else { return };
+        let bytes = serde_json::to_vec(&fullscreen).unwrap_or_default();
+        if let Err(e) = std::fs::create_dir_all(&dir)
+            .map_err(ide_core::IdeError::from)
+            .and_then(|_| ide_vfs::write_atomic(&dir.join(MAIN_FULLSCREEN), &bytes).map(|_| ()))
+        {
+            tracing::warn!("cannot save the main window's fullscreen state: {}", e.message);
+        }
+    }
+
+    pub fn main_was_fullscreen(app: &AppHandle) -> bool {
+        let Ok(dir) = ide_host::data_dirs::config_dir(&app.config().identifier) else { return false };
+        std::fs::read(dir.join(MAIN_FULLSCREEN)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(false)
+    }
+
     const FILE: &str = tauri_plugin_window_state::DEFAULT_FILENAME;
 
     /// Last normal frame by window-state label, kept for closed windows too: window-state keeps
@@ -265,7 +293,7 @@ mod runtime {
 }
 
 #[cfg(target_os = "macos")]
-pub use runtime::plugin;
+pub use runtime::{main_was_fullscreen, plugin, save_main_fullscreen};
 
 #[cfg(test)]
 mod tests {
