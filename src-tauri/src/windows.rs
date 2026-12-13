@@ -320,6 +320,37 @@ pub(crate) fn reopen_saved_window(app: &AppHandle, path: &Path) -> IdeResult<Opt
     Ok(Some(create_restored_window(app, path.to_path_buf())?))
 }
 
+/// macOS: whether `main` reopens in fullscreen, kept here instead of by window-state. tao keeps
+/// every tab a fullscreen group has shown marked fullscreen (AppKit only tells the tab that entered
+/// or left), so window-state would reopen a group the user took out of fullscreen in fullscreen,
+/// and reopen each restored group member in a fullscreen Space of its own, which merging into a
+/// group refuses. Read from AppKit, group-aware; a group's other tabs join `main`'s Space. Only
+/// a first guess while `main`'s project is unknown: once it is, the saved group holding it
+/// decides (`SavedGroup::fullscreen`, `window_groups::restore`).
+#[cfg(target_os = "macos")]
+const MAIN_FULLSCREEN: &str = "main-window-fullscreen.json";
+
+/// Records whether `main` is in fullscreen (main thread; when Quit starts, or `main` closes).
+#[cfg(target_os = "macos")]
+pub fn save_main_fullscreen(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(MAIN) else { return };
+    let fullscreen = crate::macos::in_fullscreen(&window);
+    let Ok(dir) = ide_host::data_dirs::config_dir(&app.config().identifier) else { return };
+    let bytes = serde_json::to_vec(&fullscreen).unwrap_or_default();
+    if let Err(e) = std::fs::create_dir_all(&dir)
+        .map_err(IdeError::from)
+        .and_then(|_| ide_vfs::write_atomic(&dir.join(MAIN_FULLSCREEN), &bytes).map(|_| ()))
+    {
+        tracing::warn!("cannot save the main window's fullscreen state: {}", e.message);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn main_was_fullscreen(app: &AppHandle) -> bool {
+    let Ok(dir) = ide_host::data_dirs::config_dir(&app.config().identifier) else { return false };
+    std::fs::read(dir.join(MAIN_FULLSCREEN)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(false)
+}
+
 #[derive(Default)]
 pub struct WindowsState {
     pub groups: Mutex<ide_workspace::window_groups::WindowGroups>,
@@ -1173,7 +1204,7 @@ pub fn target_window(app: &AppHandle) -> Option<WebviewWindow> {
     sorted_labels(windows.keys().map(String::as_str)).first().and_then(|l| windows.get(l)).cloned()
 }
 
-fn window_config(app: &AppHandle) -> IdeResult<WindowConfig> {
+pub(crate) fn window_config(app: &AppHandle) -> IdeResult<WindowConfig> {
     app.config()
         .app
         .windows
@@ -1267,6 +1298,8 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
         crate::macos::install_webview_key_handlers(&window);
         crate::page_swipe::install(&window);
     }
+    #[cfg(target_os = "macos")]
+    crate::macos::keep_full_screen_on_escape();
     apply_zoom(app, &window);
     #[cfg(target_os = "macos")]
     align_titlebar(app, &window, app.try_state::<WindowsState>().is_some_and(|w| w.opens_project(window.label())));
@@ -1343,7 +1376,12 @@ fn initial_titlebar_height(a: &AppearanceSettings, opens_project: bool) -> f64 {
 
 /// The first window (`create: false` in tauri.conf.json so it can take the theme's colour).
 pub fn create_main_window(app: &AppHandle) -> IdeResult<WebviewWindow> {
-    build_project_window(app, window_config(app)?)
+    let window = build_project_window(app, window_config(app)?)?;
+    #[cfg(target_os = "macos")]
+    if main_was_fullscreen(app) {
+        let _ = window.set_fullscreen(true);
+    }
+    Ok(window)
 }
 
 /// How a newly created window joins an existing tab group.
@@ -1995,6 +2033,7 @@ fn launch_for(path: PathBuf, is_dir: bool) -> Launch {
 
 /// Route a second instance's launch request through the running app.
 pub fn on_second_instance(app: &AppHandle, args: Vec<String>, cwd: String) {
+    tracing::info!(?args, "another launch handed its arguments to this instance");
     if app.state::<WindowsState>().cli.lock().push(args, cwd) {
         drain_cli(app);
     }
