@@ -3,6 +3,7 @@ import * as phoneRoute from "@/phone/route";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTask, ProjectInfo } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { forkOrganizationSync } from "./forkOrganizationSync";
 import { loadOrganize, saveOrganize } from "./organize";
 import { pinTasks } from "./storeOrganize";
 import { HOME_KEY, SESSION_KIND, TOOL_WINDOW, sessionKey } from "./model";
@@ -102,6 +103,7 @@ const setProject = (root: string | null) =>
   });
 
 beforeEach(() => {
+  forkOrganizationSync.upstream = true;
   disconnect();
   localStorage.clear();
   vi.resetAllMocks();
@@ -130,7 +132,10 @@ beforeEach(() => {
   });
   updateComposer(HOME, { text: "submitted in A" });
 });
-afterEach(() => disconnect());
+afterEach(() => {
+  disconnect();
+  forkOrganizationSync.upstream = false;
+});
 
 it("restores every task field from the phone subscription without a second subscription", async () => {
   const served = vi.spyOn(phoneRoute, "phoneServes").mockImplementation((name) => name === "agent_subscribe_mobile");
