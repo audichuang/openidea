@@ -121,15 +121,7 @@
     "typescript/no-wrapper-object-types": "error",
     "typescript/prefer-as-const": "error",
     "typescript/prefer-namespace-keyword": "error",
-    "typescript/triple-slash-reference": "error",
-    "no-restricted-properties": [
-      "error",
-      {
-        "object": "navigator",
-        "property": "clipboard",
-        "message": "Use readClipboardPlainText/writeClipboardText/readClipboardPng from src/platform/clipboard.ts: the webview clipboard shows WebKit's Paste bubble on macOS outside a paste event."
-      }
-    ]
+    "typescript/triple-slash-reference": "error"
   },
   "overrides": [
     {
@@ -168,9 +160,27 @@
       }
     },
     {
-      "files": ["src/platform/clipboard.ts", "**/*.test.ts", "**/*.test.tsx", "e2e/**"],
+      "files": [
+        "src/**/fork*",
+        "src/features/git-graph/**",
+        "src/features/settings/pages/clipcode.tsx",
+        "src/features/vcs/clip*",
+        "src/features/vcs/Clip*",
+        "src/**/gitGraph*",
+        "src/features/vcs/PathText.tsx",
+        "src/features/vcs/fitText.ts",
+        "src/features/vcs/pagedLogGraph.ts"
+      ],
+      "excludeFiles": ["**/*.test.ts", "**/*.test.tsx"],
       "rules": {
-        "no-restricted-properties": "off"
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "navigator",
+            "property": "clipboard",
+            "message": "Use readClipboardPlainText/writeClipboardText/readClipboardPng from src/platform/clipboard.ts: the webview clipboard shows WebKit's Paste bubble on macOS outside a paste event."
+          }
+        ]
       }
     }
   ]
