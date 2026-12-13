@@ -6,17 +6,30 @@
 //! run configuration kept its port. The download is staged instead; the UI then calls
 //! `app_restart` as on macOS, and `RunEvent::Exit` installs it once its cleanup is done.
 
-use std::sync::Mutex;
 use tauri_plugin_updater::Update;
 
-static STAGED: Mutex<Option<(Update, Vec<u8>)>> = Mutex::new(None);
+/// Windows stages the download for [`install_staged`]; elsewhere it installs at once, as upstream does.
+pub(crate) fn install(update: &Update, bytes: Vec<u8>) -> tauri_plugin_updater::Result<()> {
+    #[cfg(windows)]
+    stage(update.clone(), bytes);
+    #[cfg(windows)]
+    let result = Ok(());
+    #[cfg(not(windows))]
+    let result = update.install(bytes);
+    result
+}
 
+#[cfg(windows)]
+static STAGED: std::sync::Mutex<Option<(Update, Vec<u8>)>> = std::sync::Mutex::new(None);
+
+#[cfg(windows)]
 /// Keeps the download for [`install_staged`]; a newer download replaces an older one.
 pub(crate) fn stage(update: Update, bytes: Vec<u8>) {
     tracing::info!(version = %update.version, "update downloaded; it installs when OpenIDEA restarts");
     *STAGED.lock().unwrap_or_else(|e| e.into_inner()) = Some((update, bytes));
 }
 
+#[cfg(windows)]
 /// Starts the staged installer, which ends this process. Returns when nothing is staged or the
 /// installer could not be started (a cancelled elevation prompt), so the caller restarts as usual.
 pub(crate) fn install_staged() {
@@ -29,6 +42,7 @@ pub(crate) fn install_staged() {
     }
 }
 
+#[cfg(windows)]
 /// Writes straight to the log file: the non-blocking writer's guard is never dropped, so a line
 /// queued just before `exit(0)` may never reach the file.
 fn record_now(line: &str) {

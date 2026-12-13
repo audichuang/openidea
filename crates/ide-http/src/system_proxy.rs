@@ -1,6 +1,6 @@
-//! The operating system's automatic proxy configuration (a PAC script, or WPAD on
-//! Windows), which reqwest's own system-proxy lookup does not read: it only sees the
-//! manual proxies of macOS and Windows and the `*_PROXY` environment variables.
+//! Windows' automatic proxy configuration (a PAC script or WPAD), which reqwest's own
+//! system-proxy lookup does not read: it only sees the manual proxy and the `*_PROXY`
+//! environment variables. macOS reads its PAC script through upstream's `pac` module.
 //! Corporate networks often hand out their proxy through a PAC script alone, so a
 //! connection that ignores it goes direct and is blocked.
 
@@ -16,7 +16,7 @@ pub enum AutoProxy {
 
 /// What the OS's automatic proxy configuration picks for `url`, or `None` when none
 /// applies: no PAC script or WPAD configured, a `*_PROXY` environment variable set
-/// (it wins, as in reqwest's own lookup), Linux, or the lookup failed. On `None`
+/// (it wins, as in reqwest's own lookup), not Windows, or the lookup failed. On `None`
 /// the caller keeps reqwest's own lookup, so nothing changes for manual proxies.
 pub async fn auto_proxy_for(url: &str) -> Option<AutoProxy> {
     if env_proxy_set() {
@@ -36,14 +36,8 @@ fn env_proxy_set() -> bool {
 }
 
 /// How long a PAC script may take to download.
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 const PAC_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// `host:port` as the authority of a URL (IPv6 literals in brackets).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn authority(host: &str, port: u16) -> String {
-    if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
-}
 
 /// One entry of a WinHTTP proxy list (`host:port`, `http://host:port`) as a proxy URL.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -81,139 +75,6 @@ fn pick_from_list(list: &str, scheme: &str) -> Option<String> {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn scheme_of(url: &str) -> String {
     url.split_once("://").map(|(s, _)| s.to_ascii_lowercase()).unwrap_or_else(|| "http".into())
-}
-
-#[cfg(any(target_os = "macos", test))]
-async fn fetch_script(pac: &str) -> Result<String, String> {
-    if let Ok(url) = reqwest::Url::parse(pac)
-        && url.scheme() == "file"
-    {
-        let path = url.to_file_path().map_err(|()| format!("invalid PAC file URL: {pac}"))?;
-        return tokio::fs::read_to_string(path).await.map_err(|e| format!("reading PAC script {pac}: {e}"));
-    }
-    // The PAC host is reached directly: the script is what says which proxy to use.
-    let direct = ide_core::proxy_settings::ProxySettings {
-        mode: ide_core::proxy_settings::ProxyMode::None,
-        ..Default::default()
-    };
-    let client = crate::client::build(&direct).map_err(|e| e.message)?;
-    let response = client
-        .get(pac)
-        .timeout(PAC_FETCH_TIMEOUT)
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| format!("downloading PAC script {pac}: {}", crate::client::describe(&e)))?;
-    response.text().await.map_err(|e| format!("downloading PAC script {pac}: {e}"))
-}
-
-#[cfg(target_os = "macos")]
-mod platform {
-    use super::{AutoProxy, authority};
-    use objc2_cf_network::{
-        CFNetworkCopyProxiesForAutoConfigurationScript, CFNetworkCopyProxiesForURL, CFNetworkCopySystemProxySettings,
-        kCFProxyAutoConfigurationJavaScriptKey, kCFProxyAutoConfigurationURLKey, kCFProxyHostNameKey,
-        kCFProxyPortNumberKey, kCFProxyTypeAutoConfigurationJavaScript, kCFProxyTypeAutoConfigurationURL,
-        kCFProxyTypeHTTP, kCFProxyTypeHTTPS, kCFProxyTypeKey, kCFProxyTypeNone, kCFProxyTypeSOCKS,
-    };
-    use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL};
-
-    /// What the system settings say about a URL before any script runs.
-    enum First {
-        /// A PAC script at this URL.
-        ScriptUrl(String),
-        /// An inline PAC script.
-        Script(String),
-    }
-
-    pub(super) async fn auto_proxy_for(url: &str) -> Result<Option<AutoProxy>, String> {
-        let target = url.to_owned();
-        let first = tokio::task::spawn_blocking(move || first_entry(&target)).await.map_err(|e| e.to_string())??;
-        let script = match first {
-            None => return Ok(None),
-            Some(First::Script(script)) => script,
-            Some(First::ScriptUrl(pac)) => super::fetch_script(&pac).await?,
-        };
-        let target = url.to_owned();
-        tokio::task::spawn_blocking(move || evaluate(&script, &target)).await.map_err(|e| e.to_string())?.map(Some)
-    }
-
-    fn cf_url(url: &str) -> Result<CFRetained<CFURL>, String> {
-        CFURL::from_string(None, &CFString::from_str(url), None).ok_or_else(|| format!("not a URL: {url}"))
-    }
-
-    /// The entries CFNetwork returns, as dictionaries with `CFString` keys.
-    fn entries(list: &CFArray) -> Vec<CFRetained<CFDictionary<CFString, CFType>>> {
-        // SAFETY: CFNetwork's proxy lists hold dictionaries keyed by the kCFProxy*Key strings.
-        let list: &CFArray<CFType> = unsafe { list.cast_unchecked() };
-        list.iter()
-            .filter_map(|e| e.downcast::<CFDictionary>().ok())
-            .map(|d| unsafe { CFRetained::cast_unchecked::<CFDictionary<CFString, CFType>>(d) })
-            .collect()
-    }
-
-    fn string(dict: &CFDictionary<CFString, CFType>, key: &CFString) -> Option<String> {
-        dict.get(key).and_then(|v| v.downcast::<CFString>().ok()).map(|s| s.to_string())
-    }
-
-    /// The PAC script the system settings point `url` at, if they point it at one.
-    fn first_entry(url: &str) -> Result<Option<First>, String> {
-        // SAFETY: plain CFNetwork calls on owned, valid CF objects.
-        unsafe {
-            let Some(settings) = CFNetworkCopySystemProxySettings() else { return Ok(None) };
-            let target = cf_url(url)?;
-            let list = CFNetworkCopyProxiesForURL(&target, &settings);
-            let Some(entry) = entries(&list).into_iter().next() else { return Ok(None) };
-            let kind = string(&entry, kCFProxyTypeKey).unwrap_or_default();
-            if kind == kCFProxyTypeAutoConfigurationURL.to_string() {
-                let pac = entry
-                    .get(kCFProxyAutoConfigurationURLKey)
-                    .and_then(|v| v.downcast::<CFURL>().ok())
-                    .map(|u| u.string().to_string())
-                    .ok_or("PAC entry without a URL")?;
-                Ok(Some(First::ScriptUrl(pac)))
-            } else if kind == kCFProxyTypeAutoConfigurationJavaScript.to_string() {
-                Ok(string(&entry, kCFProxyAutoConfigurationJavaScriptKey).map(First::Script))
-            } else {
-                Ok(None)
-            }
-        }
-    }
-
-    /// Runs the PAC `script` for `url` and takes its first choice.
-    pub(super) fn evaluate(script: &str, url: &str) -> Result<AutoProxy, String> {
-        let target = cf_url(url)?;
-        let mut error = std::ptr::null_mut();
-        // SAFETY: CFNetwork call on owned, valid CF objects; `error` is an out-pointer it may fill.
-        let list =
-            unsafe { CFNetworkCopyProxiesForAutoConfigurationScript(&CFString::from_str(script), &target, &mut error) };
-        if !error.is_null() {
-            // SAFETY: CFNetwork hands over ownership of the error it created.
-            let error = unsafe { CFRetained::from_raw(std::ptr::NonNull::new_unchecked(error)) };
-            return Err(format!("PAC script failed: {error:?}"));
-        }
-        let list = list.ok_or("PAC script returned nothing")?;
-        let Some(entry) = entries(&list).into_iter().next() else { return Ok(AutoProxy::Direct) };
-        let kind = string(&entry, unsafe { kCFProxyTypeKey }).unwrap_or_default();
-        let scheme = if kind == unsafe { kCFProxyTypeNone }.to_string() {
-            return Ok(AutoProxy::Direct);
-        } else if kind == unsafe { kCFProxyTypeHTTP }.to_string() || kind == unsafe { kCFProxyTypeHTTPS }.to_string() {
-            // `HTTPS` means a proxy for https URLs; the proxy itself speaks plain HTTP.
-            "http"
-        } else if kind == unsafe { kCFProxyTypeSOCKS }.to_string() {
-            "socks5h"
-        } else {
-            return Err(format!("unsupported proxy type {kind}"));
-        };
-        let host = string(&entry, unsafe { kCFProxyHostNameKey }).ok_or("proxy without a host")?;
-        let port = entry
-            .get(unsafe { kCFProxyPortNumberKey })
-            .and_then(|v| v.downcast::<CFNumber>().ok())
-            .and_then(|n| n.as_i64())
-            .and_then(|n| u16::try_from(n).ok())
-            .ok_or("proxy without a port")?;
-        Ok(AutoProxy::Via(format!("{scheme}://{}", authority(&host, port))))
-    }
 }
 
 #[cfg(windows)]
@@ -310,7 +171,7 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(windows))]
 mod platform {
     use super::AutoProxy;
 
@@ -322,29 +183,6 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn pac_file_urls_read_the_original_script() {
-        let dir = tempfile::tempdir().unwrap();
-        let script = "function FindProxyForURL(url, host) { return \"DIRECT\"; }";
-        for name in ["proxy.pac", "proxy settings.pac", "代理.pac", "100%.pac"] {
-            let path = dir.path().join(name);
-            std::fs::write(&path, script).unwrap();
-            let url = reqwest::Url::from_file_path(&path).unwrap();
-            assert_eq!(fetch_script(url.as_str()).await.unwrap(), script, "{url}");
-        }
-    }
-
-    #[tokio::test]
-    async fn pac_file_urls_accept_localhost() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("proxy settings.pac");
-        let script = "function FindProxyForURL(url, host) { return \"DIRECT\"; }";
-        std::fs::write(&path, script).unwrap();
-        let url = reqwest::Url::from_file_path(&path).unwrap();
-        let url = url.as_str().replacen("file:///", "file://localhost/", 1);
-        assert_eq!(fetch_script(&url).await.unwrap(), script);
-    }
 
     #[test]
     fn a_plain_list_takes_its_first_entry() {
@@ -364,33 +202,17 @@ mod tests {
     }
 
     #[test]
-    fn ipv6_hosts_get_brackets() {
-        assert_eq!(authority("::1", 3128), "[::1]:3128");
-        assert_eq!(authority("proxy", 3128), "proxy:3128");
-    }
-
-    #[test]
     fn the_scheme_comes_from_the_url() {
         assert_eq!(scheme_of("HTTPS://github.com/x"), "https");
         assert_eq!(scheme_of("github.com"), "http");
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(windows)]
     const PAC: &str = r#"function FindProxyForURL(url, host) {
         if (host == "github.com") return "PROXY 127.0.0.1:3128; DIRECT";
-        // CFNetwork knows `SOCKS` but not `SOCKS5` (Safari neither).
         if (host == "socks.example") return "SOCKS 127.0.0.1:1080";
         return "DIRECT";
     }"#;
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_runs_a_pac_script() {
-        use platform::evaluate;
-        assert_eq!(evaluate(PAC, "https://github.com/a/b").unwrap(), AutoProxy::Via("http://127.0.0.1:3128".into()));
-        assert_eq!(evaluate(PAC, "https://socks.example/").unwrap(), AutoProxy::Via("socks5h://127.0.0.1:1080".into()));
-        assert_eq!(evaluate(PAC, "https://elsewhere.example/").unwrap(), AutoProxy::Direct);
-    }
 
     /// Serves `body` to every request on loopback, forever (the test process ends it).
     #[cfg(windows)]

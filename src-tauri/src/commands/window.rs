@@ -655,16 +655,80 @@ pub fn app_build_info(app: AppHandle) -> BuildInfo {
 }
 
 use ide_core::updates::UpdateInfo;
-pub use ide_core::updates::{UpdateCheck, UpdateSource, UpdateStatus};
+pub use ide_core::updates::{UpdateChannel, UpdateCheck, UpdateSource, UpdateStatus};
 
-/// `OPENIDEA_UPDATE_ENDPOINT`: a debug build checks for updates in the background only with it set.
 pub(crate) fn update_endpoint_env() -> Option<String> {
     std::env::var("OPENIDEA_UPDATE_ENDPOINT").ok().filter(|s| !s.trim().is_empty())
 }
 
-/// Whether a fork update endpoint is configured.
-pub(crate) fn updates_configured<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
-    !crate::fork_updater::UpdateEndpoints::configured(app.config()).urls.is_empty()
+/// Whether an update endpoint is configured: `plugins.updater.endpoints` in
+/// tauri.conf.json, or the `OPENIDEA_UPDATE_ENDPOINT` environment variable. Empty by
+/// default, and "Check for Updates…" is hidden then.
+pub fn updates_configured<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+    !config_endpoints(app).is_empty() || update_endpoint_env().is_some()
+}
+
+const CNB_ENDPOINT: &str = "https://cnb.cool/l0ng-ai/openidea/-/releases/latest/download/latest.json";
+
+fn config_endpoints<R: tauri::Runtime>(app: &AppHandle<R>) -> Vec<String> {
+    app.config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|u| u.get("endpoints"))
+        .and_then(|e| e.as_array())
+        .map(|e| e.iter().filter_map(|u| u.as_str().map(String::from)).collect())
+        .unwrap_or_default()
+}
+
+/// The Stable channel's GitHub manifest, `plugins.updater.endpoints` of a stable build.
+const STABLE_ENDPOINT: &str = "https://github.com/l0ng-ai/openidea/releases/latest/download/latest.json";
+/// The Nightly channel's manifest, which `scripts/nightly-prepare.ts` writes into a nightly build.
+const NIGHTLY_ENDPOINT: &str = "https://github.com/l0ng-ai/openidea/releases/download/nightly/latest.json";
+
+/// The endpoints tried in order. The build's configured endpoint serves its own channel and
+/// the other channel's manifest is the official one. Stable tries `source` first and the other
+/// source when it fails or has no manifest; Nightly is on GitHub only, as the CNB mirror carries
+/// stable releases. Bundles of both channels are signed with one key, so any of them verifies.
+/// No configured endpoint (a build without updates) means no endpoint at all.
+fn source_endpoints(official: Vec<String>, channel: UpdateChannel, source: UpdateSource, version: &str) -> Vec<String> {
+    if official.is_empty() {
+        return official;
+    }
+    let github = if channel == UpdateChannel::of_version(version) {
+        official
+    } else {
+        vec![
+            match channel {
+                UpdateChannel::Stable => STABLE_ENDPOINT,
+                UpdateChannel::Nightly => NIGHTLY_ENDPOINT,
+            }
+            .to_string(),
+        ]
+    };
+    let mirror = vec![CNB_ENDPOINT.to_string()];
+    match (channel, source) {
+        (UpdateChannel::Nightly, _) => github,
+        (UpdateChannel::Stable, UpdateSource::Github) => [github, mirror].concat(),
+        (UpdateChannel::Stable, UpdateSource::Cnb) => [mirror, github].concat(),
+    }
+}
+
+/// `OPENIDEA_UPDATE_ENDPOINT` when set, which overrides both channels; else the endpoints of
+/// the configured channel and `source`.
+fn update_endpoints(app: &AppHandle, source: UpdateSource) -> Vec<String> {
+    use tauri::Manager;
+    let upstream = match update_endpoint_env() {
+        Some(url) => vec![url],
+        None => source_endpoints(
+            config_endpoints(app),
+            crate::updates::configured_channel(&app.state::<AppState>()),
+            source,
+            env!("CARGO_PKG_VERSION"),
+        ),
+    };
+    // fork: the fork's own release endpoint (or the override), never upstream's channels or CNB.
+    crate::fork_updater::endpoints(app.config(), upstream)
 }
 
 /// Bounds connection establishment (TCP and TLS) for the updater. reqwest divides this
@@ -679,20 +743,17 @@ fn configure_updater_client(
     ide_http::client::with_proxy(builder, proxy).connect_timeout(UPDATER_CONNECT_TIMEOUT)
 }
 
-/// How long the automatic proxy configuration (PAC download, WPAD) may hold up an update check.
-const AUTO_PROXY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-pub(crate) async fn updater(app: &AppHandle) -> IdeResult<Option<tauri_plugin_updater::Updater>> {
-    use ide_core::proxy_settings::ProxyMode;
-    use ide_http::system_proxy::{AutoProxy, auto_proxy_for};
+pub(crate) async fn updater(app: &AppHandle, source: UpdateSource) -> IdeResult<Option<tauri_plugin_updater::Updater>> {
     use tauri_plugin_updater::UpdaterExt;
-    let endpoints = crate::fork_updater::UpdateEndpoints::configured(app.config());
-    if endpoints.urls.is_empty() {
+    if !updates_configured(app) {
         return Ok(None);
     }
+    let endpoints = update_endpoints(app, source)
+        .iter()
+        .map(|u| u.parse().map_err(|e| IdeError::invalid(format!("update endpoint {u}: {e}"))))
+        .collect::<IdeResult<Vec<_>>>()?;
     let proxy = ide_core::proxy_settings::proxy();
-    let auto = proxy.mode == ProxyMode::Auto;
-    let mut builder = app.updater_builder().configure_client(move |b| configure_updater_client(b, &proxy));
+    let mut builder = app.updater_builder();
     if let Some(target) = crate::updates::portable_target(
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -700,30 +761,16 @@ pub(crate) async fn updater(app: &AppHandle) -> IdeResult<Option<tauri_plugin_up
     ) {
         builder = builder.target(target);
     }
-    let urls = endpoints
-        .urls
-        .iter()
-        .map(|url| url.parse().map_err(|e| IdeError::invalid(format!("update endpoint: {e}"))))
-        .collect::<IdeResult<Vec<_>>>()?;
-    builder = builder.endpoints(urls).map_err(|e| IdeError::invalid(e.to_string()))?;
-    // reqwest's system proxy misses PAC scripts and WPAD. The updater builder reuses one
-    // decision for all endpoints and the artifact download, so only resolve a single endpoint.
-    if let Some(endpoint) = endpoints.auto_proxy_target().filter(|_| auto) {
-        match tokio::time::timeout(AUTO_PROXY_TIMEOUT, auto_proxy_for(endpoint)).await {
-            Ok(Some(AutoProxy::Via(via))) => {
-                tracing::info!("updates: proxy {via} from the automatic proxy configuration");
-                let via = via.parse().map_err(|e| IdeError::invalid(format!("proxy {via}: {e}")))?;
-                builder = builder.proxy(via);
-            }
-            Ok(Some(AutoProxy::Direct)) => {
-                tracing::info!("updates: direct, as the automatic proxy configuration says");
-                builder = builder.no_proxy();
-            }
-            Ok(None) => {}
-            Err(_) => tracing::warn!("updates: automatic proxy configuration timed out; using the system proxy"),
-        }
-    }
-    builder.build().map(Some).map_err(|e| IdeError::unavailable(e.to_string()))
+    // fork: Windows reads the PAC / WPAD itself; on macOS `with_proxy` already does.
+    #[cfg(windows)]
+    let builder = crate::fork_updater::with_auto_proxy(builder, &endpoints).await?;
+    builder
+        .configure_client(move |b| configure_updater_client(b, &proxy))
+        .endpoints(endpoints)
+        .map_err(|e| IdeError::invalid(e.to_string()))?
+        .build()
+        .map(Some)
+        .map_err(|e| IdeError::unavailable(e.to_string()))
 }
 
 #[desktop_command(trust = always)]
@@ -734,8 +781,7 @@ pub async fn app_check_update(app: AppHandle, source: UpdateSource) -> IdeResult
 }
 
 pub(crate) async fn check_update(app: &AppHandle, source: UpdateSource) -> IdeResult<UpdateCheck> {
-    let _ = source; // fork_updater owns the endpoint list
-    let Some(updater) = updater(app).await? else {
+    let Some(updater) = updater(app, source).await? else {
         return Ok(UpdateCheck { enabled: false, update: None });
     };
     let update = tokio::time::timeout(std::time::Duration::from_secs(60), updater.check())
@@ -840,27 +886,6 @@ fn install_verified(path: &Path, bytes: Vec<u8>, install: impl FnOnce(Vec<u8>) -
     install(bytes)
 }
 
-/// fork: upstream's resumable download (`crate::updates::download_update`) fetches through the
-/// shared HTTP client, which lacks the PAC / WPAD proxy decision [`updater`] applies, so installs
-/// keep the updater plugin's own download until that client follows it (#523).
-fn resumable_update_download() -> bool {
-    false
-}
-
-async fn prepare_update(
-    initializer: impl std::future::Future<Output = IdeResult<Option<tauri_plugin_updater::Updater>>>,
-    token: &ide_core::CancellationToken,
-) -> IdeResult<tauri_plugin_updater::Update> {
-    tokio::select! {
-        result = async {
-            let updater = initializer.await?.ok_or_else(|| IdeError::unavailable("updates are not configured"))?;
-            updater.check().await.map_err(|e| IdeError::unavailable(ide_http::client::describe(&e)))?
-                .ok_or_else(|| IdeError::not_found("no update available"))
-        } => result,
-        _ = token.cancelled() => Err(IdeError::cancelled()),
-    }
-}
-
 /// Downloads and installs the available update, streaming progress to `on_progress`.
 /// Cancellable through `request` until the download completes; the UI then restarts
 /// with `app_restart`. One install runs at a time.
@@ -874,45 +899,41 @@ pub async fn app_install_update(
     request: RequestId,
     on_progress: Channel<UpdateProgress>,
 ) -> IdeResult<()> {
-    let _ = source; // fork_updater owns the endpoint list
     let _guard =
         InstallingGuard::acquire().ok_or_else(|| IdeError::unavailable("an update is already being installed"))?;
     let token = state.host.begin_request(request);
     let result = async {
         let mut throttle = ProgressThrottle::default();
         let progress = on_progress.clone();
-        let (update, bytes, checkpoint) = if resumable_update_download() {
-            let downloaded = crate::updates::download_update(&app, source, &token, move |done, total| {
+        let downloaded = tokio::select! {
+            result = crate::updates::download_update(&app, source, &token, move |done, total| {
                 if let Some(p) = throttle.report(done, total) {
                     let _ = progress.send(p);
                 }
-            })
-            .await?;
-            (downloaded.update, downloaded.bytes, Some(downloaded.path))
-        } else {
-            let update = prepare_update(updater(&app), &token).await?;
-            let mut done = 0u64;
-            let download = update.download(
-                move |len, total| {
-                    done += len as u64;
-                    if let Some(p) = throttle.report(done, total) {
-                        let _ = progress.send(p);
-                    }
-                },
-                || {},
-            );
-            let bytes = tokio::select! {
-                r = download => r.map_err(|e| IdeError::unavailable(e.to_string()))?,
-                _ = token.cancelled() => return Err(IdeError::cancelled()),
-            };
-            (update, bytes, None)
+            }) => result?,
+            _ = token.cancelled() => return Err(IdeError::cancelled()),
         };
+        let crate::updates::DownloadedUpdate { update, bytes, path } = downloaded;
+        if token.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         let _ = on_progress.send(UpdateProgress::Installing);
-        // fork: the installer is `install` below (Windows stages it for the restart). A resumable
-        // download's checkpoint goes before it runs, as upstream's `install_verified` orders it.
-        tauri::async_runtime::spawn_blocking(move || match checkpoint {
-            Some(path) => install_verified(&path, bytes, |bytes| install(update, bytes)),
-            None => install(update, bytes),
+        tauri::async_runtime::spawn_blocking(move || {
+            install_verified(&path, bytes, |bytes| {
+                #[cfg(windows)]
+                if update.target.ends_with("-portable") {
+                    let exe = tauri::utils::platform::current_exe()?;
+                    return ide_tools::portable_update::install(&exe, &bytes);
+                }
+                if crate::updates::installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) {
+                    return crate::updates::install_rpm(&bytes);
+                }
+                // fork: Windows installs at the end of the restart's quit flow.
+                crate::fork_update_install::install(&update, bytes).map_err(|e| {
+                    tracing::error!(target = %update.target, error = %e, "update install failed");
+                    IdeError::internal(e.to_string())
+                })
+            })
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?
@@ -920,33 +941,6 @@ pub async fn app_install_update(
     .await;
     state.host.end_request(request);
     result
-}
-
-#[cfg(not(windows))]
-fn install(update: tauri_plugin_updater::Update, bytes: Vec<u8>) -> IdeResult<()> {
-    if crate::updates::installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) {
-        return crate::updates::install_rpm(&bytes);
-    }
-    update.install(bytes).map_err(|e| {
-        tracing::error!(target = %update.target, error = %e, "update install failed");
-        IdeError::internal(e.to_string())
-    })
-}
-
-/// Installing on Windows ends the process at once, so it waits for the restart's quit flow. A
-/// portable build replaces its files in place without exiting, as upstream does.
-#[cfg(windows)]
-fn install(update: tauri_plugin_updater::Update, bytes: Vec<u8>) -> IdeResult<()> {
-    if update.target.ends_with("-portable") {
-        let exe = tauri::utils::platform::current_exe()?;
-        return ide_tools::portable_update::install(&exe, &bytes);
-    }
-    // Same order as upstream's install: portable, then an `.rpm` build (never one on Windows).
-    if crate::updates::installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) {
-        return crate::updates::install_rpm(&bytes);
-    }
-    crate::fork_update_install::stage(update, bytes);
-    Ok(())
 }
 
 /// Release notes of `version` from the update manifest (`latest.json`), read
@@ -965,8 +959,7 @@ pub async fn app_release_notes(
     version: String,
     source: UpdateSource,
 ) -> IdeResult<Option<BTreeMap<String, String>>> {
-    let _ = source; // fork_updater owns the endpoint list
-    let endpoints = crate::fork_updater::UpdateEndpoints::configured(app.config()).urls;
+    let endpoints = update_endpoints(&app, source);
     let client = ide_http::client::shared()?;
     for endpoint in endpoints {
         // A hanging endpoint must not leave the page on "Fetching release notes…".
@@ -1018,11 +1011,6 @@ fn notes_for(manifest: &str, version: &str) -> Option<BTreeMap<String, String>> 
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn installs_keep_the_updater_plugin_download_with_its_proxy_decision() {
-        assert!(!super::resumable_update_download());
-    }
-
     #[test]
     fn release_notes_come_from_the_manifest_of_that_version() {
         let manifest = serde_json::json!({
@@ -1126,6 +1114,80 @@ mod tests {
         );
     }
 
+    /// Channel × source × build: a build's configured endpoint serves its own channel, the
+    /// other channel uses the official manifest, and only Stable has the CNB mirror.
+    #[test]
+    fn endpoints_follow_the_channel_and_source() {
+        use UpdateChannel::{Nightly, Stable};
+        use UpdateSource::{Cnb, Github};
+        let stable_build = "0.1.57";
+        let nightly_build = "0.1.58-nightly.20261203";
+        let stable = || vec![STABLE_ENDPOINT.to_string()];
+        let nightly = || vec![NIGHTLY_ENDPOINT.to_string()];
+        let cnb = CNB_ENDPOINT.to_string();
+        for (official, version, channel, source, expected) in [
+            (stable(), stable_build, Stable, Github, vec![STABLE_ENDPOINT.into(), cnb.clone()]),
+            (stable(), stable_build, Stable, Cnb, vec![cnb.clone(), STABLE_ENDPOINT.into()]),
+            (stable(), stable_build, Nightly, Github, nightly()),
+            (stable(), stable_build, Nightly, Cnb, nightly()),
+            (nightly(), nightly_build, Nightly, Github, nightly()),
+            (nightly(), nightly_build, Nightly, Cnb, nightly()),
+            (nightly(), nightly_build, Stable, Github, vec![STABLE_ENDPOINT.into(), cnb.clone()]),
+            (nightly(), nightly_build, Stable, Cnb, vec![cnb.clone(), STABLE_ENDPOINT.into()]),
+        ] {
+            assert_eq!(
+                source_endpoints(official, channel, source, version),
+                expected,
+                "{version} on {channel:?} via {source:?}"
+            );
+        }
+    }
+
+    /// A fork's own endpoint keeps serving its own channel.
+    #[test]
+    fn a_custom_endpoint_serves_the_builds_own_channel() {
+        let custom = vec!["https://updates.example.test/latest.json".to_string()];
+        assert_eq!(
+            source_endpoints(custom.clone(), UpdateChannel::Stable, UpdateSource::Github, "0.1.57")[0],
+            custom[0]
+        );
+        assert_eq!(
+            source_endpoints(custom.clone(), UpdateChannel::Nightly, UpdateSource::Github, "0.1.58-nightly.1"),
+            custom
+        );
+    }
+
+    /// A build without an update endpoint stays without one on either channel.
+    #[test]
+    fn builds_without_updates_get_no_endpoint() {
+        for channel in [UpdateChannel::Stable, UpdateChannel::Nightly] {
+            for source in [UpdateSource::Github, UpdateSource::Cnb] {
+                for version in ["0.1.57", "0.1.58-nightly.20261203"] {
+                    assert!(source_endpoints(Vec::new(), channel, source, version).is_empty());
+                }
+            }
+        }
+    }
+
+    /// The constants are the URLs the release and nightly scripts publish to.
+    #[test]
+    fn channel_endpoints_match_the_build_configuration() {
+        assert!(include_str!("../../tauri.conf.json").contains(STABLE_ENDPOINT));
+        assert!(include_str!("../../../scripts/nightly-prepare.ts").contains(NIGHTLY_ENDPOINT));
+    }
+
+    /// Switching a nightly back to Stable does not downgrade it: the updater installs only a
+    /// higher SemVer, and a release sorts after all of its own nightlies.
+    #[test]
+    fn stable_does_not_downgrade_a_nightly() {
+        use semver::Version;
+        let nightly = Version::parse("0.1.57-nightly.20261130").unwrap();
+        assert!(Version::parse("0.1.56").unwrap() < nightly);
+        assert!(Version::parse("0.1.57").unwrap() > nightly);
+        assert!(Version::parse("0.1.57-nightly.20261130.2").unwrap() > nightly);
+        assert!(Version::parse("0.1.58-nightly.20261201").unwrap() > Version::parse("0.1.57").unwrap());
+    }
+
     #[test]
     fn updater_client_bounds_connection_setup() {
         let proxy = ide_core::proxy_settings::ProxySettings::default();
@@ -1136,26 +1198,6 @@ mod tests {
             debug.contains(&format!("connect_timeout: {:?}", UPDATER_CONNECT_TIMEOUT)),
             "the updater must not wait forever on an unreachable CDN address: {debug}"
         );
-    }
-
-    #[tokio::test]
-    async fn cancel_update_while_initializing() {
-        let token = ide_core::CancellationToken::new();
-        let (started, initialized) = tokio::sync::oneshot::channel();
-        let initializer = async {
-            started.send(()).unwrap();
-            std::future::pending::<IdeResult<Option<tauri_plugin_updater::Updater>>>().await
-        };
-        let cancel = async {
-            initialized.await.unwrap();
-            token.cancel();
-        };
-        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            tokio::join!(prepare_update(initializer, &token), cancel)
-        })
-        .await
-        .expect("cancelling an update must interrupt initialization");
-        assert!(matches!(result, Err(error) if error.kind == ide_core::error::ErrorKind::Cancelled));
     }
 
     #[test]
