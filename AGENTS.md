@@ -73,6 +73,9 @@ colours and metrics).
   user only when the change adds or alters a feature or behaviour they have to confirm (a product call,
   something they need to try), and leave that PR open until they answer (`FORK.md` Red lines; auto-merge is off).
 - The fork has no `planned` or `needs-decision` labels: ask the user about an unclear product call instead.
+- After a PR merges, check its branch tip reached `develop` (`git merge-base --is-ancestor <tip> fork/develop`);
+  a commit pushed after the merge goes in a follow-up PR cherry-picked onto `fork/develop` (#1081 merged without
+  its last Codex fix, #1086).
 
 ## Checks
 
@@ -95,6 +98,8 @@ Run what Fork CI runs for the parts you touched before opening a PR:
   build scripts check remotely with `--target aarch64-apple-darwin` (`ide-clip` does); `openidea` does not
   (`objc2-exception-helper` needs Apple's `cc`), so `src-tauri`'s macOS code first compiles in Fork CI's macOS
   job or `pnpm dev:app`. A local `cargo check -p openidea` at every macOS stop of a rebase needs the user's OK.
+- Do not call Fork CI's `Rust tests (macos-latest)` job stuck before about 90 min: five green runs on 2026-12-13
+  took 72–87 min, about 80 of them in the nextest step.
 - Node: 22.x, at least 22.22.2.
 
 ## Running and verifying the app
