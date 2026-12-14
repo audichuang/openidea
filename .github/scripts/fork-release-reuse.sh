@@ -10,11 +10,9 @@
 # older one that is about to finish (#617).
 set -euo pipefail
 
-# A candidate run is a short plan, the 120-minute build job and the artifact upload, and a develop
-# candidate may first queue behind the one in flight (develop candidates no longer cancel each
-# other). One older than this is stuck in a runner queue or hung, so it stops counting as running. The fixed 90-minute cap
-# this replaced gave up on v0.1.56-fork.7's macOS candidate 23 minutes before it succeeded.
-max_age=$((240 * 60))
+# Allow 30 minutes for the candidate's plan and queue before a 300-minute build.
+# Leave the hosted tag plan 30 minutes of its six hours for other steps and the final scan.
+max_age=$((330 * 60))
 # Bounds the whole wait too, against candidates that keep appearing.
 deadline=$(($(date +%s) + max_age))
 
