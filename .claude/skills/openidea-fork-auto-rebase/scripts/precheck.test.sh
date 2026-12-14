@@ -13,9 +13,11 @@ check() {
   local comments=${COMMENTS:-}
   # FORKTAG: fork release tags of the base (default: released); DEVCI: "status conclusion" of develop's tip Fork CI.
   local forktag=${FORKTAG-x} devci=${DEVCI:-completed success}
-  # RELRUN: "status conclusion" of the newest fork tag's fork-release run; RELEASED: published release tags;
+  # RELRUN: "status conclusion run-id" of the newest fork tag's fork-release run; RELEASED: published release tags;
   # TIP: develop's tip (the fake fork tag points at def).
   local relrun=${RELRUN:-in_progress } released=${RELEASED:-} tip=${TIP:-0123456789abcdef}
+  # CJOBS: ids of the release run's cancelled jobs; ANN: their annotation messages.
+  local cjobs=${CJOBS:-} ann=${ANN:-}
   local t
   t=$(mktemp -d)
   mkdir -p "$t/Project/openidea" "$t/bin" "$t/.config/fork-automation" "$t/.cache/fork-automation"
@@ -35,6 +37,8 @@ EOF
 [ "$fail" != fail ] || exit 1
 case "\$*" in
   *releases/latest*) echo $newest ;;
+  */jobs*) [ -z "$cjobs" ] || echo "$cjobs" ;;
+  *annotations*) [ -z "$ann" ] || echo "$ann" ;;
   *fork-release.yml*) echo "$relrun" ;;
   *"run list"*) echo "$devci" ;;
   *"release list"*) [ -z "$released" ] || echo "$released" ;;
@@ -118,5 +122,12 @@ RELRUN="in_progress " check "release running, develop moved past"          1 0 v
 RELRUN="completed failure" check "no lock, release failed, develop moved past" 0 0 v0.1.35 v0.1.35 "" ""
 RELRUN="completed failure" TIP=def check "no lock, release failed, develop on the tag" 1 0 v0.1.35 v0.1.35 "" ""
 RELRUN="completed failure" DEVCI="completed failure" check "no lock, release failed, develop CI red" 1 0 v0.1.35 v0.1.35 "" ""
+TO="The job has exceeded the maximum execution time of 2h0m0s"
+RELRUN="completed cancelled 9" CJOBS=11 ANN="$TO" check "release timed out, develop moved past"          0 0 v0.1.35 v0.1.35 v0.1.35 "1 1" 1
+RELRUN="completed cancelled 9" CJOBS=11 ANN="$TO" check "no lock, release timed out, develop moved past" 0 0 v0.1.35 v0.1.35 "" ""
+RELRUN="completed cancelled 9" CJOBS=11 ANN="The operation was canceled." check "release cancelled by hand" 1 0 v0.1.35 v0.1.35 "" ""
+RELRUN="completed cancelled 9" check "release cancelled, no cancelled job"        1 0 v0.1.35 v0.1.35 "" ""
+RELRUN="completed cancelled 9" CJOBS=11 ANN="$TO" TIP=def check "release timed out, develop on the tag" 1 0 v0.1.35 v0.1.35 "" ""
+RELRUN="in_progress - 9" CJOBS=11 ANN="$TO" check "release still running, develop moved past"  1 0 v0.1.35 v0.1.35 "" ""
 check "no lock, released"                    1 0 v0.1.35 v0.1.35 "" ""
 exit "$failed"
