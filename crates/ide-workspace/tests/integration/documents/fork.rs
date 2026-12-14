@@ -93,3 +93,33 @@ fn reload_overwritten_keeps_a_remembered_encoding_that_shows_the_restored_text()
     assert_eq!((reloaded.text.as_str(), reloaded.encoding.as_str()), ("plain\n", "windows-1252"));
     assert!(!f.events.lock().iter().any(|e| matches!(e, IdeEvent::DocEncoding { .. })));
 }
+
+/// #1089: why `forkDetach.lightweight` stays off. A tab opened through a symlink whose
+/// document was registered under its target, then retargeted while dirty: upstream's
+/// lightweight window reopens the tab's path and gets another document, and the handoff
+/// release closes the dirty one without saving. Failing here means the reopen now finds
+/// the same document: rerun #1089's check before dropping the switch.
+#[cfg(unix)]
+#[test]
+fn lightweight_handoff_through_a_retargeted_symlink_opens_another_document() {
+    let f = fixture();
+    let (t1, t2, link) = (f.root.join("t1.txt"), f.root.join("t2.txt"), f.root.join("link.txt"));
+    fs::write(&t1, "one\n").unwrap();
+    fs::write(&t2, "two\n").unwrap();
+    std::os::unix::fs::symlink(&t1, &link).unwrap();
+    let target = f.docs.open(&t1).unwrap();
+    let via_link = f.docs.open(&link).unwrap();
+    assert_eq!(target.id, via_link.id);
+    f.docs.close(target.id);
+    f.docs.edit(via_link.id, via_link.version, change(0, 0, "X")).unwrap();
+    assert!(f.docs.snapshot(via_link.id).unwrap().dirty);
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&t2, &link).unwrap();
+
+    let aux = f.docs.open(&link).unwrap();
+    f.docs.close(via_link.id);
+    assert_ne!(aux.id, via_link.id);
+    assert_eq!(aux.text, "two\n");
+    assert!(f.docs.snapshot(via_link.id).is_err());
+    assert_eq!(fs::read_to_string(&t1).unwrap(), "one\n");
+}

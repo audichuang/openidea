@@ -16,7 +16,6 @@ import { editorController } from "@/editor/core/controller";
 import { activate } from ".";
 import { NotebookEditor } from "./NotebookEditor";
 import { NotebookSession, notebookBackend } from "./session";
-import { forkNotebookReload } from "./forkNotebookReload";
 
 const held = vi.hoisted(() => ({ sessions: new Map<string, unknown>(), fileChanged: () => {} }));
 vi.mock("./session", async (original) => ({
@@ -136,8 +135,6 @@ afterAll(() => {
 let main: ReturnType<typeof notebook>;
 let offDispatcher: () => void;
 beforeEach(() => {
-  // fork: automatic reload sits behind forkNotebookReload.upstream (#872); upstream's tests run with it on.
-  forkNotebookReload.upstream = true;
   main = notebook(PATH, [
     cell("code-a", "code", "a = 1"),
     cell("text", "markdown", "# Title"),
@@ -148,7 +145,6 @@ beforeEach(() => {
   setContext("projectOpen", true);
 });
 afterEach(() => {
-  forkNotebookReload.upstream = false;
   cleanup();
   offDispatcher();
   held.sessions.clear();
