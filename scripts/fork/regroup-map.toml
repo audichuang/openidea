@@ -1,6 +1,6 @@
 # Topic map for scripts/fork/regroup.py: glob -> topic, first match wins (fnmatch: * also
 # matches "/"). Commit order is the order below, except "last = true" topics, which go last.
-# A path that differs from upstream and that no glob matches makes regroup.py fail: add it.
+# Move paths reported under the temporary 未歸類 topic into their permanent topics here.
 # Topics hold whole files. A file several features changed goes to 接線與生成檔, so a topic
 # commit holds only its own feature; still, going back to upstream is a PR per feature, never
 # a revert of a topic commit.

@@ -6,8 +6,8 @@ Usage: regroup.py <base> <tip> [--map FILE]
 
 Every path that differs between <base> and <tip> goes to the first topic in the map
 (scripts/fork/regroup-map.toml by default) whose glob matches it (fnmatch, so * also matches
-"/"). A differing path no topic matches is an error: the map has to name every path. Starting
-from <base>, each topic in map order becomes one commit that sets its paths to <tip>'s content
+"/"). Unmatched paths share a temporary topic and are listed on stderr for the next map update.
+Starting from <base>, each topic in map order becomes one commit that sets its paths to <tip>'s content
 (deletions included); topics with "last = true" are matched in map order like the rest but
 committed after all others, so shared wiring files (locales, lib.rs, bindings) can sit at the
 top of the map and still win their paths. Commits are built with read-tree/update-index/
@@ -59,7 +59,9 @@ def regroup(base, tip, map_file):
     diff = changes(base, tip)
     groups, unmatched = assign(diff, topics)
     if unmatched:
-        sys.exit("paths no topic matches (add them to the map):\n  " + "\n  ".join(unmatched))
+        print("paths no topic matches (add them to the map):\n  " + "\n  ".join(unmatched), file=sys.stderr)
+        topics.append({"name": "未歸類"})
+        groups["未歸類"] = unmatched
     email = git("config", "user.email").strip()
     if not email.endswith("@users.noreply.github.com"):
         sys.exit(f"user.email {email} is not a GitHub noreply address")
@@ -126,9 +128,9 @@ def self_test():
         run("git", "commit", "-q", "--allow-empty", "-m", "fixup! tip1")
         tip = run("git", "rev-parse", "HEAD")
         good = pathlib.Path(repo, "map.toml")
-        good.write_text('[[topic]]\nname = "wiring"\nlast = true\nglobs = ["*lib.rs"]\n'
-                        '[[topic]]\nname = "A"\nglobs = ["a/*", "link", "x*"]\n'
-                        '[[topic]]\nname = "B"\nglobs = ["b/*", "*.rs"]\n')
+        short = ('[[topic]]\nname = "wiring"\nlast = true\nglobs = ["*lib.rs"]\n'
+                 '[[topic]]\nname = "A"\nglobs = ["a/*", "link", "x*"]\n')
+        good.write_text(short + '[[topic]]\nname = "B"\nglobs = ["b/*", "*.rs"]\n')
         cwd = os.getcwd()
         os.chdir(repo)
         try:
@@ -142,12 +144,18 @@ def self_test():
                 raise AssertionError("a base that is not an ancestor must fail")
             except SystemExit as e:
                 assert "not an ancestor" in str(e), e
-            pathlib.Path("short.toml").write_text('[[topic]]\nname = "A"\nglobs = ["a/*"]\n')
-            try:
-                regroup(base, tip, "short.toml")
-                raise AssertionError("unmatched paths must fail")
-            except SystemExit as e:
-                assert "b/new.txt" in str(e) and "a/one.txt" not in str(e), e
+            pathlib.Path("short.toml").write_text(short)
+            result = subprocess.run([sys.executable, __file__, base, tip, "--map", "short.toml"],
+                                    capture_output=True, text=True)
+            assert result.returncode == 0, result.stderr
+            folded = result.stdout.strip()
+            reported = [line.strip() for line in result.stderr.splitlines() if line.startswith("  ")]
+            assert reported == ["b/new.txt", "b/two.txt"], result.stderr
+            assert run("git", "rev-parse", f"{folded}^{{tree}}") == run("git", "rev-parse", f"{tip}^{{tree}}")
+            log = run("git", "log", "--format=%s", f"{base}..{folded}").splitlines()
+            assert log == ["fork: wiring（1 個路徑）", "fork: 未歸類（2 個路徑）", "fork: A（5 個路徑）"], log
+            assert run("git", "diff", "--name-only", folded + "^^", folded + "^").splitlines() == [
+                "b/new.txt", "b/two.txt"]
         finally:
             os.chdir(cwd)
     print("self-test ok")
