@@ -3,8 +3,8 @@ description: >-
   Caches the whole cargo target directory, workspace crates included, under a key that rolls with
   every develop commit, so a build recompiles only the crates changed since the cached commit.
   `restore` (after the Rust toolchain is installed, before cargo) restores the newest entry and
-  makes file mtimes say what changed; `save` (develop only, after cargo) stores it and deletes the
-  older entries of the same name and OS.
+  makes file mtimes say what changed; `save` (develop only, after cargo) deletes the older entries
+  of the same name and OS, then stores it.
 inputs:
   mode:
     description: restore or save.
@@ -180,15 +180,10 @@ runs:
           /c/Windows/System32/tar.exe -cf - target | zstd -T0 -1 -q -f -o "$ARCHIVE"
           echo "packed $(du -h "$ARCHIVE" | cut -f1) in $((SECONDS - start)) s"
         fi
+    # Delete the family's other entries before saving, not after: the repo's 30 GB cache budget holds
+    # one entry per family with no room for a second, and a full budget makes the cache read-only, so
+    # save-then-delete failed every save from 12-10 and froze every family there (#1129).
     - if: inputs.mode == 'save' && github.ref == 'refs/heads/develop'
-      id: save
-      uses: actions/cache/save@v4
-      env:
-        ZSTD_CLEVEL: "1"
-      with:
-        path: ${{ runner.os == 'Windows' && steps.key.outputs.archive || format('{0}/target', inputs.workdir) }}
-        key: ${{ steps.key.outputs.prefix }}${{ github.sha }}
-    - if: inputs.mode == 'save' && github.ref == 'refs/heads/develop' && steps.save.outcome == 'success'
       name: Delete superseded target caches
       shell: bash
       env:
@@ -197,11 +192,14 @@ runs:
         FAMILY: tgt-${{ inputs.name }}-${{ runner.os }}-
       run: |
         caches=$(gh cache list -R "$GITHUB_REPOSITORY" --key "$FAMILY" --ref "$GITHUB_REF" --limit 100 --json id,key)
-        # cache/save can warn and succeed without uploading; retain the old cache in that case.
-        if ! jq -e --arg keep "$KEEP" 'any(.[]; .key == $keep)' <<< "$caches" >/dev/null; then
-          echo '::warning::new target cache not found after save; keeping previous entries'
-          exit 0
-        fi
         # Windows jq.exe writes CRLF; strip it so the ids reach gh intact.
         jq -r --arg keep "$KEEP" '.[] | select(.key != $keep) | .id' <<< "$caches" | tr -d '\r' |
           while read -r id; do gh cache delete -R "$GITHUB_REPOSITORY" "$id"; done
+    - if: inputs.mode == 'save' && github.ref == 'refs/heads/develop'
+      id: save
+      uses: actions/cache/save@v4
+      env:
+        ZSTD_CLEVEL: "1"
+      with:
+        path: ${{ runner.os == 'Windows' && steps.key.outputs.archive || format('{0}/target', inputs.workdir) }}
+        key: ${{ steps.key.outputs.prefix }}${{ github.sha }}
