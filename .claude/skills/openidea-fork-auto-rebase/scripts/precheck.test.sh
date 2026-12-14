@@ -43,7 +43,12 @@ case "\$*" in
   *"run list"*) echo "$devci" ;;
   *"release list"*) [ -z "$released" ] || echo "$released" ;;
   *commits/*) echo $(iso_ago "$age") ;;
-  *"pr list"*) echo "7 $(iso_ago "$age")" ;;
+  *"pr list"*)
+    if [ "${PR_STATE:-OPEN}" = CLOSED ] && [[ "\$*" != *"--state all"* ]]; then exit 0; fi
+    while [ \$# -gt 0 ]; do
+      [ "\$1" = --jq ] && { jq -r "\$2" <<<'[{"number":7,"state":"${PR_STATE:-OPEN}","headRefOid":"${PR_HEAD:-abc}","updatedAt":"$(iso_ago "$age")"}]'; exit; }
+      shift
+    done ;;
   *"pr view"*)
     if [ -n '$comments' ]; then
       while [ \$# -gt 0 ]; do [ "\$1" = --jq ] && { jq -r "\$2" <<<'$comments'; exit; }; shift; done
@@ -59,7 +64,8 @@ EOF
   local alerted=0
   grep -q '^ALERT' <<<"$out" && alerted=1
   rm -rf "$t"
-  if [ "$rc" != "$want" ] || [ "$alerted" != "$want_alert" ]; then
+  if [ "$rc" != "$want" ] || [ "$alerted" != "$want_alert" ] ||
+     { [ -n "${EXPECT:-}" ] && ! grep -Fxq "$EXPECT" <<<"$out"; }; then
     echo "FAIL $label: exit $rc (want $want), alert $alerted (want $want_alert)"
     sed 's/^/    /' <<<"$out"
     failed=1
@@ -110,6 +116,54 @@ COMMENTS="{\"comments\":[$NH,{\"author\":{\"login\":\"mallory\"},\"body\":\"<!--
   check "real filter: outsider's approval"              1 0 v0.1.35 v0.1.34 v0.1.35 ""
 COMMENTS="{\"comments\":[$NH,$AP,{\"author\":{\"login\":\"mallory\"},\"body\":\"<!-- auto-rebase:needs-human -->\"}]}" \
   check "real filter: outsider's needs-human after approval" 0 0 v0.1.35 v0.1.34 v0.1.35 ""
+MV="{$ME,\"body\":\"<!-- auto-rebase:develop-moved abc -->\"}"
+HOLD="{$ME,\"body\":\"<!-- auto-rebase:hold-release abc -->\\nstop before tag\"}"
+HELD="release held: rebase/v0.1.35 at abc"
+COMMENTS="{\"comments\":[$HOLD,$MV]}" EXPECT="$HELD" \
+  check "held release is distinct from in flight" 1 0 v0.1.35 v0.1.35 v0.1.35 ""
+COMMENTS="{\"comments\":[$NH,$AP,$MV,$HOLD]}" EXPECT="$HELD" \
+  check "hold outlives six hours and earlier approval" 1 0 v0.1.36 v0.1.35 v0.1.35 "" 8
+COMMENTS="{\"comments\":[$MV,$HOLD,$AP,$NH]}" EXPECT="$HELD" RELRUN="completed failure" \
+  check "withdrawn approval blocks failed release recovery" 1 0 v0.1.35 v0.1.35 v0.1.35 ""
+COMMENTS="{\"comments\":[$MV,$HOLD,{$ME,\"body\":\"<!-- auto-rebase:approved def -->\"}]}" EXPECT="$HELD" \
+  check "wrong SHA cannot release hold" 1 0 v0.1.35 v0.1.35 v0.1.35 "" 8
+COMMENTS="{\"comments\":[$MV,$HOLD,{\"author\":{\"login\":\"mallory\"},\"body\":\"<!-- auto-rebase:approved abc -->\"}]}" EXPECT="$HELD" \
+  check "outsider cannot approve held release" 1 0 v0.1.35 v0.1.35 v0.1.35 "" 8
+COMMENTS="{\"comments\":[$MV,$HOLD,$AP,{\"author\":{\"login\":\"mallory\"},\"body\":\"<!-- auto-rebase:hold-release abc -->\"}]}" \
+  EXPECT="release approved: rebase/v0.1.35 at abc" check "owner approval resumes despite outsider hold" 0 0 v0.1.35 v0.1.35 v0.1.35 ""
+COMMENTS="{\"comments\":[$HOLD,$MV,$AP,$MV]}" EXPECT="in flight: rebase/v0.1.35" \
+  check "resumed release does not start every hour" 1 0 v0.1.35 v0.1.35 v0.1.35 ""
+COMMENTS="{\"comments\":[$HOLD,$AP,$MV,$NH,$AP]}" EXPECT="release approved: rebase/v0.1.35 at abc" \
+  check "re-approval after needs-human resumes a claimed release" 0 0 v0.1.35 v0.1.35 v0.1.35 ""
+for suffix in "" " ABC" " <sha>"; do
+  COMMENTS="{\"comments\":[$MV,{$ME,\"body\":\"<!-- auto-rebase:hold-release$suffix -->\"}]}" \
+    EXPECT="release held: rebase/v0.1.35 at invalid" check "malformed hold '$suffix' blocks stale recovery" 1 0 v0.1.35 v0.1.35 v0.1.35 "" 8
+done
+COMMENTS="{\"comments\":[$HOLD]}" EXPECT="$HELD" \
+  check "interrupted before develop-moved still held" 1 0 v0.1.35 v0.1.35 v0.1.35 "" 8
+COMMENTS="{\"comments\":[$HOLD,$AP]}" EXPECT="release approved: rebase/v0.1.35 at abc" \
+  check "approved before lease push" 0 0 v0.1.35 v0.1.34 v0.1.35 ""
+COMMENTS="{\"comments\":[$HOLD,$AP]}" EXPECT="release approved: rebase/v0.1.35 at abc" TIP=abc \
+  check "approved after push without develop-moved" 0 0 v0.1.35 v0.1.35 v0.1.35 ""
+OLD_HOLD="{$ME,\"body\":\"<!-- auto-rebase:hold-release def -->\"}"
+OLD_AP="{$ME,\"body\":\"<!-- auto-rebase:approved def -->\"}"
+OLD_MV="{$ME,\"body\":\"<!-- auto-rebase:develop-moved def -->\"}"
+COMMENTS="{\"comments\":[$OLD_HOLD,$OLD_AP,$OLD_MV]}" EXPECT="release held: rebase/v0.1.35 at def" \
+  check "old approval and moved cannot clear hold on changed lock tip" 1 0 v0.1.35 v0.1.35 v0.1.35 "" 8
+COMMENTS="{\"comments\":[$OLD_HOLD,$OLD_AP,$HOLD,$AP]}" EXPECT="release approved: rebase/v0.1.35 at abc" \
+  check "replacement hold accepts new tip approval" 0 0 v0.1.35 v0.1.34 v0.1.35 ""
+PR_STATE=CLOSED COMMENTS="{\"comments\":[$HOLD,$MV]}" EXPECT="$HELD" \
+  check "closing PR cannot discard hold" 1 0 v0.1.35 v0.1.35 v0.1.35 "" 8
+PR_STATE=CLOSED COMMENTS="{\"comments\":[$HOLD,$AP]}" EXPECT="release approved: rebase/v0.1.35 at abc" \
+  check "closed PR can resume held release on approval" 0 0 v0.1.35 v0.1.35 v0.1.35 ""
+PR_STATE=CLOSED COMMENTS="{\"comments\":[$NH,$AP]}" EXPECT="in flight: rebase/v0.1.35" \
+  check "closed PR without hold cannot approve new run" 1 0 v0.1.35 v0.1.34 v0.1.35 ""
+PR_STATE=CLOSED PR_HEAD=def COMMENTS="{\"comments\":[$OLD_HOLD]}" \
+  check "old closed hold lets a reused lock go stale" 0 0 v0.1.35 v0.1.34 v0.1.35 "" 8
+PR_STATE=CLOSED COMMENTS="{\"comments\":[$OLD_HOLD,$OLD_AP,$OLD_MV]}" \
+  check "old claimed hold on a closed PR cannot block stale recovery" 0 0 v0.1.35 v0.1.34 v0.1.35 "" 8
+PR_STATE=CLOSED PR_HEAD=def COMMENTS="{\"comments\":[$HOLD]}" \
+  check "closed PR with another head is ignored even if hold matches" 0 0 v0.1.35 v0.1.34 v0.1.35 "" 8
 FORKTAG= check "same release, never released, CI green" 0 0 v0.1.46 v0.1.46 "" ""
 FORKTAG= DEVCI="in_progress " check "same release, never released, CI running" 1 0 v0.1.46 v0.1.46 "" ""
 FORKTAG= DEVCI="completed failure" check "same release, never released, CI red" 1 0 v0.1.46 v0.1.46 "" ""

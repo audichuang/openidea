@@ -26,6 +26,7 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
 - vNEW＝`gh api repos/l0ng-ai/openidea/releases/latest --jq .tag_name`（須符合 `^v[0-9]+\.[0-9]+\.[0-9]+$`）。
 - vOLD＝`git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-fork*' fork/develop`。
 - 鎖用 `git ls-remote fork 'refs/heads/rebase/*'` 判斷。有 `rebase/vX`：
+  - 先查鎖最新 PR 的 `hold-release`。已關閉的 PR 只認 `headRefOid` 和 hold 的 sha 都等於鎖 tip 的那次暫停，否則當作沒有 PR。未核可（`release held`）就停，不收鎖、不過期；PR 開著時格式錯或 tip 變了也擋，須補正確的 hold 再核可。只認最後一次 hold 和 needs-human 之後的最後一則 approved，sha 須等於 hold 和鎖 tip，不要求有 develop-moved。`release approved` 時重開已關的 PR；核可的 tip 已在 `fork/develop` 歷史上就重留同 sha 的 develop-moved，接下一條；還沒移動則走下面 approved 的閘門與第 4 步，沿用 hold 記的 lease，不重留同一個 hold。
   - PR 開著、有 `<!-- auto-rebase:develop-moved <sha> -->` 留言（前一次 run 移動 develop 後、發版途中死了，或發版失敗）→ vNEW=vX、PR=那個 PR，直接做第 6 步，發的是最後一則 develop-moved 留言裡的 sha；vOLD 與 OLD_DEVELOP 取 PR 說明。
     - 例外：那個 sha 已有 `vX-fork.N` tag，但這個 tag 沒有已發布的 Release（`gh release view <tag> -R audichuang/openidea` 失敗），它最近一次 fork-release run 是 completed failure，或是 completed cancelled 而且有個被取消的 job 帶 `The job has exceeded the maximum execution time` annotation（job 撞到 timeout-minutes；人手取消或被新 run 取代的 cancelled 沒有這行，不算，留給使用者），而 `fork/develop` 已經越過它（`git merge-base --is-ancestor <sha> fork/develop` 成功、兩者不同），`fork/develop` 的 develop push Fork CI `Fork CI passed` 成功。tag 的 run 永遠用 tag 那個 commit 的 workflow，所以 workflow 本身的問題重跑修不好，只能發新的 commit（v0.1.48-fork.1：macOS 的 tsc 超過 Node heap，#354、#355）。
     - 這時改發 `fork/develop`：先在 PR 留一則第一行是 `<!-- auto-rebase:develop-moved <fork/develop 完整 sha> -->` 的留言，寫明舊 tag 為什麼失敗、`<舊 sha>..fork/develop` 帶進哪些 commit，再做第 6 步。第 6 步第 1 點會照常算下一個 N；舊 tag 不刪也不移。precheck 看到這個狀態就起 run，不等鎖過期。
@@ -337,13 +338,13 @@ CLEAN、MECHANICAL 先做第 3b 步第 1 點的保留路徑檢查：命中的全
 
 **同一個 SHA**：移動前在 PR 留一則「閘門對照」，每個閘門一行寫它是在哪個 SHA 上過的，全部都要等於 `git rev-parse HEAD`，結果寫 PASS：快速檢查、第 2 步完整閘門（`pnpm knip`、`pnpm test`、clippy）、第 3 步發版閘門的 run（腳本印的 `evidence: <id>`；當時還沒跑完或紅的 macOS Rust tests、E2E 一併寫明）、MANUAL 的 self-reviewed、有 chrome 命中時的 chrome-verified、第 3e 步的候選（run id、`headSha`、版本、兩個平台的 artifact 名；這一行沒有或失敗不擋移動，寫明即可）。任何一行是舊 SHA 就回那一步在 HEAD 上重跑，不拿舊 SHA 的綠代替。記錄前 `git status --porcelain` 要是空的（`rust-remote` 會把 `Cargo.lock` 拉回本機，舊 SHA 的指令可能改了工作樹）。從第 0 步 approved 進來的只對 Fork CI 這一行（其餘由核可涵蓋）。保留路徑、安全規則、第 6 步推 tag 前的重查與發版授權都不因並行而放寬。
 
-`git rev-parse fork/develop` 已經等於 HEAD（使用者自己移過，或前一次 run 推完還沒留言就死了）→ 不推，直接留 develop-moved 留言。否則：
+派工要停在 tag 前，**推 develop 前**先在 PR 留第 7 步的 hold-release（附 lease 預期的 develop sha），讀回確認 sha 等於 HEAD 與鎖 tip 才繼續。若 `fork/develop` 已等於 HEAD，省略推送、照留 develop-moved；否則：
 
 ```sh
 git push --force-with-lease=develop:OLD_DEVELOP fork HEAD:develop
 ```
 
-lease 失敗（develop 在這期間合進了別的 PR）→ 能證明完整帶進時把新 commit 帶進鎖，不從頭重來：`git fetch fork develop`，`NEWDEV=$(git rev-parse fork/develop)`，先確認 `git merge-base --is-ancestor OLD_DEVELOP NEWDEV`（develop 被改寫過就不成立），記下帶進前的 `PRE=$(git rev-parse HEAD)`，把 `git log --reverse --no-merges --format=%H OLD_DEVELOP..NEWDEV` 依序 `git cherry-pick`，再確認結果和三方合併逐位元組相同：`[ "$(git merge-tree --write-tree --merge-base=OLD_DEVELOP "$PRE" NEWDEV)" = "$(git rev-parse 'HEAD^{tree}')" ]`（merge-tree 有衝突時印的不只一行，也算不成立；merge commit 自己帶的改動會在這裡被抓到）。成立 → 推 `rebase/vNEW`，回第 2、3 步：新 SHA 要自己過發版閘門，第 3b 步只審帶進的 commit；之後的 lease 用 `--force-with-lease=develop:NEWDEV`，OLD_DEVELOP、FOLDED、OT 都不變。上面任何一條不成立、cherry-pick 衝突，或從第 0 步 approved 進來（推鎖會讓核可作廢）→ HEAD 不在 `fork/develop` 或 `fork/backup/*` 上就先 `git push fork "HEAD:refs/heads/backup/rebase-vNEW-$RUN"`（從 approved 進來的 HEAD 含使用者審過的解法），再 PR 留言說明後關閉、刪 `rebase/vNEW` 與 `ci-base/vNEW`，通知「下一次 run 從新的 develop 重來」，結束。成功 → PR 留言 `<!-- auto-rebase:develop-moved <HEAD 完整 sha> -->`。
+lease 失敗（develop 在這期間合進了別的 PR）→ 能證明完整帶進時把新 commit 帶進鎖，不從頭重來：`git fetch fork develop`，`NEWDEV=$(git rev-parse fork/develop)`，先確認 `git merge-base --is-ancestor OLD_DEVELOP NEWDEV`（develop 被改寫過就不成立），記下帶進前的 `PRE=$(git rev-parse HEAD)`，把 `git log --reverse --no-merges --format=%H OLD_DEVELOP..NEWDEV` 依序 `git cherry-pick`，再確認結果和三方合併逐位元組相同：`[ "$(git merge-tree --write-tree --merge-base=OLD_DEVELOP "$PRE" NEWDEV)" = "$(git rev-parse 'HEAD^{tree}')" ]`（merge-tree 有衝突時印的不只一行，也算不成立；merge commit 自己帶的改動會在這裡被抓到）。成立 → 推 `rebase/vNEW`，有 hold 就為新 tip 重留（lease 用 NEWDEV，舊核可失效），回第 2、3 步：新 SHA 要自己過發版閘門，第 3b 步只審帶進的 commit；之後的 lease 用 `--force-with-lease=develop:NEWDEV`，OLD_DEVELOP、FOLDED、OT 都不變。上面任何一條不成立、cherry-pick 衝突，或從第 0 步 approved 進來（推鎖會讓核可作廢）→ 有 hold 就留 needs-human、保留鎖並交回主線；其餘 HEAD 不在 `fork/develop` 或 `fork/backup/*` 上就先 `git push fork "HEAD:refs/heads/backup/rebase-vNEW-$RUN"`（從 approved 進來的 HEAD 含使用者審過的解法），再 PR 留言說明後關閉、刪 `rebase/vNEW` 與 `ci-base/vNEW`，通知「下一次 run 從新的 develop 重來」，結束。成功 → PR 留言 `<!-- auto-rebase:develop-moved <HEAD 完整 sha> -->`。尚待同意發版就做完本步的 workflow 檢查後去第 7 步。
 
 推送成功後，新 SHA 的 develop run 可能被舊 SHA 的 run 卡住：`fork-ci.yml` 對 develop 不取消進行中的 run，週一的暖快取排程常和 rebase 撞在一起（11-30 新 run 因此 pending 7 分鐘）。推完跑 `gh run list -R audichuang/openidea --workflow fork-ci.yml --branch develop --json databaseId,headSha,status,event`：新 SHA 的 run 是 `pending`／`queued`，而另一個 run 的 `headSha` 不是新 SHA、還在 `in_progress`／`queued`，先確認 `git ls-remote fork refs/heads/develop` 仍是新 SHA、那個 run 的 `headSha` 是 `OLD_DEVELOP` 或它的祖先（`git merge-base --is-ancestor <那個 sha> OLD_DEVELOP`：真的是被取代的舊 develop，不是之後又合進來的新 commit），才 `gh run cancel <那個 id> -R audichuang/openidea`，寫進細節。只取消這種；新 SHA 的 run 已經在跑就不動別的 run。新 run 會存下同一週的快取，暖快取不會因此少掉。發版不等這個 run（第 6 步第 3 點用同一個 SHA 在 `rebase/vNEW` 上的 run 當證據）；它照跑，負責暖快取與第二次驗證，第 6 步第 5 點發版後等它。
 
@@ -388,9 +389,9 @@ develop 一移動（含已在 HEAD 不重推的情況）就列出這次 rebase �
 
 任何結局都先把第 3d 步的候選表寫完（放棄 rebase、交人也一樣）。保留鎖給人的結局（第 1 步放棄、第 2、3 步修不過、第 4 步不移動），還沒有 PR 就照第 1 步第 6 點開（交人用的 PR 不要求快速檢查通過，PR 說明寫哪一項沒過、輸出尾段；放棄 rebase 的不要把 HEAD 推上去蓋掉鎖，PR 說明寫卡在哪個檔），再留言 `<!-- auto-rebase:needs-human -->`。沒有這個留言，precheck 六小時後會判定鎖過期，把分支刪掉重跑，使用者接手的東西就沒了。
 
-派工指示要你停在第 4 步前、由別人（主線 session）做 lease 推送或發版時，回報主線之外照樣推 Bark，標題寫「vNEW 等主線推送 PR #N」：主線 session 沒掛等待時，回報和 PR 留言都叫不醒它，Bark 至少讓使用者知道在等誰（12-04 的 #755 做完後主線閒置約 2.5 小時）。
+派工停在第 4 步前或移動後等同意發版，回報主線也推 Bark（「vNEW 等主線推送／等同意發版 PR #N」）。後者在第 4 步推送前留 `<!-- auto-rebase:hold-release <完整 sha> -->`，附同 sha 的 `<!-- auto-rebase:approved <完整 sha> -->` 交回方法。只限使用者明確同意後以 `audichuang` 核可；worker 與排程同帳號也禁止自行核可。留言與 Bark 都寫「不發就保留鎖、不核可，請主線處理回退；關 PR 或刪鎖都不能取消發版，刪鎖可能自動補發」。保留 PR 與鎖，只寫第 6 步第 2 點的 notes，不推 tag。提早交回前把 `$MAIN/.rebase-review/` 整份（含 notes.md 與閘門證據）複製到 `~/Project/openidea/.agent-work/upstream-steward/rebase-vNEW-$RUN/`，核對後回報路徑。
 
-一次交人只留一則 needs-human。留完之後要補充或更正（多驗了一項、上一則寫錯），先重讀 PR 留言，用 `gh api -X PATCH repos/audichuang/openidea/issues/comments/<id> -F body=@<檔>` 改那一則，或另留一則第一行不是標記的留言。不要再留第一行是 `<!-- auto-rebase:needs-human -->` 的留言：precheck 只認排在最後一則 needs-human 之後的 approved，所以使用者在這之間留的核可會作廢（v0.1.53 的 PR #511：run 在 06:59Z 交人後 07:03Z 補了一則 needs-human 的更正，蓋掉 07:01Z 的核可，晚一小時發版）。更正改變了要使用者決定的事、而他已經核可時，在補充留言裡寫明，撤回由他自己留 needs-human。排程只有兩處會在核可之後留 needs-human：第 0 步拒絕核可（sha 的 Fork CI 不綠，或上游撤回了 vX 的 Release），以及第 6 步第 3 點推 tag 前重查 Fork CI 不綠。
+一次交人只留一則 needs-human。留完之後要補充或更正（多驗了一項、上一則寫錯），先重讀 PR 留言，用 `gh api -X PATCH repos/audichuang/openidea/issues/comments/<id> -F body=@<檔>` 改那一則，或另留一則第一行不是標記的留言。不要再留第一行是 `<!-- auto-rebase:needs-human -->` 的留言：precheck 只認排在最後一則 needs-human 之後的 approved，所以使用者在這之間留的核可會作廢（v0.1.53 的 PR #511：run 在 06:59Z 交人後 07:03Z 補了一則 needs-human 的更正，蓋掉 07:01Z 的核可，晚一小時發版）。更正改變了要使用者決定的事、而他已經核可時，在補充留言裡寫明，撤回由他自己留 needs-human。排程在核可之後留 needs-human 的情況：第 0 步拒絕核可（sha 的 Fork CI 不綠，或上游撤回了 vX 的 Release）、第 4 步持有 hold 時 lease 失敗，以及第 6 步第 3 點推 tag 前重查 Fork CI 不綠。
 
 組內容與送出在同一個 Bash 指令裡：
 
@@ -431,6 +432,6 @@ app 下次啟動會提示更新，按更新即可
 ## 限制
 
 - 不 push `origin`、不對上游開 PR。`main` 與 tag 只在第 6 步動；`develop` 只在第 4 步那一次 lease 推送動。
-- 不刪 `backup/*`；不動 `~/Project/openidea` 主 checkout（唯一例外是寫第 3d 步的盤點檔到它的 `.agent-work/`，不碰 git 狀態）；暫時 worktree 只用 `../ar-$RUN-*`，用完刪。
+- 不刪 `backup/*`；不動 `~/Project/openidea` 主 checkout（只在它的 `.agent-work/` 存盤點與交接檔，不碰 git 狀態）；暫時 worktree 只用 `../ar-$RUN-*`，用完刪。
 - 不放寬的三條，任何例外與 Fable 的裁定都不能越過：fork 造成的紅不放行；重現出的資料遺失要擋；ClipCode 格式與更新鏈交給使用者。
 - 不在本機編 Rust（Mac mini 磁碟），不安裝或更新 app、不開 app。唯一例外是第 3c 步的 `pnpm dev:app`，做完照它的收尾清掉。
