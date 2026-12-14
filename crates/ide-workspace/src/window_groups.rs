@@ -92,6 +92,23 @@ pub fn should_group_new_project(
         }
 }
 
+/// Why windows cannot join a native tab group now (macOS), given whether the group is entering or
+/// leaving fullscreen and, for each window that must join, whether it is in a fullscreen Space of
+/// its own and whether it is entering or leaving fullscreen. With no window to join, nothing is
+/// blocked: switching tabs never waits on a transition.
+pub fn tab_join_blocker(group_moving: bool, joining: impl IntoIterator<Item = (bool, bool)>) -> Option<&'static str> {
+    let mut joining = joining.into_iter().peekable();
+    joining.peek()?;
+    let (fullscreen, moving) = joining.fold((false, group_moving), |(f, m), (fs, mv)| (f || fs, m || mv));
+    if moving {
+        Some("A project window is entering or leaving full screen. Try again when it has.")
+    } else if fullscreen {
+        Some("Another project window is in its own full screen space. Exit full screen there first.")
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowGroup {
     pub members: Vec<String>,
@@ -216,6 +233,9 @@ pub struct SavedWindows {
     pub projects: Vec<PathBuf>,
     /// Index into `projects` of the group's selected tab.
     pub selected: usize,
+    /// fork: the group was in a fullscreen Space (files saved before this field: not).
+    #[serde(default)]
+    pub fullscreen: bool,
 }
 
 /// The project windows open now, to reopen at the next start: every group with its selected
@@ -231,7 +251,7 @@ pub fn session(
     for group in groups {
         let projects: Option<Vec<PathBuf>> = group.members.iter().map(|label| project_of(label)).collect();
         let selected = group.members.iter().position(|l| l == &group.selected).unwrap_or(0);
-        saved.push(SavedWindows { projects: projects?, selected });
+        saved.push(SavedWindows { projects: projects?, selected, fullscreen: false });
     }
     for label in windows {
         if groups.iter().any(|g| g.members.contains(label)) {
@@ -240,7 +260,7 @@ pub fn session(
         if let Some(project) = project_of(label)
             && !saved.iter().any(|s| s.projects.contains(&project))
         {
-            saved.push(SavedWindows { projects: vec![project], selected: 0 });
+            saved.push(SavedWindows { projects: vec![project], selected: 0, fullscreen: false });
         }
     }
     Some(saved)
@@ -251,6 +271,32 @@ mod tests {
     use super::*;
     fn members(values: &[&str]) -> Vec<String> {
         values.iter().map(|s| (*s).into()).collect()
+    }
+
+    #[test]
+    fn tab_join_waits_for_transitions_and_other_fullscreen_spaces() {
+        // Switching tabs adds no window: never blocked, even mid transition.
+        assert_eq!(tab_join_blocker(true, []), None);
+        assert_eq!(tab_join_blocker(false, [(false, false)]), None);
+        assert!(tab_join_blocker(true, [(false, false)]).is_some());
+        assert!(tab_join_blocker(false, [(false, false), (false, true)]).is_some());
+        assert!(tab_join_blocker(false, [(true, false)]).is_some());
+    }
+
+    // fork: a `window-groups.json` the fork wrote before (`SavedGroup`) reads as upstream's entries.
+    #[test]
+    fn saved_windows_read_the_fork_files_with_and_without_fullscreen() {
+        let read: Vec<SavedWindows> = serde_json::from_str(
+            r#"[{"projects":["/a","/b"],"selected":1,"fullscreen":true},{"projects":["/c"],"selected":0}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read,
+            [
+                SavedWindows { projects: vec!["/a".into(), "/b".into()], selected: 1, fullscreen: true },
+                SavedWindows { projects: vec!["/c".into()], selected: 0, fullscreen: false },
+            ]
+        );
     }
 
     #[test]
@@ -354,9 +400,9 @@ mod tests {
         assert_eq!(
             session(&groups, &windows, project_of).unwrap(),
             [
-                SavedWindows { projects: vec!["/b".into(), "/c".into()], selected: 1 },
-                SavedWindows { projects: vec!["/a".into()], selected: 0 },
-                SavedWindows { projects: vec!["/d".into()], selected: 0 },
+                SavedWindows { projects: vec!["/b".into(), "/c".into()], selected: 1, fullscreen: false },
+                SavedWindows { projects: vec!["/a".into()], selected: 0, fullscreen: false },
+                SavedWindows { projects: vec!["/d".into()], selected: 0, fullscreen: false },
             ]
         );
         // A grouped window still opening its project: keep the previous session.

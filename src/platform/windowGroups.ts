@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { call, commands, isTauri, onIdeEvent, type WindowTab } from "./ipc";
-import { startupLaunchHandled, useProject } from "./project";
+import { useProject } from "./project";
+import { startupProjectKnown } from "./forkStartupProject";
 import { setContext } from "./context";
 
 export const useWindowGroup = create<{ tabs: WindowTab[] }>(() => ({ tabs: [] }));
@@ -36,9 +37,11 @@ export function installWindowGroups(): () => void {
   if (!isTauri()) return () => {};
   let disposed = false;
   const refresh = () => void refreshWindowGroup().catch(console.warn);
+  // fork: once this window's startup project is known, also when it stays on welcome: reopening the
+  // groups only when `main` later opens a project would pop them all up then (`restore` runs once).
   const restore = async () => {
-    await startupLaunchHandled();
-    if (disposed || !useProject.getState().project) return;
+    await startupProjectKnown();
+    if (disposed) return;
     await call(commands.windowGroupRestore());
     if (!disposed) await refreshWindowGroup();
   };
