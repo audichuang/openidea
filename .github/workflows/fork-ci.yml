@@ -167,7 +167,9 @@ jobs:
     # and was cancelled at 75 after passing every test in run 46905062590 (#722): about 82 min cold.
     # Windows: upstream's ci.yml gives a build that misses the Rust cache 75 minutes too.
     # 120 on macOS: --retries 1 runs a hung test's 10-minute slow-timeout twice (#862).
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 120 || matrix.os == 'windows-latest' && 75 || 60 }}
+    # 180 since v0.1.60: develop's cold runs took 118 min and over 120 (run 49210923692), and one cut off
+    # at the limit never saves the cache, so every following develop run starts cold again (#1129).
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 180 || matrix.os == 'windows-latest' && 75 || 60 }}
     strategy:
       fail-fast: false
       matrix:
