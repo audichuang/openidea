@@ -197,9 +197,11 @@ runs:
         FAMILY: tgt-${{ inputs.name }}-${{ runner.os }}-
       run: |
         caches=$(gh cache list -R "$GITHUB_REPOSITORY" --key "$FAMILY" --ref "$GITHUB_REF" --limit 100 --json id,key)
-        # cache/save can warn and succeed without uploading; retain the old cache in that case.
+        # cache/save can warn and succeed without uploading; retain the old cache in that case. An error
+        # annotation, not a warning: from 12-10 to 12-14 the Actions budget made every save fail behind a
+        # green job and nobody saw it (#1129, FORK.md Merge gate).
         if ! jq -e --arg keep "$KEEP" 'any(.[]; .key == $keep)' <<< "$caches" >/dev/null; then
-          echo '::warning::new target cache not found after save; keeping previous entries'
+          echo '::error::target cache not saved ("Cache reservation failed ... configured budget" above means the Actions budget is used up; FORK.md Merge gate); keeping previous entries'
           exit 0
         fi
         # Windows jq.exe writes CRLF; strip it so the ids reach gh intact.
