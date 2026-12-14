@@ -297,6 +297,13 @@ jobs:
       - run: pnpm install --frozen-lockfile && mkdir -p dist
         shell: bash
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
+      # ide-host and openidea_lib (lib and lib test each) peak at 3.5-4.2 GB apiece; on the 7 GB hosted
+      # Mac four of them compiled at once and swapped (ide-host lib 18 min beside its lib test's 22 in
+      # run 49232462030). The release build already takes them one at a time (#622).
+      - name: Compile the two largest crates one at a time (hosted macOS)
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted'
+        shell: bash
+        run: echo "RUSTC_WRAPPER=$GITHUB_WORKSPACE/.github/scripts/fork-rustc-serialize.sh" >> "$GITHUB_ENV"
       - name: Clippy (macOS)
         if: runner.os == 'macOS'
         shell: bash
