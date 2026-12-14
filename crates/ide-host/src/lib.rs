@@ -1404,3 +1404,4 @@ mod tests {
         }
     }
 }
+// ci-exp: force an ide-host rebuild (not for merge)
