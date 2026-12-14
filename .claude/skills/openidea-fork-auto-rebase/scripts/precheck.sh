@@ -25,8 +25,18 @@ skip() {
 # Why: a tag's fork-release runs the workflow at the tag's commit, so a release that failed on the workflow itself
 # (v0.1.48-fork.1, #354) only ships as a new fork.N once a fix moved develop past the tag (#355). Exits 0 to start
 # the run when that is the state; returns otherwise.
+timed_out() {
+  local jobs id notes
+  [ -n "$1" ] || return 1
+  jobs=$(gh api "repos/audichuang/openidea/actions/runs/$1/jobs" --jq '.jobs[] | select(.conclusion == "cancelled") | .id') || skip "gh api run jobs failed"
+  for id in $jobs; do
+    notes=$(gh api "repos/audichuang/openidea/check-runs/$id/annotations" --jq '.[].message') || skip "gh api annotations failed"
+    grep -q 'exceeded the maximum execution time' <<<"$notes" && return 0
+  done
+  return 1
+}
 release_failed_past() {
-  local tags tip last published rel ci
+  local tags tip last published rel ci status conclusion run
   tags=$(git ls-remote --tags fork "refs/tags/${1}-fork.*") || skip "git ls-remote fork tags failed"
   tip=$(git rev-parse fork/develop)
   last=$(sed -n 's#.*refs/tags/\(.*-fork\.[0-9]*\)$#\1#p' <<<"$tags" | sort -V | tail -1)
@@ -34,8 +44,17 @@ release_failed_past() {
   ! grep -q "^$tip" <<<"$tags" || return 0
   published=$(gh release list -R audichuang/openidea --limit 30 --json tagName --jq '.[].tagName') || skip "gh release list failed"
   ! grep -qx "$last" <<<"$published" || return 0
-  rel=$(gh run list -R audichuang/openidea --workflow fork-release.yml --branch "$last" --json status,conclusion --jq '.[0] // empty | "\(.status) \(.conclusion)"') || skip "gh run list failed"
-  [ "$rel" = "completed failure" ] || return 0
+  rel=$(gh run list -R audichuang/openidea --workflow fork-release.yml --branch "$last" --json status,conclusion,databaseId --jq '.[0] // empty | "\(.status) \(if (.conclusion // "") == "" then "-" else .conclusion end) \(.databaseId)"') || skip "gh run list failed"
+  # Why "-": a running run has an empty conclusion, and read would shift the run id into its place.
+  read -r status conclusion run <<<"$rel"
+  [ "$status" = completed ] || return 0
+  case $conclusion in
+    failure) ;;
+    # Why: a job past its timeout-minutes ends the run as cancelled, not failure (v0.1.60-fork.1's macOS build,
+    # #1127); a cancel by hand or by a newer run carries no such annotation and leaves the tag to the user.
+    cancelled) timed_out "$run" || return 0 ;;
+    *) return 0 ;;
+  esac
   ci=$(gh run list -R audichuang/openidea --workflow fork-ci.yml --branch develop --commit "$tip" --json status,conclusion --jq '.[0] // empty | "\(.status) \(.conclusion)"') || skip "gh run list failed"
   # shortcut: the whole run's conclusion, stricter than fork-ci-evidence.sh (#932): a develop run red only on
   # the macOS tests or E2E keeps this backstop waiting. Call the script here if that ever strands a release.
