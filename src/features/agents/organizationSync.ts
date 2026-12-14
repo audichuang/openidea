@@ -2,6 +2,7 @@
 import type { AgentTaskOrganization } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
+import { forkOrganizationSync } from "./forkOrganizationSync";
 import { EMPTY_ORGANIZE, parseOrganize, pruneOrganize, saveOrganize, type TaskOrganize } from "./organize";
 import { useAgents } from "./storeState";
 
@@ -22,7 +23,7 @@ export function stopOrganizationSync() {
 }
 
 export function startOrganizationSync(root: string | undefined) {
-  if (!root || typeof commands.agentOrganize !== "function") return;
+  if (!root || typeof commands.agentOrganize !== "function" || !forkOrganizationSync.upstream) return;
   const saved = useAgents.getState().organize;
   const session: Session = { root, saved, revision: -1, pending: [], busy: false };
   active = session;

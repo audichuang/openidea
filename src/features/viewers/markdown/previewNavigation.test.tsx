@@ -177,7 +177,9 @@ describe("Markdown navigation history with mouse click and Option+Command+Left/R
       activeCursor: () => null,
       focus: () => ctrl.focus(),
       closePath: (path) => ctrl.closePath(path),
-      saveAll: () => ctrl.manager.saveAll("explicit"),
+      saveAll: async () => {
+        await ctrl.manager.saveAll("explicit");
+      },
       openTabs: () => [],
     });
     disposers.push(
