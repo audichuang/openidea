@@ -218,7 +218,8 @@ jobs:
           rm -f target/cargo-timings/cargo-timing.html
           config=$(jq -cn --arg v "$VERSION" --arg k "$UPDATER_PUBKEY" --arg e "$UPDATER_ENDPOINT" \
             '{version: $v, bundle: {createUpdaterArtifacts: true}, plugins: {updater: {pubkey: $k, endpoints: [$e]}}}')
-          # Why only hosted: the serializing wrapper is for the 3-core hosted runner (#622).
+          # Why only hosted: the serializing wrapper is for the 3-core hosted runner (#622). Not in the
+          # Fork CI test job: tried there, its clippy step went from 5 to 16 min (#1133).
           if [ "$RUNNER_OS" = macOS ] && [ "$RUNNER_ENVIRONMENT" != self-hosted ]; then
             export RUSTC_WRAPPER="$PWD/.github/scripts/fork-rustc-serialize.sh"
             sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string
