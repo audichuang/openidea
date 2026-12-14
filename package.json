@@ -44,7 +44,7 @@
     "dogfood:all": "node scripts/dogfood.ts all"
   },
   "simple-git-hooks": {
-    "pre-commit": "pnpm lint-staged"
+    "pre-commit": "PATH=\"$HOME/.cargo/bin:$PWD/node_modules/.bin:$PATH\"; [ -x \"$PWD/node_modules/.bin/lint-staged\" ] || { echo \"[pre-commit] no node_modules in $PWD: run pnpm install --frozen-lockfile --ignore-scripts, then commit again (do not use --no-verify)\" >&2; exit 1; }; lint-staged"
   },
   "lint-staged": {
     "*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}": "oxlint --fix --no-error-on-unmatched-pattern",
