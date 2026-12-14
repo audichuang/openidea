@@ -162,7 +162,9 @@ jobs:
     # FORK_MACOS_RELEASE_RUNNER (a JSON label list) builds macOS on the self-hosted MacBook Pro runner
     # (FORK.md Release): hosted macOS runners are scarce and took 88 min on v0.1.59-fork.1.
     runs-on: ${{ matrix.os == 'macos-latest' && vars.FORK_MACOS_RELEASE_RUNNER && fromJSON(vars.FORK_MACOS_RELEASE_RUNNER) || matrix.os }}
-    timeout-minutes: 120
+    # Why 300: from v0.1.60 a cold hosted macOS build compiles the openidea crate alone for over 100 min
+    # (upstream's own v0.1.60 macOS arm64 build took 160 min); 120 cut the v0.1.60-fork.1 candidate off.
+    timeout-minutes: 300
     # actions: write to delete superseded target caches (develop candidates).
     permissions:
       contents: read
