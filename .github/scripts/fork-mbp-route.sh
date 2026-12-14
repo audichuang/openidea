@@ -46,10 +46,15 @@ for v in $VARS; do
     log "route off ($verdict; runner ${status:-missing}): delete $v"; act gh variable delete "$v" -R "$R"
   fi
 done
-[ $want = 1 ] && exit 0
+if [ $want = 1 ]; then [ $DRY = 1 ] || rm -f "$STATE/away-ticks"; exit 0; fi
 
-# Away or offline: a job already queued for openidea-mbp would wait up to 24 h. Cancel its run, and rerun
-# the cancelled jobs on hosted runners once the cancel has finished (a later tick).
+# Away or offline: a job already queued for openidea-mbp would wait up to 24 h. Jobs queue there normally
+# (one at a time), and one bad probe must not cancel anything, so act only after 5 away ticks in a row
+# (15 min). Only the newest Fork CI run of its branch is cancelled, and its cancelled jobs are rerun on
+# hosted runners on a later tick: a release run is only logged (a rerun candidate is not reused by a tag,
+# and a tag run is never cancelled by hand), and rerunning a superseded run would cancel the newest one.
+ticks=$(( $(cat "$STATE/away-ticks" 2>/dev/null || echo 0) + 1 ))
+[ $DRY = 1 ] || echo "$ticks" > "$STATE/away-ticks"
 for f in "$STATE"/cancelled-*; do
   [ -e "$f" ] || continue
   id=${f##*-}
@@ -58,11 +63,17 @@ for f in "$STATE"/cancelled-*; do
   log "rerun $id on hosted runners"; act gh run rerun "$id" -R "$R" --failed && act rm -f "$f"
 done
 for s in queued in_progress; do
-  for id in $(gh run list -R "$R" --status "$s" --limit 30 --json databaseId --jq '.[].databaseId'); do
+  gh run list -R "$R" --status "$s" --limit 30 --json databaseId,workflowName,headBranch \
+    --jq '.[] | [.databaseId, .workflowName, .headBranch] | @tsv' |
+  while IFS=$'\t' read -r id wf branch; do
     stuck=$(gh api "repos/$R/actions/runs/$id/jobs" --jq '[.jobs[] | select(.status == "queued" and (.labels | index("openidea-mbp")))] | length') || continue
     [ "${stuck:-0}" -gt 0 ] || continue
     [ -e "$STATE/cancelled-$id" ] && continue
-    log "run $id has $stuck job(s) queued for openidea-mbp while it cannot take them: cancel"
+    if [ "$wf" != "Fork CI" ]; then log "run $id ($wf) waits for openidea-mbp, which cannot take it: left alone"; continue; fi
+    if [ "$ticks" -lt 5 ]; then log "run $id waits for openidea-mbp (away tick $ticks of 5)"; continue; fi
+    newest=$(gh run list -R "$R" --workflow fork-ci.yml --branch "$branch" --limit 1 --json databaseId --jq '.[0].databaseId') || continue
+    [ "$newest" = "$id" ] || { log "run $id waits for openidea-mbp but is superseded on $branch: left alone"; continue; }
+    log "run $id waits for openidea-mbp after $ticks away ticks: cancel, rerun on hosted runners next tick"
     act gh run cancel "$id" -R "$R" && act touch "$STATE/cancelled-$id"
   done
 done
