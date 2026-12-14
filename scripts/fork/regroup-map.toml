@@ -137,7 +137,6 @@ globs = [ "crates/ide-host/tests/integration/shared_project.rs", "crates/ide-wor
   "src/editor/core/EditorWindow.tsx",
   "src/editor/core/embeddedDocuments*",
   "src/editor/core/model/*",
-  "src/editor/core/sync/*",
   "src/editor/core/view/*",
   "crates/ide-vfs/*",
   "crates/ide-workspace/src/documents.rs",

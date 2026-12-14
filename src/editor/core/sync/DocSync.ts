@@ -27,7 +27,6 @@
 import { ChangeSet, Text } from "@codemirror/state";
 import { isErrorKind, type TextChange } from "@/platform/ipc";
 import { minimalChanges } from "./diff";
-import { forkUncertainResume } from "./forkDocResume";
 
 export interface SyncTransport {
   edit(baseVersion: number, changes: TextChange[]): Promise<number>;
@@ -184,7 +183,6 @@ export class DocSync {
 
   /** A lost reply plus subsequent revisions can hide whether the edit was already applied. */
   canResume(snap: { text: string; version: number }, dirty: boolean) {
-    if (forkUncertainResume(this)) return false;
     if (snap.text === this.confirmed.toString() || snap.text === this.localText.toString()) return true;
     if (dirty && snap.version < this.serverVersion) return false;
     return (

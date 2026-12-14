@@ -16,7 +16,6 @@ import { _resetLanguages } from "../cm/languages";
 import { heavyExtension } from "../cm/setup";
 import { DocModel, DocumentManager, ModifiedRanges, saveCleanupChanges, useDocMeta } from "./document";
 import { EditorSlot, type SlotHost } from "./slot";
-import { forkDocResume } from "../sync/forkDocResume";
 import { formatOptionsOf } from "@/editor/lsp/format";
 import { convertIndentsToSpacesSpec, convertIndentsToTabsSpec } from "../cm/lines";
 
@@ -65,33 +64,10 @@ function setup(files: Record<string, string>, settings = {}) {
   return { backend, manager, frame };
 }
 
-afterEach(() => {
-  useDocMeta.setState({}, true);
-  forkDocResume.upstream = false;
-});
+afterEach(() => useDocMeta.setState({}, true));
 
 describe("DocumentManager + slots", () => {
-  it("refuses to resume offline typing on a document the host reopened with other text (fork #1122)", async () => {
-    const { manager, backend, frame } = setup({ "/p/a.txt": "abc" });
-    const model = await manager.acquire("/p/a.txt");
-    const slot = new EditorSlot(model, "t1", host);
-    try {
-      model.sync.pause();
-      await backend.close(model.doc);
-      backend.files.set("/p/a.txt", "remote abc");
-      slot.dispatchLocal({ changes: { from: 3, insert: "!" }, userEvent: "input.type" });
-      await frame();
-      await expect(manager.resumeDocuments(new AbortController().signal)).rejects.toThrow(
-        "Cannot safely resume document",
-      );
-      expect(backend.files.get("/p/a.txt")).toBe("remote abc");
-    } finally {
-      slot.dispose();
-    }
-  });
-
   it("keeps a mounted editor and its offline typing when a host assigns a new document id", async () => {
-    forkDocResume.upstream = true;
     const { manager, backend, frame } = setup({ "/p/a.txt": "abc" });
     const model = await manager.acquire("/p/a.txt");
     const slot = new EditorSlot(model, "t1", host);
