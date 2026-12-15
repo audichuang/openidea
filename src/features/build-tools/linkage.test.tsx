@@ -119,7 +119,10 @@ beforeEach(async () => {
   mocks.get.mockResolvedValue({
     languages: { java: { maven: { unlinkedProjects: [] } } },
   });
-  mocks.set.mockResolvedValue({});
+  // Like the backend: the reply carries the list as written.
+  mocks.set.mockImplementation(async (_scope: string, key: string, value: string) => ({
+    languages: { java: { maven: { [key.split(".").pop()!]: JSON.parse(value) as unknown } } },
+  }));
   mocks.model.mockResolvedValue(model);
   mocks.configs.mockResolvedValue([]);
   mocks.confirm.mockResolvedValue(true);
@@ -254,6 +257,7 @@ function manualReactor() {
   mocks.set.mockImplementation(async (_scope: string, key: string, value: string) => {
     if (key === "languages.java.maven.linkedProjects") maven.linkedProjects = JSON.parse(value);
     if (key === "languages.java.maven.unlinkedProjects") maven.unlinkedProjects = JSON.parse(value);
+    return { languages: { java: { maven } } };
   });
   const current = (): BuildModel => {
     const loaded =
@@ -1051,6 +1055,8 @@ it("imports a POM linked from the banner of a symlinked tab", async () => {
     // The backend stores the link under its real path, so the model never shows the alias.
     mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects, stale: true } });
     mocks.sync.mockResolvedValue({ ...model, maven: { ...model.maven!, projects } });
+    // The backend stores the alias under its target's spelling.
+    mocks.set.mockResolvedValueOnce({ languages: { java: { maven: { linkedProjects: ["b/pom.xml"] } } } });
     await act(async () => {
       await executeAction("maven.addFileAsProject", { path: "/p/alias/pom.xml" });
     });
@@ -1105,6 +1111,35 @@ it("does not sync when the linked POM stays excluded (its parent is unlinked)", 
     mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, stale: true } });
     await act(async () => {
       await executeAction("maven.addFileAsProject", { path: "/p/b/pom.xml" });
+    });
+    await settingsReload();
+    expect(mocks.sync).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not sync when the linked POM stays excluded while another project appears", async () => {
+  vi.useFakeTimers();
+  try {
+    const c = { ...model.maven!.projects[0]!, pom: "c/pom.xml", dir: "c" };
+    mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects: [...model.maven!.projects, c] } });
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/b/pom.xml" });
+    });
+    await settingsReload();
+    expect(mocks.sync).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not sync for an alias of a POM that is already loaded", async () => {
+  vi.useFakeTimers();
+  try {
+    mocks.set.mockResolvedValueOnce({ languages: { java: { maven: { linkedProjects: ["a/pom.xml"] } } } });
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/alias/pom.xml" });
     });
     await settingsReload();
     expect(mocks.sync).not.toHaveBeenCalled();

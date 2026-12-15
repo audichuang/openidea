@@ -346,16 +346,16 @@ async function setLinked(root: string, poms: string[], linked: boolean, importAf
   const removed = remaining.length !== opposite.length;
   let model = useBuild.getState().model;
   const known = new Set(model?.maven?.projects.map((p) => p.pom));
-  // A failed write links nothing, so it must not leave an import behind for a later reload.
-  const write = (key: string, value: string[]) => {
-    if (importAfter) linkImport = { root, known };
-    return call(commands.settingsSet("project", key, JSON.stringify(value))).catch((e: unknown) => {
-      linkImport = null;
-      throw e;
-    });
+  // Armed only after a write succeeds, with the spelling the model will show for the POM.
+  const arm = (pom: string | undefined) => {
+    if (importAfter && pom && !known.has(pom)) linkImport = { root, pom };
   };
   if (removed) {
-    await write(linked ? UNLINKED_PROJECTS : LINKED_PROJECTS, remaining);
+    await call(
+      commands.settingsSet("project", linked ? UNLINKED_PROJECTS : LINKED_PROJECTS, JSON.stringify(remaining)),
+    );
+    // Restored from unlinked: that entry is the model's own spelling.
+    arm(poms[0]);
     if (useProject.getState().project?.root !== root) return;
     // A parent can restore a module, and discovery can retain a project after its explicit link is gone.
     model = await call(commands.buildModel());
@@ -369,7 +369,17 @@ async function setLinked(root: string, poms: string[], linked: boolean, importAf
     linkedByUser.add("maven");
   }
   if (!removed && !additions.length) return;
-  if (additions.length) await write(linked ? LINKED_PROJECTS : UNLINKED_PROJECTS, [...current, ...additions]);
+  if (additions.length) {
+    const stored = await call(
+      commands.settingsSet(
+        "project",
+        linked ? LINKED_PROJECTS : UNLINKED_PROJECTS,
+        JSON.stringify([...current, ...additions]),
+      ),
+    );
+    // The backend stores the normalized spelling (a symlink's target), which the model shows as `pom`.
+    if (importAfter) arm(stored.languages.java?.maven?.linkedProjects?.find((p) => !current.includes(p)));
+  }
   await loadModel();
 }
 
@@ -431,8 +441,8 @@ export async function addPomAsProject(path: string) {
   if (root && pom) await setLinked(root, [pom], true, true);
 }
 
-/** An Add as Maven Project link written but not yet imported by a full Maven sync, with the POMs loaded before it. */
-let linkImport: { root: string; known: ReadonlySet<string> } | null = null;
+/** The POM an Add as Maven Project link wrote, as the model spells it, until a full Maven sync imports it. */
+let linkImport: { root: string; pom: string } | null = null;
 
 /**
  * Fork (#993): imports the POM Add as Maven Project linked, where upstream only links it (an
@@ -443,9 +453,9 @@ export function importLinkedPom() {
   const pending = linkImport;
   linkImport = null;
   const { root, model, loading } = useBuild.getState();
-  // One-shot: when this reload can't take it (another read overlaps), the link stays as upstream leaves it.
-  // Only a reload that shows a new project syncs: a POM the backend still excludes (under an unlinked parent) has nothing to import.
-  if (pending?.root === root && !loading && model?.maven?.projects.some((p) => !pending.known.has(p.pom)))
+  // One-shot: when this reload can't take it (another read overlaps, or the POM is still excluded
+  // under an unlinked parent), the link stays as upstream leaves it.
+  if (pending?.root === root && !loading && model?.maven?.projects.some((p) => p.pom === pending.pom))
     requestSync("maven");
 }
 
