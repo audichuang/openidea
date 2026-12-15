@@ -3750,8 +3750,8 @@ export const commands = {
 	 */
 	windowReadyToClose: () => __TAURI_INVOKE<boolean>("window_ready_to_close"),
 	/**
-	 *  Called by every project window's page once its project is open: forgets the release, and
-	 *  tells whether a close loaded the page, so it runs the close flow now.
+	 *  Called by every project window's page once it started (with its project or not): forgets the
+	 *  release, and tells whether a close loaded the page, so it runs the close flow now.
 	 */
 	windowReleaseClosePending: () => __TAURI_INVOKE<boolean>("window_release_close_pending"),
 	/**
