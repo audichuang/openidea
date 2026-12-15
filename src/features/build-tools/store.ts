@@ -334,7 +334,7 @@ const LINKED_PROJECTS = "languages.java.maven.linkedProjects";
  * Adds `poms` to Maven (back from unlinked, or as independent top-level projects when no
  * reactor lists them), or removes them (a linked one is dropped, a discovered one unlinked).
  */
-async function setLinked(root: string, poms: string[], linked: boolean) {
+async function setLinked(root: string, poms: string[], linked: boolean, importPath?: string) {
   if (useProject.getState().project?.root !== root || useProject.getState().project?.workspace) return;
   const settings = await commands.settingsGet();
   if (useProject.getState().project?.root !== root) return;
@@ -371,6 +371,7 @@ async function setLinked(root: string, poms: string[], linked: boolean) {
       ),
     );
   }
+  if (importPath) linkImport = { root, path: importPath };
   await loadModel();
 }
 
@@ -425,17 +426,31 @@ export function suggestsLoadingPom(pom: string, skipped: readonly string[]): boo
   });
 }
 
-/** Add as Maven Project: links an unlinked `pom.xml`. */
+/** Add as Maven Project: links an unlinked `pom.xml` and imports it (`importLinkedPom`). */
 export async function addPomAsProject(path: string) {
   const root = useBuild.getState().root;
-  const pom = unlinkedPom(path);
-  if (!root || !pom) return;
-  await setLinked(root, [pom], true);
-  // Load it now: an imported model only turns stale, and a model offered but never synced stays unsynced.
-  const { model, root: now } = useBuild.getState();
-  const maven = model?.maven;
-  if (now === root && maven && (maven.stale || maven.syncedAt === null) && mavenPomAtPath(maven.projects, root, path))
+  // The banner passes the tab's path, which can be a symlink; the menus pass the canonical one.
+  const real = await call(commands.fsCanonicalize(path)).catch(() => path);
+  const pom = useBuild.getState().root === root ? unlinkedPom(real) : null;
+  if (root && pom) await setLinked(root, [pom], true, real);
+}
+
+/** A POM linked by Add as Maven Project that no Maven sync has covered since its link was written. */
+let linkImport: { root: string; path: string } | null = null;
+
+/**
+ * Fork (#993): imports the POM Add as Maven Project linked, where upstream only links it (an
+ * imported model turns stale, one offered but never synced stays unsynced). Runs after the
+ * reload the link's settings change schedules, so that reload can't drop the sync's result.
+ */
+export function importLinkedPom() {
+  const { root, model, loading } = useBuild.getState();
+  if (!linkImport || loading) return;
+  if (linkImport.root !== root) linkImport = null;
+  else if (model?.maven && mavenPomAtPath(model.maven.projects, root, linkImport.path)) {
+    linkImport = null;
     requestSync("maven");
+  }
 }
 
 /** Skip on the "not loaded" banner: stop offering this project and the ones under it. */
@@ -800,6 +815,8 @@ export async function syncTool(
   if (!root || useProject.getState().project?.trusted === false || !isTauri() || state.syncing[tool]) return;
   const request = nextRequestId();
   if (tool === "maven" && staleRoots) [scopedSync, scopedMissed] = [request, false];
+  // A full sync started after the link was written imports the linked POM too.
+  if (tool === "maven" && !staleRoots && linkImport?.root === root) linkImport = null;
   let ended = false;
   const taskId = `build-sync:${tool}`;
   const cancel = () => {
