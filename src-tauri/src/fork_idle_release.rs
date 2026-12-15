@@ -1,21 +1,26 @@
 //! Fork (#1157): a project window left unfocused for `general.releaseIdleWindowMinutes` drops its
-//! page to free the WebView's memory. The page decides when (it knows about unsaved edits and
-//! running work) and calls [`window_release_webview`]; the window loads the app again, which
-//! reopens the project the backend still holds, when it is focused or closed.
+//! page to free the WebView's memory. The page decides when (it knows what would be lost) and calls
+//! [`window_release_webview`]; focusing or closing the window loads the app again, which reopens
+//! the project the backend still holds. The last focused window never releases: menu commands, the
+//! Dock's Quit and the Windows jump list go to it while no window is focused.
 
 use crate::state::AppState;
 use crate::windows::{self, WindowsState};
 use ide_command::desktop_command;
-use ide_core::{IdeError, IdeResult};
+use ide_core::{DocId, IdeError, IdeResult};
 use parking_lot::Mutex;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, WebviewWindow};
+
+/// A page loading again for longer than this failed: focus loads it again, close closes it.
+const RESTORE_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct Entry {
     /// The page to load again.
     url: tauri::Url,
-    /// The page is loading again; it removes the entry once it runs.
-    loading: bool,
+    /// When the page started loading again; its frontend removes the entry once the project is back.
+    restoring: Option<Instant>,
     /// A close waits for the loaded page's close flow.
     close: bool,
 }
@@ -23,31 +28,37 @@ struct Entry {
 #[derive(Default)]
 pub struct Released(Mutex<HashMap<String, Entry>>);
 
-/// Navigates this project window to a blank page; `false` when it must stay (focused, not a local
-/// project, or an auxiliary window of it is open).
+/// Navigates this project window to a blank page; `false` when it must stay loaded.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn window_release_webview(app: AppHandle, window: WebviewWindow) -> IdeResult<bool> {
+/// `docs`: the documents the page holds open, released with it (the loaded page opens them again).
+pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<DocId>) -> IdeResult<bool> {
     let label = window.label();
-    let local = app.state::<AppState>().project(label).is_ok_and(|p| !p.light);
+    let project = app.state::<AppState>().project(label).ok().filter(|p| !p.light);
+    let local = project.is_some();
     let aux_open = app.webview_windows().keys().any(|l| windows::auxiliary_parent(l) == Some(label));
-    if !windows::is_main_window(label) || !local || aux_open || window.is_focused().unwrap_or(true) {
+    let last_focused = app.state::<WindowsState>().last_focused().as_deref() == Some(label);
+    if !windows::is_main_window(label) || !local || aux_open || last_focused || window.is_focused().unwrap_or(true) {
         return Ok(false);
     }
     let url = window.url().map_err(|e| IdeError::internal(e.to_string()))?;
     let blank = "about:blank".parse().expect("valid URL");
-    app.state::<Released>().0.lock().insert(label.to_owned(), Entry { url, loading: false, close: false });
+    let released = app.state::<Released>();
+    released.0.lock().insert(label.to_owned(), Entry { url, restoring: None, close: false });
     if let Err(e) = window.navigate(blank) {
-        app.state::<Released>().0.lock().remove(label);
+        released.0.lock().remove(label);
         return Err(IdeError::internal(e.to_string()));
+    }
+    if let Some(project) = project {
+        tauri::async_runtime::spawn_blocking(move || docs.into_iter().for_each(|d| project.documents.close(d)));
     }
     tracing::info!(window = label, "released idle window page");
     Ok(true)
 }
 
-/// Called by every project window's page once it runs: whether it was loaded again for a close,
-/// so it runs the close flow now.
+/// Called by every project window's page once its project is open: forgets the release, and
+/// tells whether a close loaded the page, so it runs the close flow now.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -55,17 +66,23 @@ pub fn window_release_close_pending(app: AppHandle, window: WebviewWindow) -> bo
     app.state::<Released>().0.lock().remove(window.label()).is_some_and(|e| e.close)
 }
 
-/// Loads the app again in a released window (once); its pending launch reopens the project.
+/// Whether `label` is loading its released page again: reopening its project is no new open.
+pub fn restoring(app: &AppHandle, label: &str) -> bool {
+    app.try_state::<Released>().is_some_and(|r| r.0.lock().get(label).is_some_and(|e| e.restoring.is_some()))
+}
+
+/// Loads the app again in a released window, unless it is already loading; a pending launch
+/// reopens its project.
 fn restore(app: &AppHandle, label: &str, close: bool) {
-    let state = app.state::<Released>();
+    let released = app.state::<Released>();
     let url = {
-        let mut released = state.0.lock();
-        let Some(entry) = released.get_mut(label) else { return };
+        let mut entries = released.0.lock();
+        let Some(entry) = entries.get_mut(label) else { return };
         entry.close |= close;
-        if entry.loading {
+        if entry.restoring.is_some_and(|at| at.elapsed() < RESTORE_TIMEOUT) {
             return;
         }
-        entry.loading = true;
+        entry.restoring = Some(Instant::now());
         entry.url.clone()
     };
     let Some(window) = app.get_webview_window(label) else { return };
@@ -79,7 +96,6 @@ fn restore(app: &AppHandle, label: &str, close: bool) {
     tracing::info!(window = label, close, "restoring released window page");
     if let Err(e) = window.navigate(url) {
         tracing::warn!(window = label, "cannot restore released window: {e}");
-        app.state::<Released>().0.lock().remove(label);
     }
 }
 
@@ -88,26 +104,21 @@ pub fn focused(app: &AppHandle, label: &str) {
     restore(app, label, false);
 }
 
-/// Close of a released window (`true`: handled here). Its blank page has no close handler. While
-/// quitting, or with other project windows left and tabs kept, nothing can be unsaved and it closes
-/// now; otherwise its page loads again and runs the close flow (Welcome for the last window, closing
-/// the editor tabs).
+/// Close of a released window (`true`: handled here). Its blank page has no close handler, so the
+/// page loads again and runs the close flow (unsaved work started since, quitting, Welcome, the
+/// editor tabs). A page that did not come back closes at once.
 pub fn close_requested(window: &tauri::Window, api: &tauri::CloseRequestApi) -> bool {
     let app = window.app_handle();
     let label = window.label();
-    let loading = match app.try_state::<Released>().and_then(|r| r.0.lock().get(label).map(|e| e.loading)) {
-        Some(loading) => loading,
-        None => return false,
+    let Some(restoring) = app.try_state::<Released>().and_then(|r| r.0.lock().get(label).map(|e| e.restoring)) else {
+        return false;
     };
-    let quitting = app.try_state::<WindowsState>().is_some_and(|w| w.quitting());
-    let others = windows::project_window_labels(app).iter().any(|l| l != label);
-    let drop_tabs = app.state::<AppState>().global_settings.effective().general.close_tabs_with_window;
-    if !loading && (quitting || (others && !drop_tabs)) {
-        let _ = window.destroy();
-    } else {
-        api.prevent_close();
-        restore(app, label, true);
+    if restoring.is_some_and(|at| at.elapsed() >= RESTORE_TIMEOUT) {
+        tracing::warn!(window = label, "released window page did not come back: closing it");
+        return false;
     }
+    api.prevent_close();
+    restore(app, label, true);
     true
 }
 

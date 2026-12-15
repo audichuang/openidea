@@ -1,87 +1,101 @@
 /**
  * Fork (#1157): a project window left unfocused for `general.releaseIdleWindowMinutes` drops its
- * page to free the WebView's memory, unless something in it would be lost. The backend keeps the
- * project open and loads the page again when the window is focused (`src-tauri/src/fork_idle_release.rs`).
+ * page to free the WebView's memory, unless something in it could not come back. The backend keeps
+ * the project open and loads the page again when the window is focused or closed
+ * (`src-tauri/src/fork_idle_release.rs`).
  */
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { inputDirty } from "@/editor/core/model/customDocuments";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { startupLaunchHandled, useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
-import { maybeEditorService, runningAgentTasks, runningProcesses } from "@/workbench/contributions";
+import { maybeEditorService, runningAgentTasks, runningProcesses, useContributions } from "@/workbench/contributions";
 
 /** A window that cannot release now tries again this much later. */
 const RETRY_MS = 5 * 60_000;
 
 /** Documents the backend reports dirty in this window, like the close guard tracks them. */
 const dirtyDocs = new Set<number>();
+/** A Run or Debug session ran in this page: its console and results live only here. */
+let ranSomething = false;
 
 export function idleReleaseMinutes(settings: { general?: { releaseIdleWindowMinutes?: number } } | null): number {
   const minutes = settings?.general?.releaseIdleWindowMinutes;
   return typeof minutes === "number" && Number.isFinite(minutes) ? Math.max(0, minutes) : 30;
 }
 
-/** Whether nothing in this window would be lost or interrupted by loading it again. */
+/** Whether loading this window again loses nothing: what it shows is saved, nothing unsaved or running. */
 export async function canRelease(): Promise<boolean> {
   const { project, lightEdit } = useProject.getState();
-  if (!project || lightEdit || isRemoteWindow()) return false;
+  if (!project || lightEdit || isRemoteWindow() || ranSomething || dirtyDocs.size) return false;
   const editor = maybeEditorService();
-  if (dirtyDocs.size || editor?.dirtyDocumentIds?.().length || editor?.untitledDirtyDocumentIds?.().length)
+  if (!editor || editor.dirtyDocumentIds?.().length || editor.untitledDirtyDocumentIds?.().length) return false;
+  // Only file tabs and kinds saved with the editor session come back; a custom document may hold edits.
+  const kinds = useContributions.getState().editorKinds;
+  const tabs = editor.openTabs?.() ?? [];
+  if (
+    tabs.some(({ input }) => (input.kind !== "file" && !kinds.get(input.kind)?.restorable) || inputDirty(input, kinds))
+  )
     return false;
-  const [processes, agents] = await Promise.all([
-    runningProcesses().catch(() => [{ name: "?" }]),
-    runningAgentTasks().catch(() => [{ id: "?", title: "?" }]),
+  const [processes, agents, terminals] = await Promise.all([
+    runningProcesses().catch(() => null),
+    runningAgentTasks().catch(() => null),
+    // A loaded page starts its local shells anew: any session (idle, SSH, a CLI tab) would be lost.
+    commands.termList().catch(() => null),
   ]);
-  if (processes.length || agents.length) return false;
-  // A shell running a command would lose its screen; an idle one starts again in the same folder.
-  const terminals = await commands.termList().catch(() => null);
-  if (!terminals) return false;
-  const busy = await Promise.all(terminals.map((t) => call(commands.termIsBusy(t.id)).catch(() => true)));
-  return !busy.includes(true);
+  return !!processes && !!agents && !!terminals && !processes.length && !agents.length && !terminals.length;
 }
 
 export function activate(): (() => void) | void {
   if (!isTauri()) return;
   const win = getCurrentWindow();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let disposed = false;
+  /** Bumped by focus, settings and disposal: a pending attempt from before gives up. */
+  let generation = 0;
+  let focused = document.hasFocus();
+  const minutes = () => idleReleaseMinutes(useProject.getState().settings);
   const schedule = (ms?: number) => {
     clearTimeout(timer);
-    const minutes = idleReleaseMinutes(useProject.getState().settings);
-    if (disposed || !minutes) return;
-    timer = setTimeout(() => void attempt(), ms ?? minutes * 60_000);
+    const gen = ++generation;
+    if (focused || !minutes()) return;
+    timer = setTimeout(() => void attempt(gen), ms ?? minutes() * 60_000);
   };
-  const attempt = async () => {
-    if (disposed || document.hasFocus()) return;
+  const attempt = async (gen: number) => {
+    const current = () => gen === generation && !focused && !document.hasFocus() && minutes() > 0;
+    if (!current()) return;
     if (
       (await canRelease()) &&
-      !document.hasFocus() &&
-      (await call(commands.windowReleaseWebview()).catch(() => false))
+      current() &&
+      (await call(commands.windowReleaseWebview(maybeEditorService()?.documentIds?.() ?? [])).catch(() => false))
     )
       return;
-    schedule(RETRY_MS);
+    if (gen === generation) schedule(RETRY_MS);
   };
-  const offDirty = onIdeEvent("docDirty", (e) => {
-    if (e.dirty) dirtyDocs.add(e.doc);
-    else dirtyDocs.delete(e.doc);
+  const offs = [
+    onIdeEvent("docDirty", (e) => {
+      if (e.dirty) dirtyDocs.add(e.doc);
+      else dirtyDocs.delete(e.doc);
+    }),
+    onIdeEvent("runExited", () => (ranSomething = true)),
+    onIdeEvent("debug", () => (ranSomething = true)),
+    useProject.subscribe((s, prev) => {
+      if (idleReleaseMinutes(s.settings) !== idleReleaseMinutes(prev.settings)) schedule();
+    }),
+  ];
+  const offFocus = win.onFocusChanged(({ payload }) => {
+    focused = payload;
+    schedule();
   });
-  const offFocus = win.onFocusChanged(({ payload: focused }) => {
-    if (focused) clearTimeout(timer);
-    else schedule();
-  });
-  if (!document.hasFocus()) schedule();
-  // Loaded again because the released window was closed: run the close flow once the project is back.
-  void commands
-    .windowReleaseClosePending()
-    .then(async (close) => {
-      if (!close) return;
-      await startupLaunchHandled();
-      await win.close();
-    })
+  schedule();
+  // Once the project is back: the backend forgets the release, and a close that loaded the page runs now.
+  void startupLaunchHandled()
+    .then(() => commands.windowReleaseClosePending())
+    .then((close) => (close ? win.close() : undefined))
     .catch(() => {});
   return () => {
-    disposed = true;
+    generation++;
     clearTimeout(timer);
-    offDirty();
+    for (const off of offs) off();
     void offFocus.then((off) => off());
   };
 }

@@ -317,13 +317,13 @@ pub fn run() {
             // Close and exit paths are logged: a window that closes on its own is otherwise silent.
             let quitting = window.try_state::<WindowsState>().is_some_and(|w| w.quitting());
             tracing::info!(window = window.label(), quitting, "window close requested");
-            if fork_idle_release::close_requested(window, api) {
-                return;
-            }
             // A dead web engine never answers the page's close handler: close the window here.
             #[cfg(windows)]
             if windows_webview_recovery::browser_failed(window.app_handle()) {
                 let _ = window.destroy();
+                return;
+            }
+            if fork_idle_release::close_requested(window, api) {
                 return;
             }
             #[cfg(target_os = "linux")]

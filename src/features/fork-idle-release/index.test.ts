@@ -9,7 +9,8 @@ const state = vi.hoisted(() => ({
   processes: [] as { name: string }[],
   agents: [] as { id: string; title: string }[],
   terminals: [] as { id: number }[] | null,
-  busy: new Set<number>(),
+  tabs: [] as { input: { kind: string; key: string } }[],
+  kinds: new Map<string, { restorable?: boolean; document?: { isDirty: () => boolean } }>(),
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: vi.fn() }));
@@ -19,16 +20,23 @@ vi.mock("@/platform/ipc", () => ({
   onIdeEvent: vi.fn(),
   commands: {
     termList: () => (state.terminals ? Promise.resolve(state.terminals) : Promise.reject(new Error("down"))),
-    termIsBusy: (id: number) => Promise.resolve(state.busy.has(id)),
   },
 }));
 vi.mock("@/platform/project", () => ({
   startupLaunchHandled: () => Promise.resolve(),
   useProject: { getState: () => ({ project: state.project, lightEdit: state.lightEdit }) },
 }));
+vi.mock("@/editor/core/model/customDocuments", () => ({
+  inputDirty: (input: { kind: string }) => state.kinds.get(input.kind)?.document?.isDirty() ?? null,
+}));
 vi.mock("@/platform/remote", () => ({ isRemoteWindow: () => state.remote }));
 vi.mock("@/workbench/contributions", () => ({
-  maybeEditorService: () => ({ dirtyDocumentIds: () => state.dirty, untitledDirtyDocumentIds: () => state.untitled }),
+  maybeEditorService: () => ({
+    dirtyDocumentIds: () => state.dirty,
+    untitledDirtyDocumentIds: () => state.untitled,
+    openTabs: () => state.tabs,
+  }),
+  useContributions: { getState: () => ({ editorKinds: state.kinds }) },
   runningProcesses: () => Promise.resolve(state.processes),
   runningAgentTasks: () => Promise.resolve(state.agents),
 }));
@@ -45,13 +53,17 @@ beforeEach(() => {
     processes: [],
     agents: [],
     terminals: [],
-    busy: new Set(),
+    tabs: [{ input: { kind: "file", key: "a" } }],
+    kinds: new Map([
+      ["notebook", { restorable: true, document: { isDirty: () => false } }],
+      ["staged", { document: { isDirty: () => false } }],
+    ]),
   });
 });
 
 describe("canRelease", () => {
-  it("releases an idle local project window", async () => {
-    state.terminals = [{ id: 1 }];
+  it("releases an idle local project window showing files and restorable tabs", async () => {
+    state.tabs.push({ input: { kind: "notebook", key: "n" } });
     expect(await canRelease()).toBe(true);
   });
 
@@ -63,8 +75,16 @@ describe("canRelease", () => {
     ["an unsaved new file", () => (state.untitled = [4])],
     ["a running process", () => (state.processes = [{ name: "App" }])],
     ["a running agent task", () => (state.agents = [{ id: "a", title: "Task" }])],
-    ["a terminal running a command", () => ((state.terminals = [{ id: 1 }, { id: 2 }]), state.busy.add(2))],
+    ["a terminal session", () => (state.terminals = [{ id: 1 }])],
     ["terminals that cannot be listed", () => (state.terminals = null)],
+    ["a tab that is not restored", () => state.tabs.push({ input: { kind: "staged", key: "s" } })],
+    [
+      "a restorable tab with unsaved changes",
+      () => {
+        state.tabs.push({ input: { kind: "notebook", key: "n" } });
+        state.kinds.set("notebook", { restorable: true, document: { isDirty: () => true } });
+      },
+    ],
   ])("keeps the window with %s", async (_, arrange) => {
     arrange();
     expect(await canRelease()).toBe(false);

@@ -3750,15 +3750,15 @@ export const commands = {
 	 */
 	windowReadyToClose: () => __TAURI_INVOKE<boolean>("window_ready_to_close"),
 	/**
-	 *  Called by every project window's page once it runs: whether it was loaded again for a close,
-	 *  so it runs the close flow now.
+	 *  Called by every project window's page once its project is open: forgets the release, and
+	 *  tells whether a close loaded the page, so it runs the close flow now.
 	 */
 	windowReleaseClosePending: () => __TAURI_INVOKE<boolean>("window_release_close_pending"),
 	/**
-	 *  Navigates this project window to a blank page; `false` when it must stay (focused, not a local
-	 *  project, or an auxiliary window of it is open).
+	 *  Navigates this project window to a blank page; `false` when it must stay loaded.
+	 *  `docs`: the documents the page holds open, released with it (the loaded page opens them again).
 	 */
-	windowReleaseWebview: () => typedError<boolean, IdeError>(__TAURI_INVOKE("window_release_webview")),
+	windowReleaseWebview: (docs: DocId[]) => typedError<boolean, IdeError>(__TAURI_INVOKE("window_release_webview", { docs })),
 	/**  Appearance › Smooth scrolling for this window's web view (Linux only) */
 	windowSetSmoothScrolling: (enabled: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("window_set_smooth_scrolling", { enabled })),
 	/**  Height of the web title bar in native logical pixels (CSS height × IDE zoom). */
