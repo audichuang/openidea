@@ -427,7 +427,8 @@ describe("main menu presentation", () => {
       );
       if (style === "hamburger") fireEvent.click(screen.getByRole("button", { name: "Main Menu" }));
       await screen.findByRole("menubar");
-      if (style === "merged") fireEvent.click(titles().getByRole("menuitem", { name: "File" }));
+      // The merged bar renders before its menus load.
+      if (style === "merged") fireEvent.click(await titles().findByRole("menuitem", { name: "File" }));
       const edit = titles().getByRole("menuitem", { name: "Edit" });
       fireEvent.pointerDown(edit);
       fireEvent.click(edit);
