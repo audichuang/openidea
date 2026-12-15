@@ -3,7 +3,6 @@ import * as phoneRoute from "@/phone/route";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTask, ProjectInfo } from "@/bindings";
 import { useProject } from "@/platform/project";
-import { forkOrganizationSync } from "./forkOrganizationSync";
 import { loadOrganize, saveOrganize } from "./organize";
 import { pinTasks } from "./storeOrganize";
 import { HOME_KEY, SESSION_KIND, TOOL_WINDOW, sessionKey } from "./model";
@@ -103,7 +102,6 @@ const setProject = (root: string | null) =>
   });
 
 beforeEach(() => {
-  forkOrganizationSync.upstream = true;
   disconnect();
   localStorage.clear();
   vi.resetAllMocks();
@@ -132,10 +130,7 @@ beforeEach(() => {
   });
   updateComposer(HOME, { text: "submitted in A" });
 });
-afterEach(() => {
-  disconnect();
-  forkOrganizationSync.upstream = false;
-});
+afterEach(() => disconnect());
 
 it("restores every task field from the phone subscription without a second subscription", async () => {
   const served = vi.spyOn(phoneRoute, "phoneServes").mockImplementation((name) => name === "agent_subscribe_mobile");
@@ -201,22 +196,6 @@ it("ignores the phone's old pin, then reapplies a phone edit over a concurrent d
     pinTasks(["source"], true);
     await vi.waitFor(() => expect(backend.organize).toHaveBeenLastCalledWith("/project-a", 2, merged));
     expect(useAgents.getState().organize).toEqual(merged);
-  } finally {
-    served.mockRestore();
-  }
-});
-
-it("keeps a phone's pins on the phone while the task list sync is off (fork #1123)", async () => {
-  forkOrganizationSync.upstream = false;
-  const served = vi.spyOn(phoneRoute, "phoneServes").mockImplementation((name) => name !== "agent_subscribe_mobile");
-  try {
-    backend.tasks = records;
-    await connect();
-    pinTasks(["source"], true);
-    disconnect();
-    await connect();
-    expect(useAgents.getState().organize.pinned).toEqual(["source"]);
-    expect(backend.organize).not.toHaveBeenCalled();
   } finally {
     served.mockRestore();
   }
