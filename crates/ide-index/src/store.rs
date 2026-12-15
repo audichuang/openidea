@@ -543,6 +543,11 @@ impl Store {
         let guard = not_after.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
         let root = filter.root();
         let mut snap = Snapshot { filter: filter.stamp(), stamp: self.stamp.clone(), ..Default::default() };
+        // Sized up front: growing these by doubling frees hundreds of MB of large blocks on a big
+        // project, which macOS keeps in the process's footprint for minutes.
+        snap.symbols.reserve_exact(data.symbol_count as usize);
+        snap.meta.reserve_exact(data.file_count as usize);
+        snap.rel_ends.reserve_exact(data.file_count as usize);
         let mut dirs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         dirs.insert(String::new());
         for dir in filter.dirs(root) {
@@ -655,9 +660,10 @@ impl Store {
         fit(snap.text.len())?;
         fit(snap.dirs.len())?;
         fit(snap.ignore_paths.len())?;
-        let bytes = postcard::to_allocvec(&snap).map_err(err)?;
         let tmp = self.snapshot.with_extension("snapshot.tmp");
-        std::fs::write(&tmp, &bytes).map_err(err)?;
+        // Streamed: a whole serialized copy would be another snapshot-sized short-lived block.
+        let file = std::io::BufWriter::new(std::fs::File::create(&tmp).map_err(err)?);
+        postcard::to_io(&snap, file).map_err(err)?.into_inner().map_err(|e| err(e.into_error()))?;
         let _ = std::fs::remove_file(&self.snapshot);
         std::fs::rename(&tmp, &self.snapshot).map_err(err)
     }
