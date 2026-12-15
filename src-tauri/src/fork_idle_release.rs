@@ -37,7 +37,11 @@ pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<D
     let label = window.label();
     let project = app.state::<AppState>().project(label).ok().filter(|p| !p.light);
     let local = project.is_some();
-    let aux_open = app.webview_windows().keys().any(|l| windows::auxiliary_parent(l) == Some(label));
+    // Settings stays hidden after it closes, ready for the next open: only a shown one keeps the page.
+    let aux_open = app
+        .webview_windows()
+        .iter()
+        .any(|(l, w)| windows::auxiliary_parent(l) == Some(label) && w.is_visible().unwrap_or(true));
     let last_focused = app.state::<WindowsState>().last_focused().as_deref() == Some(label);
     if !windows::is_main_window(label) || !local || aux_open || last_focused || window.is_focused().unwrap_or(true) {
         return Ok(false);
@@ -66,8 +70,60 @@ pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<D
             }
         });
     }
+    #[cfg(target_os = "macos")]
+    end_page_process_soon(&app, label.to_owned());
     tracing::info!(window = label, "released idle window page");
     Ok(true)
+}
+
+/// WebKit keeps a blank page's process at its old size; ending it frees the memory. Tauri reloads a
+/// page whose process ended (`about:blank` here) in a fresh, small one. `_webProcessIdentifier` is
+/// private WebKit API: without it the window keeps the blank page in its old process.
+/// (`_killWebContentProcess` left the process running and the window unable to load the app again.)
+#[cfg(target_os = "macos")]
+fn end_page_process_soon(app: &AppHandle, label: String) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // Long enough for the blank page to commit, so the reload reloads it, not the app.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let Some(window) = app.get_webview_window(&label) else { return };
+        let still_released = move || {
+            app.state::<Released>().0.lock().get(&label).is_some_and(|e| e.restoring.is_none())
+                && window_is_blank(&app, &label)
+        };
+        let _ = window.with_webview(move |webview| {
+            // On the main thread, where focus starts a restore: none began since.
+            if !still_released() {
+                return;
+            }
+            let view = webview.inner().cast::<objc2::runtime::AnyObject>();
+            // SAFETY: `inner` is the window's live WKWebView; the selector takes no arguments and
+            // returns the pid_t of its WebContent process.
+            let pid: i32 = unsafe {
+                let Some(view) = view.as_ref() else { return };
+                let selector = objc2::sel!(_webProcessIdentifier);
+                let available: bool = objc2::msg_send![view, respondsToSelector: selector];
+                if !available {
+                    tracing::warn!("WKWebView has no _webProcessIdentifier: keeping the blank page's process");
+                    return;
+                }
+                objc2::msg_send![view, _webProcessIdentifier]
+            };
+            unsafe extern "C" {
+                fn kill(pid: i32, signal: i32) -> i32;
+            }
+            const SIGTERM: i32 = 15;
+            // SAFETY: plain syscall on a WebContent process this window owns (one per project window).
+            if pid > 0 && unsafe { kill(pid, SIGTERM) } == 0 {
+                tracing::info!(pid, "ended released window page process");
+            }
+        });
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn window_is_blank(app: &AppHandle, label: &str) -> bool {
+    app.get_webview_window(label).and_then(|w| w.url().ok()).is_some_and(|u| u.as_str() == "about:blank")
 }
 
 /// Called by every project window's page once its project is open: forgets the release, and
@@ -77,9 +133,10 @@ pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<D
 #[specta::specta]
 pub fn window_release_close_pending(app: AppHandle, window: WebviewWindow) -> bool {
     let label = window.label();
+    let Some(entry) = app.state::<Released>().0.lock().remove(label) else { return false };
+    tracing::info!(window = label, "released window page is back");
     // A Quit or tab batch cancelled while the page loaded leaves the window open.
-    app.state::<Released>().0.lock().remove(label).is_some_and(|e| e.close)
-        && !app.state::<WindowsState>().take_aborted(label)
+    entry.close && !app.state::<WindowsState>().take_aborted(label)
 }
 
 /// Whether `label` is loading its released page again: reopening its project is no new open.
