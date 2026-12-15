@@ -406,6 +406,33 @@ impl Snapshot {
 
 type Result<T> = std::result::Result<T, String>;
 
+/// Keeps the first I/O error: postcard reports any writer failure as a full buffer.
+struct FirstIoError<W> {
+    inner: W,
+    error: Option<std::io::Error>,
+}
+
+impl<W: std::io::Write> FirstIoError<W> {
+    fn keep<T>(&mut self, r: std::io::Result<T>) -> std::io::Result<T> {
+        if let Err(e) = &r {
+            self.error.get_or_insert_with(|| std::io::Error::new(e.kind(), e.to_string()));
+        }
+        r
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for FirstIoError<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let r = self.inner.write(buf);
+        self.keep(r)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let r = self.inner.flush();
+        self.keep(r)
+    }
+}
+
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -545,9 +572,11 @@ impl Store {
         let mut snap = Snapshot { filter: filter.stamp(), stamp: self.stamp.clone(), ..Default::default() };
         // Sized up front: growing these by doubling frees hundreds of MB of large blocks on a big
         // project, which macOS keeps in the process's footprint for minutes.
-        snap.symbols.reserve_exact(data.symbol_count as usize);
-        snap.meta.reserve_exact(data.file_count as usize);
-        snap.rel_ends.reserve_exact(data.file_count as usize);
+        let below_root = || data.files.iter().flatten().filter(|e| e.path.starts_with(root));
+        let (files, symbols) = below_root().fold((0, 0), |(f, s), e| (f + 1, s + e.sym_len as usize));
+        snap.symbols.reserve_exact(symbols);
+        snap.meta.reserve_exact(files);
+        snap.rel_ends.reserve_exact(files);
         let mut dirs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         dirs.insert(String::new());
         for dir in filter.dirs(root) {
@@ -555,7 +584,7 @@ impl Store {
                 dirs.insert(rel.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_owned());
             }
         }
-        for e in data.files.iter().flatten().filter(|e| e.path.starts_with(root)) {
+        for e in below_root() {
             // Siblings share a directory: allocate only when it is not already known.
             let dir = e.dir().trim_end_matches('/');
             if !dirs.contains(dir) {
@@ -662,8 +691,11 @@ impl Store {
         fit(snap.ignore_paths.len())?;
         let tmp = self.snapshot.with_extension("snapshot.tmp");
         // Streamed: a whole serialized copy would be another snapshot-sized short-lived block.
-        let file = std::io::BufWriter::new(std::fs::File::create(&tmp).map_err(err)?);
-        postcard::to_io(&snap, file).map_err(err)?.into_inner().map_err(|e| err(e.into_error()))?;
+        let mut out =
+            FirstIoError { inner: std::io::BufWriter::new(std::fs::File::create(&tmp).map_err(err)?), error: None };
+        if let Err(e) = postcard::to_io(&snap, &mut out) {
+            return Err(out.error.map_or_else(|| err(e), err));
+        }
         let _ = std::fs::remove_file(&self.snapshot);
         std::fs::rename(&tmp, &self.snapshot).map_err(err)
     }
@@ -768,6 +800,22 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_snapshot_write_reports_the_io_error() {
+        struct Full;
+        impl std::io::Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("no space left"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut out = FirstIoError { inner: Full, error: None };
+        assert!(postcard::to_io(&vec![1u8; 64], &mut out).is_err());
+        assert_eq!(out.error.map(|e| e.to_string()).as_deref(), Some("no space left"));
+    }
 
     #[test]
     fn roundtrip_and_reset_on_new_fingerprint() {
