@@ -364,7 +364,6 @@ pub fn run() {
                 project.agents.unsubscribe(window.label());
             }
             window_zoom::forget(window.label());
-            fork_idle_release::forget(window.app_handle(), window.label());
             if let Some(menu_state) = window.try_state::<menu::MenuState>() {
                 menu_state.disabled_by_window.lock().remove(window.label());
             }
@@ -403,6 +402,7 @@ pub fn run() {
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.forget(window.label());
             }
+            fork_idle_release::forget(window.app_handle(), window.label());
             if windows::auxiliary_parent(window.label()).is_none() {
                 windows::continue_quit(window.app_handle(), Some(window.label()));
             }

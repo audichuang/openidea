@@ -149,6 +149,13 @@ export function activate(): () => void {
   let prevSession = useRemote.getState().session;
   sync(useProject.getState().project?.root);
   const disposers = [
+    // fork (#1157): drafts not kept in storage keep the window loaded (fork-idle-release).
+    useAgents.subscribe((s) =>
+      setContext(
+        "fork.agentDraftUnsaved",
+        s.queuedEdits.size > 0 || [...s.composers].some(([key, d]) => key.startsWith("edit:") || d.images.length > 0),
+      ),
+    ),
     activateTaskWindows(),
     trackPromptHistory(),
     trackNetworkOnline(),

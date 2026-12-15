@@ -6,6 +6,7 @@
  */
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { inputDirty } from "@/editor/core/model/customDocuments";
+import { getContext } from "@/platform/context";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { startupLaunchHandled, useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
@@ -24,26 +25,32 @@ export function idleReleaseMinutes(settings: { general?: { releaseIdleWindowMinu
   return typeof minutes === "number" && Number.isFinite(minutes) ? Math.max(0, minutes) : 30;
 }
 
-/** Whether loading this window again loses nothing: what it shows is saved, nothing unsaved or running. */
-export async function canRelease(): Promise<boolean> {
+/** What the page alone holds that a reload would lose: unsaved edits, drafts, an open dialog, output. */
+function holdsPageState(): boolean {
   const { project, lightEdit } = useProject.getState();
-  if (!project || lightEdit || isRemoteWindow() || ranSomething || dirtyDocs.size) return false;
+  if (!project || lightEdit || isRemoteWindow() || ranSomething || dirtyDocs.size) return true;
+  if (document.querySelector('[aria-modal="true"]') || getContext()["fork.agentDraftUnsaved"]) return true;
   const editor = maybeEditorService();
-  if (!editor || editor.dirtyDocumentIds?.().length || editor.untitledDirtyDocumentIds?.().length) return false;
+  if (!editor || editor.dirtyDocumentIds?.().length || editor.untitledDirtyDocumentIds?.().length) return true;
   // Only file tabs and kinds saved with the editor session come back; a custom document may hold edits.
   const kinds = useContributions.getState().editorKinds;
-  const tabs = editor.openTabs?.() ?? [];
-  if (
-    tabs.some(({ input }) => (input.kind !== "file" && !kinds.get(input.kind)?.restorable) || inputDirty(input, kinds))
-  )
-    return false;
+  return (editor.openTabs?.() ?? []).some(
+    ({ input }) => (input.kind !== "file" && !kinds.get(input.kind)?.restorable) || inputDirty(input, kinds),
+  );
+}
+
+/** Whether loading this window again loses nothing: what it shows is saved, nothing unsaved or running. */
+export async function canRelease(): Promise<boolean> {
+  if (holdsPageState()) return false;
   const [processes, agents, terminals] = await Promise.all([
     runningProcesses().catch(() => null),
     runningAgentTasks().catch(() => null),
     // A loaded page starts its local shells anew: any session (idle, SSH, a CLI tab) would be lost.
     commands.termList().catch(() => null),
   ]);
-  return !!processes && !!agents && !!terminals && !processes.length && !agents.length && !terminals.length;
+  if (!processes || !agents || !terminals || processes.length || agents.length || terminals.length) return false;
+  // Edits made while the queries ran.
+  return !holdsPageState();
 }
 
 export function activate(): (() => void) | void {
@@ -88,8 +95,9 @@ export function activate(): (() => void) | void {
   });
   schedule();
   // Once the project is back: the backend forgets the release, and a close that loaded the page runs now.
+  // A project that did not come back leaves the release in place: focusing the window tries again.
   void startupLaunchHandled()
-    .then(() => commands.windowReleaseClosePending())
+    .then(() => (useProject.getState().project ? commands.windowReleaseClosePending() : false))
     .then((close) => (close ? win.close() : undefined))
     .catch(() => {});
   return () => {

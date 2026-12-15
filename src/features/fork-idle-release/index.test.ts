@@ -11,6 +11,9 @@ const state = vi.hoisted(() => ({
   terminals: [] as { id: number }[] | null,
   tabs: [] as { input: { kind: string; key: string } }[],
   kinds: new Map<string, { restorable?: boolean; document?: { isDirty: () => boolean } }>(),
+  context: {} as Record<string, unknown>,
+  /** Runs while the terminal list is being fetched (an edit arriving meanwhile). */
+  duringQuery: () => {},
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: vi.fn() }));
@@ -19,7 +22,10 @@ vi.mock("@/platform/ipc", () => ({
   isTauri: () => false,
   onIdeEvent: vi.fn(),
   commands: {
-    termList: () => (state.terminals ? Promise.resolve(state.terminals) : Promise.reject(new Error("down"))),
+    termList: () => {
+      state.duringQuery();
+      return state.terminals ? Promise.resolve(state.terminals) : Promise.reject(new Error("down"));
+    },
   },
 }));
 vi.mock("@/platform/project", () => ({
@@ -29,6 +35,7 @@ vi.mock("@/platform/project", () => ({
 vi.mock("@/editor/core/model/customDocuments", () => ({
   inputDirty: (input: { kind: string }) => state.kinds.get(input.kind)?.document?.isDirty() ?? null,
 }));
+vi.mock("@/platform/context", () => ({ getContext: () => state.context }));
 vi.mock("@/platform/remote", () => ({ isRemoteWindow: () => state.remote }));
 vi.mock("@/workbench/contributions", () => ({
   maybeEditorService: () => ({
@@ -58,7 +65,10 @@ beforeEach(() => {
       ["notebook", { restorable: true, document: { isDirty: () => false } }],
       ["staged", { document: { isDirty: () => false } }],
     ]),
+    context: {},
+    duringQuery: () => {},
   });
+  document.body.replaceChildren();
 });
 
 describe("canRelease", () => {
@@ -77,6 +87,16 @@ describe("canRelease", () => {
     ["a running agent task", () => (state.agents = [{ id: "a", title: "Task" }])],
     ["a terminal session", () => (state.terminals = [{ id: 1 }])],
     ["terminals that cannot be listed", () => (state.terminals = null)],
+    ["an edit made while checking", () => (state.duringQuery = () => (state.dirty = [5]))],
+    [
+      "an open dialog",
+      () => {
+        const dialog = document.createElement("div");
+        dialog.setAttribute("aria-modal", "true");
+        document.body.append(dialog);
+      },
+    ],
+    ["an agent draft not kept in storage", () => (state.context["fork.agentDraftUnsaved"] = true)],
     ["a tab that is not restored", () => state.tabs.push({ input: { kind: "staged", key: "s" } })],
     [
       "a restorable tab with unsaved changes",

@@ -42,6 +42,12 @@ pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<D
     if !windows::is_main_window(label) || !local || aux_open || last_focused || window.is_focused().unwrap_or(true) {
         return Ok(false);
     }
+    // Edits that reached the backend while the page was checking keep it loaded.
+    if let Some(project) = &project
+        && docs.iter().any(|&d| project.documents.is_dirty(d).unwrap_or(true))
+    {
+        return Ok(false);
+    }
     let url = window.url().map_err(|e| IdeError::internal(e.to_string()))?;
     let blank = "about:blank".parse().expect("valid URL");
     let released = app.state::<Released>();
@@ -51,7 +57,14 @@ pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<D
         return Err(IdeError::internal(e.to_string()));
     }
     if let Some(project) = project {
-        tauri::async_runtime::spawn_blocking(move || docs.into_iter().for_each(|d| project.documents.close(d)));
+        // A document edited since keeps its reference: the loaded page opens it again, edits included.
+        tauri::async_runtime::spawn_blocking(move || {
+            for d in docs {
+                if project.documents.is_dirty(d).is_ok_and(|dirty| !dirty) {
+                    project.documents.close(d);
+                }
+            }
+        });
     }
     tracing::info!(window = label, "released idle window page");
     Ok(true)
@@ -63,7 +76,10 @@ pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<D
 #[tauri::command]
 #[specta::specta]
 pub fn window_release_close_pending(app: AppHandle, window: WebviewWindow) -> bool {
-    app.state::<Released>().0.lock().remove(window.label()).is_some_and(|e| e.close)
+    let label = window.label();
+    // A Quit or tab batch cancelled while the page loaded leaves the window open.
+    app.state::<Released>().0.lock().remove(label).is_some_and(|e| e.close)
+        && !app.state::<WindowsState>().take_aborted(label)
 }
 
 /// Whether `label` is loading its released page again: reopening its project is no new open.
@@ -114,17 +130,29 @@ pub fn close_requested(window: &tauri::Window, api: &tauri::CloseRequestApi) -> 
         return false;
     };
     if restoring.is_some_and(|at| at.elapsed() >= RESTORE_TIMEOUT) {
+        // The old page's close listener still holds the close back; nothing in this window needs it.
         tracing::warn!(window = label, "released window page did not come back: closing it");
-        return false;
+        let _ = window.destroy();
+        return true;
     }
     api.prevent_close();
+    // In the close batch (Quit, Close Other Tabs) like a loaded page, so cancelling it reaches this window too.
+    app.state::<WindowsState>().close_requested(label);
     restore(app, label, true);
     true
 }
 
+/// Forgets a destroyed window. Menu commands (the Dock's Quit) go to the last focused window, else
+/// the first: when that is a released one, it loads again to take them.
 pub fn forget(app: &AppHandle, label: &str) {
-    if let Some(r) = app.try_state::<Released>() {
-        r.0.lock().remove(label);
+    let Some(r) = app.try_state::<Released>() else { return };
+    r.0.lock().remove(label);
+    if app.state::<WindowsState>().quitting() {
+        return;
+    }
+    let target = windows::target_window(app).map(|w| w.label().to_owned()).filter(|l| l != label);
+    if let Some(target) = target {
+        restore(app, &target, false);
     }
 }
 
