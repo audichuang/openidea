@@ -414,7 +414,10 @@ struct FirstIoError<W> {
 
 impl<W: std::io::Write> FirstIoError<W> {
     fn keep<T>(&mut self, r: std::io::Result<T>) -> std::io::Result<T> {
-        if let Err(e) = &r {
+        // write_all retries Interrupted itself: only a failure that ends the write counts.
+        if let Err(e) = &r
+            && e.kind() != std::io::ErrorKind::Interrupted
+        {
             self.error.get_or_insert_with(|| std::io::Error::new(e.kind(), e.to_string()));
         }
         r
