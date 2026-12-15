@@ -42,8 +42,13 @@ pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<D
         .webview_windows()
         .iter()
         .any(|(l, w)| windows::auxiliary_parent(l) == Some(label) && w.is_visible().unwrap_or(true));
-    let last_focused = app.state::<WindowsState>().last_focused().as_deref() == Some(label);
-    if !windows::is_main_window(label) || !local || aux_open || last_focused || window.is_focused().unwrap_or(true) {
+    let ws = app.state::<WindowsState>();
+    // Menu commands go to this window when none is focused; a closing page waits for its close flow.
+    let target =
+        ws.last_focused().as_deref() == Some(label) || windows::target_window(&app).is_some_and(|w| w.label() == label);
+    let closing = ws.quitting() || ws.is_closing(label);
+    if !windows::is_main_window(label) || !local || aux_open || target || closing || window.is_focused().unwrap_or(true)
+    {
         return Ok(false);
     }
     // Edits that reached the backend while the page was checking keep it loaded.
@@ -64,9 +69,7 @@ pub fn window_release_webview(app: AppHandle, window: WebviewWindow, docs: Vec<D
         // A document edited since keeps its reference: the loaded page opens it again, edits included.
         tauri::async_runtime::spawn_blocking(move || {
             for d in docs {
-                if project.documents.is_dirty(d).is_ok_and(|dirty| !dirty) {
-                    project.documents.close(d);
-                }
+                project.documents.close_if_clean(d);
             }
         });
     }
@@ -126,8 +129,8 @@ fn window_is_blank(app: &AppHandle, label: &str) -> bool {
     app.get_webview_window(label).and_then(|w| w.url().ok()).is_some_and(|u| u.as_str() == "about:blank")
 }
 
-/// Called by every project window's page once its project is open: forgets the release, and
-/// tells whether a close loaded the page, so it runs the close flow now.
+/// Called by every project window's page once it started (with its project or not): forgets the
+/// release, and tells whether a close loaded the page, so it runs the close flow now.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -196,7 +199,30 @@ pub fn close_requested(window: &tauri::Window, api: &tauri::CloseRequestApi) -> 
     // In the close batch (Quit, Close Other Tabs) like a loaded page, so cancelling it reaches this window too.
     app.state::<WindowsState>().close_requested(label);
     restore(app, label, true);
+    close_if_not_back(app.clone(), label.to_owned());
     true
+}
+
+/// A page that does not come back cannot finish its close (a Quit would wait on it forever): once
+/// [`RESTORE_TIMEOUT`] passed, the window closes unless its batch was cancelled.
+fn close_if_not_back(app: AppHandle, label: String) {
+    let started = app.state::<Released>().0.lock().get(&label).and_then(|e| e.restoring);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(RESTORE_TIMEOUT).await;
+        let released = app.state::<Released>();
+        {
+            let mut entries = released.0.lock();
+            let Some(entry) = entries.get_mut(&label).filter(|e| e.close && e.restoring == started) else { return };
+            if app.state::<WindowsState>().take_aborted(&label) {
+                entry.close = false;
+                return;
+            }
+        }
+        if let Some(window) = app.get_webview_window(&label) {
+            tracing::warn!(window = label, "released window page did not come back: closing it");
+            let _ = window.destroy();
+        }
+    });
 }
 
 /// Forgets a destroyed window. Menu commands (the Dock's Quit) go to the last focused window, else

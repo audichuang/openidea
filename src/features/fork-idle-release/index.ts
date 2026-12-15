@@ -94,10 +94,10 @@ export function activate(): (() => void) | void {
     schedule();
   });
   schedule();
-  // Once the project is back: the backend forgets the release, and a close that loaded the page runs now.
-  // A project that did not come back leaves the release in place: focusing the window tries again.
+  // Once the page is usable (its project back or not): the backend forgets the release, and a close
+  // that loaded the page runs now through the page's own close flow.
   void startupLaunchHandled()
-    .then(() => (useProject.getState().project ? commands.windowReleaseClosePending() : false))
+    .then(() => commands.windowReleaseClosePending())
     .then((close) => (close ? win.close() : undefined))
     .catch(() => {});
   return () => {

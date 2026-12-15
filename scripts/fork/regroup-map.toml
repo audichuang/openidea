@@ -11,6 +11,8 @@ last = true
 about = "Upstream files several fork features change: locales, lib.rs/mod.rs, generated bindings, command snapshot, manifests and lockfile, keymaps, shared settings types, and files that mix features."
 globs = [
   "src/platform/locales/*",
+  "crates/ide-workspace/src/documents.rs",
+  "crates/ide-workspace/tests/integration/documents/fork.rs",
   "src/bindings.ts",
   "src-tauri/tests/commands.snap",
   "Cargo.lock",
@@ -73,6 +75,7 @@ name = "閒置視窗釋放 WebView"
 about = "A project window left unfocused for a while drops its page and loads it again on focus (#1157): the setting, the release command and the page's eligibility check."
 globs = [
   "src-tauri/src/fork_idle_release.rs",
+  "crates/ide-workspace/src/documents/fork_idle_release.rs",
   "src-tauri/src/commands/mod.rs",
   "src/features/fork-idle-release/*",
   "src/features/agents/index.ts",
@@ -146,7 +149,7 @@ globs = [
 [[topic]]
 name = "文件別名與存檔修正"
 about = "What is left after the #291 save guard was dropped (2026-12-09): a released document's autosave waiting for typing still in flight, and Open in New Window keeping a file changed on disk. Other fork changes in these files: CombinedDiff, status items."
-globs = [ "crates/ide-host/tests/integration/shared_project.rs", "crates/ide-workspace/src/documents/fork_overwritten.rs", "crates/ide-workspace/tests/integration/documents/fork.rs",
+globs = [ "crates/ide-host/tests/integration/shared_project.rs", "crates/ide-workspace/src/documents/fork_overwritten.rs",
   "src/editor/core/backend*",
   "src/editor/core/controller*",
   "src/editor/core/EditorWindow.tsx",
@@ -154,7 +157,6 @@ globs = [ "crates/ide-host/tests/integration/shared_project.rs", "crates/ide-wor
   "src/editor/core/model/*",
   "src/editor/core/view/*",
   "crates/ide-vfs/*",
-  "crates/ide-workspace/src/documents.rs",
   "crates/ide-workspace/tests/integration/documents.rs",
   "crates/ide-workspace/tests/integration/workspace_edits.rs",
   "crates/ide-host/tests/integration/light_edit.rs",
