@@ -345,34 +345,31 @@ async function setLinked(root: string, poms: string[], linked: boolean, importAf
   const remaining = opposite.filter((pom) => !poms.includes(pom));
   const removed = remaining.length !== opposite.length;
   let model = useBuild.getState().model;
+  const known = new Set(model?.maven?.projects.map((p) => p.pom));
+  // A failed write links nothing, so it must not leave an import behind for a later reload.
+  const write = (key: string, value: string[]) => {
+    if (importAfter) linkImport = { root, known };
+    return call(commands.settingsSet("project", key, JSON.stringify(value))).catch((e: unknown) => {
+      linkImport = null;
+      throw e;
+    });
+  };
   if (removed) {
-    if (importAfter) linkImport = root;
-    await call(
-      commands.settingsSet("project", linked ? UNLINKED_PROJECTS : LINKED_PROJECTS, JSON.stringify(remaining)),
-    );
+    await write(linked ? UNLINKED_PROJECTS : LINKED_PROJECTS, remaining);
     if (useProject.getState().project?.root !== root) return;
     // A parent can restore a module, and discovery can retain a project after its explicit link is gone.
     model = await call(commands.buildModel());
     if (useProject.getState().project?.root !== root) return;
   }
-  const known = new Set(model?.maven?.projects.map((p) => p.pom));
+  const loaded = new Set(model?.maven?.projects.map((p) => p.pom));
   const current = linked ? extra : unlinked;
-  const additions = poms.filter((pom) => known.has(pom) !== linked && !current.includes(pom));
+  const additions = poms.filter((pom) => loaded.has(pom) !== linked && !current.includes(pom));
   if (linked) {
     setPomsSkipped(poms, false);
     linkedByUser.add("maven");
   }
   if (!removed && !additions.length) return;
-  if (additions.length) {
-    if (importAfter) linkImport = root;
-    await call(
-      commands.settingsSet(
-        "project",
-        linked ? LINKED_PROJECTS : UNLINKED_PROJECTS,
-        JSON.stringify([...current, ...additions]),
-      ),
-    );
-  }
+  if (additions.length) await write(linked ? LINKED_PROJECTS : UNLINKED_PROJECTS, [...current, ...additions]);
   await loadModel();
 }
 
@@ -434,8 +431,8 @@ export async function addPomAsProject(path: string) {
   if (root && pom) await setLinked(root, [pom], true, true);
 }
 
-/** The project whose Add as Maven Project link is written but not yet imported by a full Maven sync. */
-let linkImport: string | null = null;
+/** An Add as Maven Project link written but not yet imported by a full Maven sync, with the POMs loaded before it. */
+let linkImport: { root: string; known: ReadonlySet<string> } | null = null;
 
 /**
  * Fork (#993): imports the POM Add as Maven Project linked, where upstream only links it (an
@@ -447,7 +444,9 @@ export function importLinkedPom() {
   linkImport = null;
   const { root, model, loading } = useBuild.getState();
   // One-shot: when this reload can't take it (another read overlaps), the link stays as upstream leaves it.
-  if (pending && pending === root && !loading && model?.maven) requestSync("maven");
+  // Only a reload that shows a new project syncs: a POM the backend still excludes (under an unlinked parent) has nothing to import.
+  if (pending?.root === root && !loading && model?.maven?.projects.some((p) => !pending.known.has(p.pom)))
+    requestSync("maven");
 }
 
 /** Skip on the "not loaded" banner: stop offering this project and the ones under it. */
@@ -813,7 +812,7 @@ export async function syncTool(
   const request = nextRequestId();
   if (tool === "maven" && staleRoots) [scopedSync, scopedMissed] = [request, false];
   // A full sync started after the link was written imports the linked POM too.
-  if (tool === "maven" && !staleRoots && linkImport === root) linkImport = null;
+  if (tool === "maven" && !staleRoots && linkImport?.root === root) linkImport = null;
   let ended = false;
   const taskId = `build-sync:${tool}`;
   const cancel = () => {

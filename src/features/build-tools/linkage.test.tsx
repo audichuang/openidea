@@ -1081,6 +1081,38 @@ it.each([
   }
 });
 
+it("does not import after a link whose settings write failed, nor on a later reload", async () => {
+  vi.useFakeTimers();
+  try {
+    mocks.set.mockRejectedValueOnce(new Error("settings.toml is read-only"));
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/b/pom.xml" }).catch(() => {});
+    });
+    // A later reload finds another project, as discovery would after an unrelated change.
+    const c = { ...model.maven!.projects[0]!, pom: "c/pom.xml", dir: "c" };
+    mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects: [...model.maven!.projects, c] } });
+    await settingsReload();
+    await settingsReload();
+    expect(mocks.sync).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not sync when the linked POM stays excluded (its parent is unlinked)", async () => {
+  vi.useFakeTimers();
+  try {
+    mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, stale: true } });
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/b/pom.xml" });
+    });
+    await settingsReload();
+    expect(mocks.sync).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("does not offer a folder linked while the menu was being prepared", async () => {
   const projects = [...model.maven!.projects, { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b" }];
   mocks.kind.mockImplementationOnce(async () => {
