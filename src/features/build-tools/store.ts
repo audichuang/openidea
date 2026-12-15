@@ -429,7 +429,13 @@ export function suggestsLoadingPom(pom: string, skipped: readonly string[]): boo
 export async function addPomAsProject(path: string) {
   const root = useBuild.getState().root;
   const pom = unlinkedPom(path);
-  if (root && pom) await setLinked(root, [pom], true);
+  if (!root || !pom) return;
+  await setLinked(root, [pom], true);
+  // Load it now: an imported model only turns stale, and a model offered but never synced stays unsynced.
+  const { model, root: now } = useBuild.getState();
+  const maven = model?.maven;
+  if (now === root && maven && (maven.stale || maven.syncedAt === null) && mavenPomAtPath(maven.projects, root, path))
+    requestSync("maven");
 }
 
 /** Skip on the "not loaded" banner: stop offering this project and the ones under it. */

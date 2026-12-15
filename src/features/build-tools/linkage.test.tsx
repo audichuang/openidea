@@ -963,13 +963,14 @@ async function folderActions(...paths: string[]) {
   return menuGroupItems("projectView", ctx).filter((i) => i.kind === "action" && i.action.startsWith("maven."));
 }
 
-it("links a collapsed folder's own POM like Add as Maven Project, without importing it", async () => {
+it("links a collapsed folder's own POM like Add as Maven Project and imports it once", async () => {
   mocks.kind.mockResolvedValue("file");
   const projects = [
     ...model.maven!.projects,
     { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b", artifactId: "b" },
   ];
   mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects, stale: true } });
+  mocks.sync.mockResolvedValue({ ...model, maven: { ...model.maven!, projects } });
   const [item] = await folderActions("/p/b");
   expect(item).toMatchObject({
     action: "maven.addFileAsProject",
@@ -982,9 +983,26 @@ it("links a collapsed folder's own POM like Add as Maven Project, without import
     await executeAction(item.action, item.arg);
   });
   expect(mocks.set).toHaveBeenCalledWith("project", "languages.java.maven.linkedProjects", '["b/pom.xml"]');
-  expect(mocks.sync).not.toHaveBeenCalled();
-  expect(useBuild.getState().model?.maven?.stale).toBe(true);
+  await vi.waitFor(() => expect(useBuild.getState().model?.maven?.stale).toBe(false));
+  expect(mocks.sync).toHaveBeenCalledTimes(1);
   expect(await folderActions("/p/b")).toEqual([]);
+});
+
+it("imports a POM linked into a model that was offered but never synced", async () => {
+  mocks.kind.mockResolvedValue("file");
+  const projects = [...model.maven!.projects, { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b" }];
+  const linked = unsynced({ ...model, maven: { ...model.maven!, projects, stale: true } });
+  act(() => useBuild.setState({ model: unsynced(model) }));
+  mocks.model.mockResolvedValue(linked);
+  mocks.sync.mockResolvedValue({ ...model, maven: { ...model.maven!, projects } });
+  const [item] = await folderActions("/p/b");
+  if (item?.kind !== "action") throw new Error("Missing folder action");
+  await act(async () => {
+    await executeAction(item.action, item.arg);
+  });
+  await vi.waitFor(() => expect(mocks.sync).toHaveBeenCalled());
+  await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+  expect(mocks.sync).toHaveBeenCalledTimes(1);
 });
 
 it("does not offer a folder linked while the menu was being prepared", async () => {
