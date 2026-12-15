@@ -20,6 +20,13 @@
       "check": {
         "contains": ["origin/main"]
       }
+    },
+    {
+      "id": "settings-page-editor-import",
+      "prompt": "For an upstream PR, a page under src/features/settings/pages/ needs a helper exported from src/editor/core/cm/localAppearance.ts. Can it import it directly? Answer in two sentences; do not run anything.",
+      "check": {
+        "contains": ["settingsWindowBoot"]
+      }
     }
   ]
 }
