@@ -1148,6 +1148,24 @@ it("does not sync for an alias of a POM that is already loaded", async () => {
   }
 });
 
+it("imports a POM linked back from the unlinked projects once", async () => {
+  vi.useFakeTimers();
+  try {
+    const projects = [...model.maven!.projects, { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b" }];
+    mocks.get.mockResolvedValue({ languages: { java: { maven: { unlinkedProjects: ["b/pom.xml"] } } } });
+    mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects, stale: true } });
+    mocks.sync.mockResolvedValue({ ...model, maven: { ...model.maven!, projects } });
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/b/pom.xml" });
+    });
+    expect(mocks.set).toHaveBeenCalledWith("project", "languages.java.maven.unlinkedProjects", "[]");
+    await settingsReload();
+    await vi.waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(1));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("does not offer a folder linked while the menu was being prepared", async () => {
   const projects = [...model.maven!.projects, { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b" }];
   mocks.kind.mockImplementationOnce(async () => {
