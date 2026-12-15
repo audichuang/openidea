@@ -334,7 +334,7 @@ const LINKED_PROJECTS = "languages.java.maven.linkedProjects";
  * Adds `poms` to Maven (back from unlinked, or as independent top-level projects when no
  * reactor lists them), or removes them (a linked one is dropped, a discovered one unlinked).
  */
-async function setLinked(root: string, poms: string[], linked: boolean, importPath?: string) {
+async function setLinked(root: string, poms: string[], linked: boolean, importAfter = false) {
   if (useProject.getState().project?.root !== root || useProject.getState().project?.workspace) return;
   const settings = await commands.settingsGet();
   if (useProject.getState().project?.root !== root) return;
@@ -346,6 +346,7 @@ async function setLinked(root: string, poms: string[], linked: boolean, importPa
   const removed = remaining.length !== opposite.length;
   let model = useBuild.getState().model;
   if (removed) {
+    if (importAfter) linkImport = root;
     await call(
       commands.settingsSet("project", linked ? UNLINKED_PROJECTS : LINKED_PROJECTS, JSON.stringify(remaining)),
     );
@@ -363,6 +364,7 @@ async function setLinked(root: string, poms: string[], linked: boolean, importPa
   }
   if (!removed && !additions.length) return;
   if (additions.length) {
+    if (importAfter) linkImport = root;
     await call(
       commands.settingsSet(
         "project",
@@ -371,7 +373,6 @@ async function setLinked(root: string, poms: string[], linked: boolean, importPa
       ),
     );
   }
-  if (importPath) linkImport = { root, path: importPath };
   await loadModel();
 }
 
@@ -429,14 +430,12 @@ export function suggestsLoadingPom(pom: string, skipped: readonly string[]): boo
 /** Add as Maven Project: links an unlinked `pom.xml` and imports it (`importLinkedPom`). */
 export async function addPomAsProject(path: string) {
   const root = useBuild.getState().root;
-  // The banner passes the tab's path, which can be a symlink; the menus pass the canonical one.
-  const real = await call(commands.fsCanonicalize(path)).catch(() => path);
-  const pom = useBuild.getState().root === root ? unlinkedPom(real) : null;
-  if (root && pom) await setLinked(root, [pom], true, real);
+  const pom = unlinkedPom(path);
+  if (root && pom) await setLinked(root, [pom], true, true);
 }
 
-/** A POM linked by Add as Maven Project that no Maven sync has covered since its link was written. */
-let linkImport: { root: string; path: string } | null = null;
+/** The project whose Add as Maven Project link is written but not yet imported by a full Maven sync. */
+let linkImport: string | null = null;
 
 /**
  * Fork (#993): imports the POM Add as Maven Project linked, where upstream only links it (an
@@ -444,13 +443,11 @@ let linkImport: { root: string; path: string } | null = null;
  * reload the link's settings change schedules, so that reload can't drop the sync's result.
  */
 export function importLinkedPom() {
+  const pending = linkImport;
+  linkImport = null;
   const { root, model, loading } = useBuild.getState();
-  if (!linkImport || loading) return;
-  if (linkImport.root !== root) linkImport = null;
-  else if (model?.maven && mavenPomAtPath(model.maven.projects, root, linkImport.path)) {
-    linkImport = null;
-    requestSync("maven");
-  }
+  // One-shot: when this reload can't take it (another read overlaps), the link stays as upstream leaves it.
+  if (pending && pending === root && !loading && model?.maven) requestSync("maven");
 }
 
 /** Skip on the "not loaded" banner: stop offering this project and the ones under it. */
@@ -816,7 +813,7 @@ export async function syncTool(
   const request = nextRequestId();
   if (tool === "maven" && staleRoots) [scopedSync, scopedMissed] = [request, false];
   // A full sync started after the link was written imports the linked POM too.
-  if (tool === "maven" && !staleRoots && linkImport?.root === root) linkImport = null;
+  if (tool === "maven" && !staleRoots && linkImport === root) linkImport = null;
   let ended = false;
   const taskId = `build-sync:${tool}`;
   const cancel = () => {
@@ -824,6 +821,7 @@ export async function syncTool(
     if (tool === "maven") {
       cancelledMaven = request;
       followUp = false;
+      linkImport = null;
     }
     if (scopedSync === request) [scopedSync, scopedMissed] = [null, false];
     void commands.cancelRequest(request);
@@ -929,7 +927,7 @@ export async function syncTool(
 
 export function cancelSync(tool: BuildTool) {
   queuedSyncs.delete(tool);
-  if (tool === "maven") [scopedSync, scopedMissed, followUp] = [null, false, false];
+  if (tool === "maven") [scopedSync, scopedMissed, followUp, linkImport] = [null, false, false, null];
   const s = useBuild.getState().syncing[tool];
   if (!s) return;
   const taskId = `build-sync:${tool}`;

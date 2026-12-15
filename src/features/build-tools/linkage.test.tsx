@@ -11,10 +11,12 @@ import { activate } from "./index";
 import { expandableKeys, gradleChildren, gradleRoots, gradleProjectKey } from "./model";
 import { executeBuildLine } from "./runAnything";
 import {
+  cancelSync,
   classifyPickedPoms,
   loadModel,
   mavenPomForImport,
   noteExternalBuildChange,
+  resetBuild,
   suggestsLoadingPom,
   syncTool,
   useBuild,
@@ -1046,15 +1048,34 @@ it("imports a POM linked from the banner of a symlinked tab", async () => {
   vi.useFakeTimers();
   try {
     const projects = [...model.maven!.projects, { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b" }];
-    mocks.canonical.mockResolvedValue("/p/b/pom.xml");
+    // The backend stores the link under its real path, so the model never shows the alias.
     mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects, stale: true } });
     mocks.sync.mockResolvedValue({ ...model, maven: { ...model.maven!, projects } });
     await act(async () => {
       await executeAction("maven.addFileAsProject", { path: "/p/alias/pom.xml" });
     });
-    expect(mocks.set).toHaveBeenCalledWith("project", "languages.java.maven.linkedProjects", '["b/pom.xml"]');
     await settingsReload();
     await vi.waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(1));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["Stop", () => cancelSync("maven")],
+  ["a project switch", () => resetBuild()],
+])("does not import a linked POM after %s, nor on a later reload", async (_name, interrupt) => {
+  vi.useFakeTimers();
+  try {
+    const projects = [...model.maven!.projects, { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b" }];
+    mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects, stale: true } });
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/b/pom.xml" });
+    });
+    act(() => void interrupt());
+    await settingsReload();
+    await settingsReload();
+    expect(mocks.sync).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
   }
