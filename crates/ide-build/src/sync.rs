@@ -657,10 +657,7 @@ pub fn sync_maven_skipping(
         if !offline && let Some(local) = repo.clone().or_else(maven::default_local_repo) {
             let missing = maven::missing_jars::missing_jars(&local, &trees);
             if !missing.is_empty() {
-                progress(SyncProgress {
-                    message: format!("Downloading {} missing jars", missing.len()),
-                    fraction: None,
-                });
+                progress(SyncProgress::step(format!("Downloading {} missing jars", missing.len()), None));
                 let effective_poms: Vec<String> = std::fs::read_to_string(&effective).into_iter().collect();
                 errors.extend(maven::missing_jars::download(
                     command,
@@ -676,10 +673,10 @@ pub fn sync_maven_skipping(
                         if let Some(url) =
                             line.strip_prefix("Downloading from ").and_then(|l| l.split_once(": ")).map(|(_, u)| u)
                         {
-                            progress(SyncProgress {
-                                message: format!("Downloading {}", url.rsplit('/').next().unwrap_or(url)),
-                                fraction: None,
-                            });
+                            progress(SyncProgress::step(
+                                format!("Downloading {}", url.rsplit('/').next().unwrap_or(url)),
+                                None,
+                            ));
                         }
                     },
                 )?);
