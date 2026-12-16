@@ -248,6 +248,7 @@ globs = [
   "src/platform/*",
   "src/workbench/*",
   "crates/ide-agent/*",
+  "crates/ide-index/src/store.rs",
   "crates/ide-language/*",
   "crates/ide-workspace/src/settings.rs",
   "crates/ide-host/tests/plugins.rs",
