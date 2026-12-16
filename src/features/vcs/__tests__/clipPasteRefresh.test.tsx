@@ -247,4 +247,46 @@ describe("Paste and Restore after a target changed on disk", () => {
       expect.objectContaining({ group: "clipcode", level: "error", title: "Paste failed" }),
     );
   });
+
+  it("keeps a left-out write out when it turns from an overwrite into a create, and tells same paths in two roots apart", async () => {
+    const at = (path: string, action: string, index: number, target: string) => ({
+      ...file(path, action, index),
+      target,
+    });
+    const before = [
+      file("a.ts", "create", 0),
+      file("b.ts", "overwrite", 1),
+      at("x.ts", "create", 2, "/one/x.ts"),
+      at("x.ts", "create", 3, "/two/x.ts"),
+    ];
+    // The branch switched: b.ts is gone from the destination, so the refreshed preview creates it.
+    const after = [
+      file("a.ts", "create", 0),
+      file("b.ts", "create", 1),
+      at("x.ts", "create", 2, "/one/x.ts"),
+      at("x.ts", "create", 3, "/two/x.ts"),
+    ];
+    const apply = vi
+      .spyOn(commands, "clipPasteApply")
+      .mockResolvedValueOnce(stale("HEAD branch/ref changed from refs/heads/main to refs/heads/side"))
+      .mockResolvedValueOnce({ status: "ok", data: restored });
+    vi.spyOn(commands, "clipPastePreview").mockResolvedValue({ status: "ok", data: { ...preview(8), files: after } });
+    render(
+      <PastePreviewDialog
+        text="payload"
+        target={{ dest: "/p", repo: null }}
+        initial={{ ...preview(7), files: before }}
+        onClose={() => {}}
+      />,
+    );
+    // b.ts, an overwrite, starts unchecked: the user leaves it out.
+    fireEvent.mouseDown(screen.getAllByRole("checkbox", { name: "Restore x.ts" })[0]!, { button: 0 });
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+    expect(apply.mock.calls[0]![0]).toMatchObject({ uncheckedCreates: [1, 2] });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Restore" }).hasAttribute("disabled")).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(2));
+    expect(apply.mock.calls[1]![0]).toMatchObject({ id: 8, uncheckedCreates: [1, 2] });
+  });
 });

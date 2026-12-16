@@ -328,6 +328,9 @@ export async function pasteClip(target: PasteTarget = pasteTarget()) {
   openDialog((close) => <PastePreviewDialog text={text} target={target} initial={preview} onClose={close} />);
 }
 
+/** A row across previews: a write stays one when its target appears or vanishes; roots sharing a path stay apart. */
+const refreshKey = (f: ClipPasteFile) => `${f.action === "delete" ? "delete" : "write"}:${f.target ?? f.path}`;
+
 async function loadPreview(
   text: string,
   target: PasteTarget,
@@ -461,7 +464,7 @@ export function PastePreviewDialog({
   const overwriteCount = overwriteKeys.length;
   const existing = preview.commits.reduce((n, c) => n + c.files.filter((f) => f.overwrites).length, 0);
 
-  /** `leftOut`: after a refused Restore, the rows (`action:path`) the user had unchecked. */
+  /** `leftOut`: after a refused Restore, the rows (`refreshKey`) the user had unchecked. */
   const replan = async (
     on: boolean,
     nextRemaps: ReadonlyMap<string, string>,
@@ -485,7 +488,7 @@ export function PastePreviewDialog({
     // After a refused Restore, overwrites and deletions are confirmed again against the disk; left-out rows stay out.
     const checks = defaultChecks(next.files, !!leftOut || nextRemaps.size > 0);
     if (leftOut) {
-      for (const f of next.files) if (leftOut.has(`${f.action}:${f.path}`)) checks.delete(rowKey(f.action, f.index));
+      for (const f of next.files) if (leftOut.has(refreshKey(f))) checks.delete(rowKey(f.action, f.index));
       setAllowOverwrite(false);
     }
     setChecked(checks);
@@ -523,9 +526,7 @@ export function PastePreviewDialog({
       void refreshNow();
     } catch (e) {
       // The backend drops the preview whatever failed: preview again so Restore works without pasting again.
-      const leftOut = new Set(
-        preview.files.filter((f) => !checked.has(rowKey(f.action, f.index))).map((f) => `${f.action}:${f.path}`),
-      );
+      const leftOut = new Set(preview.files.filter((f) => !checked.has(rowKey(f.action, f.index))).map(refreshKey));
       const refreshed = await replan(preview.adjusted, remaps, leftOut);
       // Refused because the destination (a file, HEAD, the branch or the index) changed after the preview.
       const stale = e instanceof IpcError && /^stale (source|destination) in /.test(e.message);
