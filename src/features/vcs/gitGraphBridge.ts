@@ -167,7 +167,7 @@ export function createGitGraphBridge(): GitGraphBridge {
     repoColor(root) {
       const { roots, branchRoots } = useVcs.getState();
       const slot = repoColorOf(root, roots, branchRoots);
-      return slot === null ? null : `var(--project-color-${slot})`;
+      return slot === null ? null : `var(--repo-color-${slot})`;
     },
     refLabels(refs, remoteBranches) {
       // An empty set makes `refLabels` guess remotes from a `/` in the name (`feature/x`);
