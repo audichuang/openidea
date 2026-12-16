@@ -48,6 +48,7 @@ import {
   addProjects,
   createRunConfig,
   importModuleFromExistingSources,
+  importLinkedPom,
   linkedByUser,
   linkGradleProjects,
   linkSbtProjects,
@@ -280,7 +281,7 @@ export function activate(): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const scheduleLoad = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => void loadModel(), 300);
+    timer = setTimeout(() => void loadModel().then(importLinkedPom), 300);
   };
   const disposers: Array<() => void> = [
     registerOverlay({ id: "spring.editStarters", component: EditStartersHost }),
