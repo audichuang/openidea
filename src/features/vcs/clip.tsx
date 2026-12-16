@@ -464,11 +464,11 @@ export function PastePreviewDialog({
   const overwriteCount = overwriteKeys.length;
   const existing = preview.commits.reduce((n, c) => n + c.files.filter((f) => f.overwrites).length, 0);
 
-  /** `leftOut`: after a refused Restore, the rows (`refreshKey`) the user had unchecked. */
+  /** `kept`: after a refused Restore, the rows (`refreshKey`) the user had checked. */
   const replan = async (
     on: boolean,
     nextRemaps: ReadonlyMap<string, string>,
-    leftOut?: ReadonlySet<string>,
+    kept?: ReadonlySet<string>,
   ): Promise<boolean> => {
     // Restore stays off until the new plan is shown: the old one must not be applied meanwhile.
     setBusy("preview");
@@ -477,7 +477,7 @@ export function PastePreviewDialog({
       target,
       on,
       [...nextRemaps].map(([from, to]) => ({ from, to })),
-      !!leftOut,
+      !!kept,
     );
     setBusy(null);
     if (!next) return false;
@@ -485,12 +485,15 @@ export function PastePreviewDialog({
     setRemaps(nextRemaps);
     if (nextRemaps.size === 0) setBase("");
     setSelectedKey(initialSelection(next.files));
-    // After a refused Restore, overwrites and deletions are confirmed again against the disk; left-out rows stay out.
-    const checks = defaultChecks(next.files, !!leftOut || nextRemaps.size > 0);
-    if (leftOut) {
-      for (const f of next.files) if (leftOut.has(refreshKey(f))) checks.delete(rowKey(f.action, f.index));
-      setAllowOverwrite(false);
-    }
+    // After a refused Restore only creates still checked at the same target stay checked; the rest is chosen again.
+    const checks = kept
+      ? new Set(
+          next.files
+            .filter((f) => f.action === "create" && kept.has(refreshKey(f)))
+            .map((f) => rowKey(f.action, f.index)),
+        )
+      : defaultChecks(next.files, nextRemaps.size > 0);
+    if (kept) setAllowOverwrite(false);
     setChecked(checks);
     return true;
   };
@@ -526,8 +529,8 @@ export function PastePreviewDialog({
       void refreshNow();
     } catch (e) {
       // The backend drops the preview whatever failed: preview again so Restore works without pasting again.
-      const leftOut = new Set(preview.files.filter((f) => !checked.has(rowKey(f.action, f.index))).map(refreshKey));
-      const refreshed = await replan(preview.adjusted, remaps, leftOut);
+      const kept = new Set(preview.files.filter((f) => checked.has(rowKey(f.action, f.index))).map(refreshKey));
+      const refreshed = await replan(preview.adjusted, remaps, kept);
       // Refused because the destination (a file, HEAD, the branch or the index) changed after the preview.
       const stale = e instanceof IpcError && /^stale (source|destination) in /.test(e.message);
       notifications().notify(

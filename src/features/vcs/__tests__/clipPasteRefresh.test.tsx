@@ -289,4 +289,33 @@ describe("Paste and Restore after a target changed on disk", () => {
     await waitFor(() => expect(apply).toHaveBeenCalledTimes(2));
     expect(apply.mock.calls[1]![0]).toMatchObject({ id: 8, uncheckedCreates: [1, 2] });
   });
+
+  it("asks again for a write the refresh sends to another root", async () => {
+    const at = (path: string, action: string, index: number, target: string) => ({
+      ...file(path, action, index),
+      target,
+    });
+    // x.ts existed only in the second root /c; the branch switch removed it, so it now lands in /p.
+    const before = [file("a.ts", "create", 0), at("x.ts", "overwrite", 1, "/c/x.ts")];
+    const after = [file("a.ts", "create", 0), at("x.ts", "create", 1, "/p/x.ts")];
+    const apply = vi
+      .spyOn(commands, "clipPasteApply")
+      .mockResolvedValueOnce(stale("HEAD branch/ref changed from refs/heads/main to refs/heads/side"))
+      .mockResolvedValueOnce({ status: "ok", data: restored });
+    vi.spyOn(commands, "clipPastePreview").mockResolvedValue({ status: "ok", data: { ...preview(8), files: after } });
+    render(
+      <PastePreviewDialog
+        text="payload"
+        target={{ dest: "/p", repo: null }}
+        initial={{ ...preview(7), files: before }}
+        onClose={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Restore" }).hasAttribute("disabled")).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(2));
+    expect(apply.mock.calls[1]![0]).toMatchObject({ id: 8, uncheckedCreates: [1] });
+  });
 });
