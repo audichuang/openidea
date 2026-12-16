@@ -99,6 +99,9 @@ Run what Fork CI runs for the parts you touched before opening a PR:
   rewrites files and `rust-remote` brings back only `Cargo.lock` and `--pull` paths, so run it locally
   (`PATH="$HOME/.cargo/bin:$PATH" cargo fmt --all`). Run clippy once before committing, not while iterating.
 - After changing IPC types, regenerate and commit `src/bindings.ts`; CI fails if it differs.
+- Windows refuses to rename or move a folder whose repository the Git metadata watch holds open (`os error 5`,
+  Access is denied), so a Rust test that unplugs a drive by renaming a watched repository's folder is `#[cfg(unix)]`;
+  say "Unix only" where the PR body lists it (upstream PR 10536).
 - macOS-only code (`cfg(target_os = "macos")`) is invisible to a plain remote check. Crates without Objective-C
   build scripts check remotely with `--target aarch64-apple-darwin` (`ide-clip` does); `openidea` does not
   (`objc2-exception-helper` needs Apple's `cc`), so `src-tauri`'s macOS code first compiles in Fork CI's macOS
