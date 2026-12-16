@@ -2060,7 +2060,10 @@ printf '@openidea-model\t%s\n' '{app}'
             ..Default::default()
         };
         sync_maven(&root, &cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
-        let model = crate::load_linked(&root, &cache, None, &Default::default(), &Default::default()).maven.unwrap();
+        let model =
+            crate::load_linked(&root, &cache, None, &Default::default(), &Default::default(), &Default::default())
+                .maven
+                .unwrap();
         (have, model)
     }
 
