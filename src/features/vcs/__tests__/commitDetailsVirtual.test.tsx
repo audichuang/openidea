@@ -319,7 +319,7 @@ describe("CommitDetails multi-selection virtualization", () => {
 
     expect(await screen.findByText("single.ts")).toBeInTheDocument();
     expect(await screen.findByText("Body paragraph loaded on demand")).toBeInTheDocument();
-    expect(screen.getByText(/Containing branches:/)).toBeInTheDocument();
+    expect(screen.getByText(/Containing branches \(1\):/)).toBeInTheDocument();
     expect(screen.getByText(/Signature:.*Verified/)).toBeInTheDocument();
     expect(api.commitsChanges).not.toHaveBeenCalled();
   });

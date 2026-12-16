@@ -100,7 +100,7 @@ describe("Git Log branches pane", () => {
     [
       ["/A", "/B", "/C"],
       ["/B", "/C"],
-      ["var(--project-color-2)", "var(--project-color-3)"],
+      ["var(--repo-color-2)", "var(--repo-color-3)"],
     ],
   ])("keeps repository colors consistent for workspace %j and log scope %j", (workspace, repositories, colors) => {
     // Repository rows (and their swatches) are drawn when the pane groups by repository.
