@@ -327,4 +327,26 @@ describe("Paste and Restore after a target changed on disk", () => {
     await waitFor(() => expect(apply).toHaveBeenCalledTimes(2));
     expect(apply.mock.calls[1]![0]).toMatchObject({ id: 8, uncheckedCreates: [1] });
   });
+  it("leaves a skipped row out of the refreshed checks even when a checked create shares its index", async () => {
+    // A skipped absolute path keeps index 0, as the first create does: their row keys match.
+    const before = [file("a.ts", "create", 0), { ...file("/abs/x.ts", "skip", 0), target: null }];
+    const after = [file("a.ts", "create", 0), { ...file("x.ts", "create", 1), target: "/abs/x.ts" }];
+    const apply = vi
+      .spyOn(commands, "clipPasteApply")
+      .mockResolvedValueOnce(stale("HEAD branch/ref changed from refs/heads/main to refs/heads/side"));
+    vi.spyOn(commands, "clipPastePreview").mockResolvedValue({ status: "ok", data: { ...preview(8), files: after } });
+    render(
+      <PastePreviewDialog
+        text="payload"
+        target={{ dest: "/p", repo: null }}
+        initial={{ ...preview(7), files: before }}
+        onClose={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Restore" }).hasAttribute("disabled")).toBe(false));
+    expect(screen.getByRole("checkbox", { name: "Restore a.ts" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("checkbox", { name: "Restore x.ts" }).getAttribute("aria-checked")).toBe("false");
+  });
 });

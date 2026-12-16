@@ -529,7 +529,9 @@ export function PastePreviewDialog({
       void refreshNow();
     } catch (e) {
       // The backend drops the preview whatever failed: preview again so Restore works without pasting again.
-      const kept = new Set(preview.files.filter((f) => checked.has(rowKey(f.action, f.index))).map(refreshKey));
+      const kept = new Set(
+        preview.files.filter((f) => f.action !== "skip" && checked.has(rowKey(f.action, f.index))).map(refreshKey),
+      );
       const refreshed = await replan(preview.adjusted, remaps, kept);
       // Refused because the destination (a file, HEAD, the branch or the index) changed after the preview.
       const stale = e instanceof IpcError && /^stale (source|destination) in /.test(e.message);
