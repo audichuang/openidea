@@ -23325,6 +23325,7 @@ export type WindowTab_Deserialize = {
 	root: IpcPath | null,
 	current: boolean,
 	remoteHost?: string | null,
+	dormant?: boolean,
 };
 
 export type WindowTab_Serialize = {
@@ -23333,6 +23334,7 @@ export type WindowTab_Serialize = {
 	root: IpcPath | null,
 	current: boolean,
 	remoteHost?: string | null,
+	dormant?: boolean,
 };
 
 /**  A workbench event delivered to plugins. */
