@@ -22,8 +22,18 @@ pub(super) fn members(app: &AppHandle) -> HashSet<PathBuf> {
         windows::project_window_labels(app).iter().filter_map(|label| app.get_webview_window(label)).collect();
     #[cfg(target_os = "macos")]
     let fullscreen = crate::macos::in_fullscreen_any_thread(windows.clone());
+    // Windows keeps a hidden tab in full screen (upstream PR 9823): only the shown tab speaks for its group.
     #[cfg(not(target_os = "macos"))]
-    let fullscreen: Vec<_> = windows.iter().map(|w| w.is_fullscreen().unwrap_or(false)).collect();
+    let fullscreen: Vec<_> = {
+        let state = app.state::<WindowsState>();
+        let groups = state.groups.lock();
+        windows
+            .iter()
+            .map(|w| {
+                groups.group(w.label()).is_none_or(|g| g.selected == w.label()) && w.is_fullscreen().unwrap_or(false)
+            })
+            .collect()
+    };
     windows
         .iter()
         .zip(fullscreen)
