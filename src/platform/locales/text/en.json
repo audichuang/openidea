@@ -7057,6 +7057,7 @@
   "{before} → {after} · {savings}% smaller": "{before} → {after} · {savings}% smaller",
   "{before} · No size reduction": "{before} · No size reduction",
   "Base64: {encoded}": "Base64: {encoded}",
+  "The target files changed on disk. The preview was refreshed.": "The target files changed on disk. The preview was refreshed.",
   "Compression estimate unavailable": "Compression estimate unavailable",
   "Brotli high compression (slower)": "Brotli high compression (slower)",
   "Estimate compression": "Estimate compression",

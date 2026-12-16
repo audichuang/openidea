@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const notify = vi.fn();
 const call = vi.fn();
 const readClipboardText = vi.fn(async () => "");
+const copyText = vi.fn(async (_text: string) => {});
 
 vi.mock("@/workbench/contributions", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/workbench/contributions")>();
@@ -12,6 +13,11 @@ vi.mock("@/workbench/contributions", async (importOriginal) => {
 vi.mock("@/platform/clipboard", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/clipboard")>();
   return { ...real, readClipboardText: () => readClipboardText() };
+});
+
+vi.mock("@/ui/selectableText", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/ui/selectableText")>();
+  return { ...real, copyText: (text: string) => copyText(text) };
 });
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -54,5 +60,16 @@ describe("ClipCode notifications use their own group", () => {
     await expect(copyClip({ kind: "commitFiles", repo: "/p", rev: "a", paths: [] })).resolves.toBe(false);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith({ group: "clipcode", level: "info", title: message });
+  });
+
+  it("reports a clipboard that refuses the text instead of failing silently", async () => {
+    const copied = { text: "// file: a.txt\nA\n", files: 1, mode: "files", nonText: { count: 0 }, notify: false };
+    call.mockResolvedValue(copied);
+    copyText.mockRejectedValueOnce(new Error("OpenClipboard failed"));
+    await expect(copyClip({ kind: "files", paths: ["/p/a.txt"] })).resolves.toBe(false);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ group: "clipcode", level: "warning", title: "Cannot access the clipboard" }),
+    );
   });
 });

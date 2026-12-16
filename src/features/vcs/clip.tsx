@@ -223,7 +223,17 @@ export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick 
     });
     if (!ok) return false;
   }
-  await copyText(result.text);
+  try {
+    await copyText(result.text);
+  } catch (e) {
+    notifications().notify({
+      group: "clipcode",
+      level: "warning",
+      title: "Cannot access the clipboard",
+      body: String(e),
+    });
+    return false;
+  }
   notifyCopied(result, result !== first);
   const id = ++latestCopy;
   if (result.notify && isTauri() && result.text.length) {
@@ -449,7 +459,7 @@ export function PastePreviewDialog({
   const overwriteCount = overwriteKeys.length;
   const existing = preview.commits.reduce((n, c) => n + c.files.filter((f) => f.overwrites).length, 0);
 
-  const replan = async (on: boolean, nextRemaps: ReadonlyMap<string, string>) => {
+  const replan = async (on: boolean, nextRemaps: ReadonlyMap<string, string>): Promise<boolean> => {
     // Restore stays off until the new plan is shown: the old one must not be applied meanwhile.
     setBusy("preview");
     const next = await loadPreview(
@@ -459,12 +469,13 @@ export function PastePreviewDialog({
       [...nextRemaps].map(([from, to]) => ({ from, to })),
     );
     setBusy(null);
-    if (!next) return;
+    if (!next) return false;
     setPreview(next);
     setRemaps(nextRemaps);
     if (nextRemaps.size === 0) setBase("");
     setSelectedKey(initialSelection(next.files));
     setChecked(defaultChecks(next.files, nextRemaps.size > 0));
+    return true;
   };
   const adjust = (on: boolean) => replan(on, remaps);
 
@@ -497,8 +508,17 @@ export function PastePreviewDialog({
       onClose();
       void refreshNow();
     } catch (e) {
-      notifications().notify({ group: "clipcode", level: "error", title: "Paste failed", body: String(e) });
-      setBusy(null);
+      // A refused target changed on disk after the preview; the backend drops the preview either way.
+      const stale = e instanceof IpcError && /^stale (source|destination) in /.test(e.message);
+      if (!stale) notifications().notify({ group: "clipcode", level: "error", title: "Paste failed", body: String(e) });
+      // Preview again from disk, so Restore works without pasting again; its overwrites need choosing again.
+      if (!(await replan(preview.adjusted, remaps))) return onClose();
+      if (stale)
+        notifications().notify({
+          group: "clipcode",
+          level: "warning",
+          title: "The target files changed on disk. The preview was refreshed.",
+        });
     }
   };
 

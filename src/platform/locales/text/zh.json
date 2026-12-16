@@ -14089,6 +14089,7 @@
   "{before} → {after} · {savings}% smaller": "{before} → {after} · 节省 {savings}%",
   "{before} · No size reduction": "{before} · 压缩后未缩小",
   "Base64: {encoded}": "Base64 传输量约 {encoded}",
+  "The target files changed on disk. The preview was refreshed.": "目标文件已被外部修改，已重新预览。",
   "Compression estimate unavailable": "无法估算压缩大小",
   "Brotli high compression (slower)": "Brotli 高压缩（较慢）",
   "Estimate compression": "估算压缩",
