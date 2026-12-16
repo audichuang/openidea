@@ -244,25 +244,15 @@ fn rel_set(root: &Path, paths: &[PathBuf]) -> BTreeSet<String> {
     paths
         .iter()
         .filter_map(|p| {
-            let resolved;
-            let rel = match p.strip_prefix(root).or_else(|_| p.strip_prefix(&canon)) {
-                Ok(rel) => rel,
-                // Spelled through a symlinked folder (a symlinked repository, upstream PR 10373).
-                Err(_) => {
-                    resolved = canonical_spelling(p)?;
-                    resolved.strip_prefix(&canon).ok()?
-                }
-            };
+            let rel = p.strip_prefix(root).or_else(|_| p.strip_prefix(&canon)).ok().or_else(|| {
+                // Spelled through a symlink to the repository (upstream PR 10373): what lies inside it keeps
+                // the name Git records, never a symlink's target.
+                let entry = p.ancestors().find(|a| std::fs::canonicalize(a).is_ok_and(|c| c == canon))?;
+                p.strip_prefix(entry).ok()
+            })?;
             Some(rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
         })
         .collect()
-}
-
-/// `path` with its deepest existing ancestor canonicalized; a deleted file keeps its own name.
-fn canonical_spelling(path: &Path) -> Option<PathBuf> {
-    let existing = path.ancestors().find(|a| a.exists())?;
-    let rest = path.strip_prefix(existing).ok()?;
-    Some(std::fs::canonicalize(existing).ok()?.join(rest))
 }
 
 /// The changes a Git copy found: every listed item (portable or not) and the paths dropped because their name
@@ -2004,6 +1994,15 @@ mod tests {
         let text = copied(&m, ClipCopySource::Changes { paths, side: ClipChangeSide::Working });
         assert!(text.contains("one changed"), "{text}");
         assert!(text.contains("three.txt"), "{text}");
+        assert!(!text.contains("two"), "{text}");
+
+        // A file that is a symlink now is still the file a commit changed, not its target.
+        let rev = commit_file(&real, "one.txt", Some("one again\n"), "edit one");
+        fs::remove_file(real.join("one.txt")).unwrap();
+        std::os::unix::fs::symlink("two.txt", real.join("one.txt")).unwrap();
+        let source = ClipCopySource::CommitFiles { repo: m.join("api"), rev, paths: vec![m.join("api/one.txt")] };
+        let text = copied(&m, source);
+        assert!(text.contains("one again"), "{text}");
         assert!(!text.contains("two"), "{text}");
     }
 
