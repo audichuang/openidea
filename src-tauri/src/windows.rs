@@ -1177,7 +1177,7 @@ pub fn target_window(app: &AppHandle) -> Option<WebviewWindow> {
     sorted_labels(windows.keys().map(String::as_str)).first().and_then(|l| windows.get(l)).cloned()
 }
 
-fn window_config(app: &AppHandle) -> IdeResult<WindowConfig> {
+pub(crate) fn window_config(app: &AppHandle) -> IdeResult<WindowConfig> {
     app.config()
         .app
         .windows
@@ -1271,6 +1271,8 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
         crate::macos::install_webview_key_handlers(&window);
         crate::page_swipe::install(&window);
     }
+    #[cfg(target_os = "macos")]
+    crate::macos::keep_full_screen_on_escape();
     apply_zoom(app, &window);
     #[cfg(target_os = "macos")]
     align_titlebar(app, &window, app.try_state::<WindowsState>().is_some_and(|w| w.opens_project(window.label())));
@@ -1347,7 +1349,12 @@ fn initial_titlebar_height(a: &AppearanceSettings, opens_project: bool) -> f64 {
 
 /// The first window (`create: false` in tauri.conf.json so it can take the theme's colour).
 pub fn create_main_window(app: &AppHandle) -> IdeResult<WebviewWindow> {
-    build_project_window(app, window_config(app)?)
+    let window = build_project_window(app, window_config(app)?)?;
+    #[cfg(target_os = "macos")]
+    if crate::window_frames::main_was_fullscreen(app) {
+        let _ = window.set_fullscreen(true);
+    }
+    Ok(window)
 }
 
 /// How a newly created window joins an existing tab group.
@@ -2001,6 +2008,7 @@ fn launch_for(path: PathBuf, is_dir: bool) -> Launch {
 
 /// Route a second instance's launch request through the running app.
 pub fn on_second_instance(app: &AppHandle, args: Vec<String>, cwd: String) {
+    tracing::info!(?args, "another launch handed its arguments to this instance");
     if app.state::<WindowsState>().cli.lock().push(args, cwd) {
         drain_cli(app);
     }

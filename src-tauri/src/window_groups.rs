@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Manager, WebviewWindow};
 
+pub(crate) mod fork_fullscreen;
 #[cfg(not(target_os = "macos"))]
 mod frames;
 
@@ -248,10 +249,21 @@ fn native_select(app: &AppHandle, group: &Group, to: &WebviewWindow) -> IdeResul
     let members = group.members.iter().filter_map(|m| app.get_webview_window(m)).collect();
     let anchor = app.get_webview_window(&group.selected).unwrap_or_else(|| to.clone());
     to.unminimize().map_err(|e| IdeError::internal(e.to_string()))?;
-    crate::macos::sync_tab_group(members, &anchor, to).map_err(|e| IdeError::internal(e.to_string()))
+    crate::macos::sync_tab_group(members, &anchor, to)
+}
+
+/// Waits until `members` can join `anchor`'s native tab group; checked before the model changes, so
+/// a refusal leaves the groups as they were.
+#[cfg(target_os = "macos")]
+fn wait_until_tabbable(app: &AppHandle, members: &[String], anchor: &str) -> IdeResult<()> {
+    let Some(anchor) = app.get_webview_window(anchor) else { return Ok(()) };
+    let members = members.iter().filter_map(|m| app.get_webview_window(m)).collect();
+    crate::macos::wait_until_tabbable(members, &anchor)
 }
 
 pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
+    #[cfg(target_os = "macos")]
+    wait_until_tabbable(app, &[new_window.to_owned()], anchor)?;
     let state = app.state::<WindowsState>();
     let rollback = {
         let mut groups = state.groups.lock();
@@ -408,6 +420,10 @@ pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
             }
         }
     }
+    // Fork: `select` refuses a tab join for `SETTLE` after a window left full screen, later than the
+    // wait above ends; wait for it before the model changes, as `join` does, so a refusal leaves no half-merged group.
+    #[cfg(target_os = "macos")]
+    wait_until_tabbable(app, &members, caller)?;
     state.groups.lock().merge(members, caller)?;
     select(app, caller, caller)
 }
@@ -767,6 +783,8 @@ fn labels_in_order(app: &AppHandle) -> Vec<String> {
 /// Nothing is written while quitting, so the windows open at quit are the ones reopened.
 pub async fn persist(app: &AppHandle) -> IdeResult<()> {
     let state = app.state::<WindowsState>();
+    // fork: before the lock; on macOS it asks the main thread, which `save_before_quit` blocks.
+    let fullscreen = fork_fullscreen::members(app);
     let mut previous = state.groups_persist.lock().await;
     if state.quitting() {
         return Ok(());
@@ -791,9 +809,10 @@ pub async fn persist(app: &AppHandle) -> IdeResult<()> {
                 .or_else(|| launch.project.clone().map(Into::into))
         })
     };
-    let Some(saved) = ide_workspace::window_groups::session(&groups, &windows, project_of) else {
+    let Some(mut saved) = ide_workspace::window_groups::session(&groups, &windows, project_of) else {
         return Ok(());
     };
+    fork_fullscreen::mark(&mut saved, &fullscreen);
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = serde_json::to_vec(&saved).map_err(|e| IdeError::internal(e.to_string()))?;
         ide_vfs::write_atomic(&path, &bytes).map(|_| ())
@@ -824,11 +843,9 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
     }
     let state = app.state::<WindowsState>();
     let host = app.state::<AppState>();
-    // A remote window has no local project. Leave the flag clear until this window has
-    // one, so the call that runs once the connection is up can still restore its siblings.
-    let Some(root) = windows::window_project_path(app, caller) else {
-        return Ok(());
-    };
+    // fork: also while `main` stays on Welcome (`None`), once it knows its startup project
+    // (`forkStartupProject.ts`).
+    let root = windows::window_project_path(app, caller);
     let settings = ide_host::ops::project::settings_get(&host.host, caller);
     if !settings.general.reopen_last_project || state.groups_restored.swap(true, Ordering::SeqCst) {
         return Ok(());
@@ -843,15 +860,16 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
     // The caller's own group first (it already shows one of its projects), then every other
     // group and single window that was open at quit. Missing folders are skipped.
     let owns = |group: &ide_workspace::window_groups::SavedWindows| {
-        group.projects.iter().any(|path| windows::same_saved_project(path, &root))
+        group.projects.iter().any(|path| root.as_ref().is_some_and(|root| windows::same_saved_project(path, root)))
     };
     let order = saved.iter().filter(|group| owns(group)).chain(saved.iter().filter(|group| !owns(group)));
     let mut restored = Vec::new();
+    let mut fullscreen = Vec::new();
     for group in order {
         let mut labels = Vec::new();
         let mut selected = None;
         for path in &group.projects {
-            let label = if windows::same_saved_project(path, &root) {
+            let label = if root.as_ref().is_some_and(|root| windows::same_saved_project(path, root)) {
                 Some(caller.to_owned())
             } else {
                 match windows::reopen_saved_window(app, path) {
@@ -872,12 +890,25 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
         }
         if !labels.is_empty() {
             restored.push((labels, selected));
+            fullscreen.push(group.fullscreen);
         }
     }
-    for group in ide_workspace::window_groups::plan_restore(&restored, caller, open_in_tab_enabled(app)) {
+    let merge_all = open_in_tab_enabled(app);
+    // fork: `main` on Welcome joins no restored group; the first restored window anchors the plan.
+    let anchor = match root {
+        Some(_) => caller.to_owned(),
+        None => restored.first().and_then(|(l, s)| s.clone().or_else(|| l.first().cloned())).unwrap_or_default(),
+    };
+    let enter = fork_fullscreen::before_grouping(app, &anchor, &restored, &fullscreen, merge_all).await;
+    if fork_fullscreen::closed_meanwhile(app, &restored, &anchor) {
+        fork_fullscreen::after_grouping(app, enter).await;
+        return Ok(());
+    }
+    for group in ide_workspace::window_groups::plan_restore(&restored, &anchor, merge_all) {
         state.groups.lock().merge(group.members, &group.selected)?;
         select(app, &group.selected, &group.selected)?;
     }
+    fork_fullscreen::after_grouping(app, enter).await;
     Ok(())
 }
 
