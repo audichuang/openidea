@@ -244,10 +244,25 @@ fn rel_set(root: &Path, paths: &[PathBuf]) -> BTreeSet<String> {
     paths
         .iter()
         .filter_map(|p| {
-            let rel = p.strip_prefix(root).or_else(|_| p.strip_prefix(&canon)).ok()?;
+            let resolved;
+            let rel = match p.strip_prefix(root).or_else(|_| p.strip_prefix(&canon)) {
+                Ok(rel) => rel,
+                // Spelled through a symlinked folder (a symlinked repository, upstream PR 10373).
+                Err(_) => {
+                    resolved = canonical_spelling(p)?;
+                    resolved.strip_prefix(&canon).ok()?
+                }
+            };
             Some(rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
         })
         .collect()
+}
+
+/// `path` with its deepest existing ancestor canonicalized; a deleted file keeps its own name.
+fn canonical_spelling(path: &Path) -> Option<PathBuf> {
+    let existing = path.ancestors().find(|a| a.exists())?;
+    let rest = path.strip_prefix(existing).ok()?;
+    Some(std::fs::canonicalize(existing).ok()?.join(rest))
 }
 
 /// The changes a Git copy found: every listed item (portable or not) and the paths dropped because their name
@@ -281,7 +296,7 @@ fn git_items_with_renames(
         let wanted = rel_set(git.root(), paths);
         let selected = |rel: &str| {
             // "" is the repository itself (its root was selected).
-            wanted.is_empty()
+            paths.is_empty()
                 || wanted.contains("")
                 || wanted.iter().any(|w| rel == w || rel.starts_with(&format!("{w}/")))
         };
@@ -1966,6 +1981,30 @@ mod tests {
         let text = copied(&m, ClipCopySource::Changes { paths: vec![r.clone()], side: ClipChangeSide::Staged });
         assert!(text.starts_with("// clipcode-root: M\n"), "{text}");
         assert!(text.contains(modified), "{text}");
+    }
+
+    /// A repository linked into the project (upstream PR 10373 lists its changes under the link's spelling):
+    /// selecting one of its files copies that file, not every change of the repository.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_selected_through_a_symlinked_repository_copies_only_that_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let real = repo(&base.join("real"));
+        for name in ["one.txt", "two.txt", "three.txt"] {
+            commit_file(&real, name, Some("v1\n"), name);
+        }
+        fs::write(real.join("one.txt"), "one changed\n").unwrap();
+        fs::write(real.join("two.txt"), "two changed\n").unwrap();
+        fs::remove_file(real.join("three.txt")).unwrap();
+        let m = base.join("M");
+        fs::create_dir_all(&m).unwrap();
+        std::os::unix::fs::symlink(&real, m.join("api")).unwrap();
+        let paths = vec![m.join("api/one.txt"), m.join("api/three.txt")];
+        let text = copied(&m, ClipCopySource::Changes { paths, side: ClipChangeSide::Working });
+        assert!(text.contains("one changed"), "{text}");
+        assert!(text.contains("three.txt"), "{text}");
+        assert!(!text.contains("two"), "{text}");
     }
 
     #[test]
