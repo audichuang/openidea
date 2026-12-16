@@ -166,6 +166,7 @@ describe("Paste and Restore after a target changed on disk", () => {
     const files = [
       file("a.ts", "create", 0),
       file("b.ts", "create", 1),
+      file("c.ts", "overwrite", 2),
       file("local.txt", "delete", 0),
       file("old.txt", "delete", 1),
     ];
@@ -184,18 +185,26 @@ describe("Paste and Restore after a target changed on disk", () => {
     );
     fireEvent.mouseDown(screen.getByRole("checkbox", { name: "Restore b.ts" }), { button: 0 });
     fireEvent.mouseDown(screen.getByRole("checkbox", { name: "Restore local.txt" }), { button: 0 });
+    fireEvent.mouseDown(screen.getByRole("checkbox", { name: "Restore c.ts" }), { button: 0 });
     fireEvent.click(screen.getByRole("button", { name: "Restore" }));
     await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
-    expect(apply.mock.calls[0]![0]).toMatchObject({ uncheckedCreates: [1], uncheckedDeletes: [0] });
+    expect(apply.mock.calls[0]![0]).toMatchObject({ overwrite: [2], uncheckedCreates: [1], uncheckedDeletes: [0] });
     await waitFor(() => expect(screen.getByRole("button", { name: "Restore" }).hasAttribute("disabled")).toBe(false));
     expect(screen.getByRole("checkbox", { name: "Restore local.txt" }).getAttribute("aria-checked")).toBe("false");
     // A deletion the user had chosen is confirmed again against the disk, as overwrites are.
     expect(screen.getByRole("checkbox", { name: "Restore old.txt" }).getAttribute("aria-checked")).toBe("false");
     expect(screen.getByRole("checkbox", { name: "Restore a.ts" }).getAttribute("aria-checked")).toBe("true");
+    // So is an overwrite the user had chosen: the file on disk is not what they saw.
+    expect(screen.getByRole("checkbox", { name: "Restore c.ts" }).getAttribute("aria-checked")).toBe("false");
 
     fireEvent.click(screen.getByRole("button", { name: "Restore" }));
     await waitFor(() => expect(apply).toHaveBeenCalledTimes(2));
-    expect(apply.mock.calls[1]![0]).toMatchObject({ id: 8, uncheckedCreates: [1], uncheckedDeletes: [0, 1] });
+    expect(apply.mock.calls[1]![0]).toMatchObject({
+      id: 8,
+      overwrite: [],
+      uncheckedCreates: [1, 2],
+      uncheckedDeletes: [0, 1],
+    });
   });
 
   it("asks again before replaying commits over existing files", async () => {
