@@ -333,13 +333,15 @@ async function loadPreview(
   target: PasteTarget,
   adjust: boolean,
   remaps: ClipPasteRemap[],
+  quiet = false,
 ): Promise<ClipPastePreview | null> {
   try {
     return await call(
       commands.clipPastePreview(text, target.dest, target.repo, adjust, [...useVcs.getState().roots], remaps),
     );
   } catch (e) {
-    notifications().notify({ group: "clipcode", level: "warning", title: "Nothing to paste", body: String(e) });
+    if (!quiet)
+      notifications().notify({ group: "clipcode", level: "warning", title: "Nothing to paste", body: String(e) });
     return null;
   }
 }
@@ -459,7 +461,12 @@ export function PastePreviewDialog({
   const overwriteCount = overwriteKeys.length;
   const existing = preview.commits.reduce((n, c) => n + c.files.filter((f) => f.overwrites).length, 0);
 
-  const replan = async (on: boolean, nextRemaps: ReadonlyMap<string, string>): Promise<boolean> => {
+  /** `leftOut`: after a refused Restore, the rows (`action:path`) the user had unchecked. */
+  const replan = async (
+    on: boolean,
+    nextRemaps: ReadonlyMap<string, string>,
+    leftOut?: ReadonlySet<string>,
+  ): Promise<boolean> => {
     // Restore stays off until the new plan is shown: the old one must not be applied meanwhile.
     setBusy("preview");
     const next = await loadPreview(
@@ -467,6 +474,7 @@ export function PastePreviewDialog({
       target,
       on,
       [...nextRemaps].map(([from, to]) => ({ from, to })),
+      !!leftOut,
     );
     setBusy(null);
     if (!next) return false;
@@ -474,7 +482,13 @@ export function PastePreviewDialog({
     setRemaps(nextRemaps);
     if (nextRemaps.size === 0) setBase("");
     setSelectedKey(initialSelection(next.files));
-    setChecked(defaultChecks(next.files, nextRemaps.size > 0));
+    // After a refused Restore, overwrites and deletions are confirmed again against the disk; left-out rows stay out.
+    const checks = defaultChecks(next.files, !!leftOut || nextRemaps.size > 0);
+    if (leftOut) {
+      for (const f of next.files) if (leftOut.has(`${f.action}:${f.path}`)) checks.delete(rowKey(f.action, f.index));
+      setAllowOverwrite(false);
+    }
+    setChecked(checks);
     return true;
   };
   const adjust = (on: boolean) => replan(on, remaps);
@@ -508,17 +522,24 @@ export function PastePreviewDialog({
       onClose();
       void refreshNow();
     } catch (e) {
-      // A refused target changed on disk after the preview; the backend drops the preview either way.
+      // The backend drops the preview whatever failed: preview again so Restore works without pasting again.
+      const leftOut = new Set(
+        preview.files.filter((f) => !checked.has(rowKey(f.action, f.index))).map((f) => `${f.action}:${f.path}`),
+      );
+      const refreshed = await replan(preview.adjusted, remaps, leftOut);
+      // Refused because the destination (a file, HEAD, the branch or the index) changed after the preview.
       const stale = e instanceof IpcError && /^stale (source|destination) in /.test(e.message);
-      if (!stale) notifications().notify({ group: "clipcode", level: "error", title: "Paste failed", body: String(e) });
-      // Preview again from disk, so Restore works without pasting again; its overwrites need choosing again.
-      if (!(await replan(preview.adjusted, remaps))) return onClose();
-      if (stale)
-        notifications().notify({
-          group: "clipcode",
-          level: "warning",
-          title: "The target files changed on disk. The preview was refreshed.",
-        });
+      notifications().notify(
+        refreshed && stale
+          ? {
+              group: "clipcode",
+              level: "warning",
+              title: "The target files changed on disk. The preview was refreshed.",
+              body: e.message,
+            }
+          : { group: "clipcode", level: "error", title: "Paste failed", body: String(e) },
+      );
+      if (!refreshed) onClose();
     }
   };
 

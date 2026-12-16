@@ -31,6 +31,40 @@ const preview = (id: number): ClipPastePreview => ({
   adjusted: false,
 });
 
+const commitsPreview = (id: number): ClipPastePreview => ({
+  id,
+  mode: "commits",
+  destination: "/p",
+  files: [],
+  commits: [
+    {
+      message: "change a",
+      authorName: "t",
+      authorEmail: "t@t",
+      authorDate: "2026-12-16T00:00:00Z",
+      files: [
+        {
+          path: "a.ts",
+          oldPath: null,
+          change: "MODIFIED",
+          action: "WRITE",
+          overwrites: true,
+          reason: null,
+          nonTextSize: null,
+        },
+      ],
+      refused: null,
+    },
+  ],
+  suggestion: null,
+  adjusted: false,
+});
+
+const stale = (reason: string) => ({
+  status: "error" as const,
+  error: { kind: "invalidInput" as const, message: `stale destination in '/p': ${reason}`, data: null },
+});
+
 const restored: ClipPasteResult = {
   created: 1,
   overwritten: 0,
@@ -79,6 +113,7 @@ describe("Paste and Restore after a target changed on disk", () => {
         group: "clipcode",
         level: "warning",
         title: "The target files changed on disk. The preview was refreshed.",
+        body: expect.stringContaining("was modified externally after preview"),
       }),
     );
 
@@ -124,5 +159,92 @@ describe("Paste and Restore after a target changed on disk", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Restore" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps deletions and the creates the user left out unchecked in the refreshed preview", async () => {
+    const files = [
+      file("a.ts", "create", 0),
+      file("b.ts", "create", 1),
+      file("local.txt", "delete", 0),
+      file("old.txt", "delete", 1),
+    ];
+    const apply = vi
+      .spyOn(commands, "clipPasteApply")
+      .mockResolvedValueOnce(stale("target file 'local.txt' was modified externally after preview"))
+      .mockResolvedValueOnce({ status: "ok", data: restored });
+    vi.spyOn(commands, "clipPastePreview").mockResolvedValue({ status: "ok", data: { ...preview(8), files } });
+    render(
+      <PastePreviewDialog
+        text="payload"
+        target={{ dest: "/p", repo: null }}
+        initial={{ ...preview(7), files }}
+        onClose={() => {}}
+      />,
+    );
+    fireEvent.mouseDown(screen.getByRole("checkbox", { name: "Restore b.ts" }), { button: 0 });
+    fireEvent.mouseDown(screen.getByRole("checkbox", { name: "Restore local.txt" }), { button: 0 });
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+    expect(apply.mock.calls[0]![0]).toMatchObject({ uncheckedCreates: [1], uncheckedDeletes: [0] });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Restore" }).hasAttribute("disabled")).toBe(false));
+    expect(screen.getByRole("checkbox", { name: "Restore local.txt" }).getAttribute("aria-checked")).toBe("false");
+    // A deletion the user had chosen is confirmed again against the disk, as overwrites are.
+    expect(screen.getByRole("checkbox", { name: "Restore old.txt" }).getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("checkbox", { name: "Restore a.ts" }).getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(2));
+    expect(apply.mock.calls[1]![0]).toMatchObject({ id: 8, uncheckedCreates: [1], uncheckedDeletes: [0, 1] });
+  });
+
+  it("asks again before replaying commits over existing files", async () => {
+    const apply = vi
+      .spyOn(commands, "clipPasteApply")
+      .mockResolvedValueOnce(stale("HEAD branch/ref changed from refs/heads/main to refs/heads/side"));
+    vi.spyOn(commands, "clipPastePreview").mockResolvedValue({ status: "ok", data: commitsPreview(8) });
+    render(
+      <PastePreviewDialog
+        text="payload"
+        target={{ dest: "/p", repo: "/p" }}
+        initial={commitsPreview(7)}
+        onClose={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: "Overwrite 1 existing files" }));
+    fireEvent.click(screen.getByRole("button", { name: "Replay Commits" }));
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+    expect(apply.mock.calls[0]![0].overwriteExisting).toBe(true);
+    await waitFor(() =>
+      expect(screen.getByRole("checkbox", { name: "Overwrite 1 existing files" }).getAttribute("aria-checked")).toBe(
+        "false",
+      ),
+    );
+    expect(screen.getByRole("button", { name: "Replay Commits" }).hasAttribute("disabled")).toBe(true);
+    // The reason the backend gave (here a branch switch) is shown, not only "changed on disk".
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ body: expect.stringContaining("HEAD branch/ref changed") }),
+    );
+  });
+
+  it("reports a failure once when the preview cannot be made again either", async () => {
+    vi.spyOn(commands, "clipPasteApply").mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "invalidInput", message: "Git integration is disabled", data: null },
+    });
+    vi.spyOn(commands, "clipPastePreview").mockResolvedValue({
+      status: "error",
+      error: { kind: "invalidInput", message: "Git integration is disabled", data: null },
+    });
+    const onClose = vi.fn();
+    render(
+      <PastePreviewDialog text="payload" target={{ dest: "/p", repo: null }} initial={preview(7)} onClose={onClose} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ group: "clipcode", level: "error", title: "Paste failed" }),
+    );
   });
 });
