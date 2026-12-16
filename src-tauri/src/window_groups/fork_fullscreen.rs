@@ -25,14 +25,13 @@ pub(super) fn members(app: &AppHandle) -> HashSet<PathBuf> {
     // Windows keeps a hidden tab in full screen (upstream PR 9823): only the shown tab speaks for its group.
     #[cfg(not(target_os = "macos"))]
     let fullscreen: Vec<_> = {
-        let state = app.state::<WindowsState>();
-        let groups = state.groups.lock();
-        windows
-            .iter()
-            .map(|w| {
-                groups.group(w.label()).is_none_or(|g| g.selected == w.label()) && w.is_fullscreen().unwrap_or(false)
-            })
-            .collect()
+        // Released before asking the windows: the query waits on the main thread, which may want the lock.
+        let shown: Vec<bool> = {
+            let state = app.state::<WindowsState>();
+            let groups = state.groups.lock();
+            windows.iter().map(|w| groups.group(w.label()).is_none_or(|g| g.selected == w.label())).collect()
+        };
+        windows.iter().zip(shown).map(|(w, shown)| shown && w.is_fullscreen().unwrap_or(false)).collect()
     };
     windows
         .iter()
