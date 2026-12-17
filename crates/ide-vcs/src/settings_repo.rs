@@ -250,7 +250,7 @@ mod tests {
         std::fs::create_dir(&hooks).unwrap();
         std::fs::write(hooks.join("pre-push"), "#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(hooks.join("pre-push"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        run(&dir, &["config", "core.hooksPath", hooks.to_str().unwrap()], None).unwrap();
+        bare_run(&dir, &["config", "core.hooksPath", hooks.to_str().unwrap()], None).unwrap();
         let empty = repo.fetch().unwrap();
         let files = BTreeMap::from([("editor.json".to_owned(), "{}\n".to_owned())]);
         repo.publish(&empty, &files, "Sync settings").unwrap();
