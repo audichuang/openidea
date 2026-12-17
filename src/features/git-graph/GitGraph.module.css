@@ -43,7 +43,6 @@
   background: none;
   color: var(--fg);
   font: inherit;
-  cursor: pointer;
   max-width: 220px;
   min-width: 0;
 }
@@ -85,7 +84,6 @@
   background: var(--bg-button);
   color: var(--fg);
   font: inherit;
-  cursor: pointer;
 }
 
 /* commit list */
@@ -233,7 +231,6 @@
   font: inherit;
   font-size: var(--fs-small);
   white-space: nowrap;
-  cursor: pointer;
 }
 .ref span {
   overflow: hidden;
@@ -426,7 +423,6 @@
   background: none;
   color: var(--fg-secondary);
   font: inherit;
-  cursor: pointer;
 }
 .paneTab:hover {
   background: var(--bg-toolbar-hover);
@@ -626,7 +622,6 @@
   padding: 0 12px;
   color: var(--fg);
   white-space: nowrap;
-  cursor: pointer;
   outline: none;
 }
 .prCommit:hover {
