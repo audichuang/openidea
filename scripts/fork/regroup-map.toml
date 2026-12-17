@@ -126,6 +126,8 @@ globs = [
 name = "視窗群組與視窗分頁"
 about = "macOS window groups / native tabs, window frames, close guard, detached editors."
 globs = [
+  "src-tauri/src/commands/window_group.rs",
+  "crates/ide-host/src/ops/project.rs",
   "src-tauri/src/window*",
   "src-tauri/src/macos.rs",
   "src-tauri/src/macos/*",
