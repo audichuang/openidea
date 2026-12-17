@@ -359,7 +359,7 @@ develop 一移動（含已在 HEAD 不重推的情況）就列出這次 rebase �
 
 ## 5. 對 develop 開著的 PR
 
-`gh pr list -R audichuang/openidea --base develop --state open`：每個 PR 的分支都還在舊基底上，留言請它照 FORK.md 用 `git rebase --onto fork/develop <舊 merge-base>` 搬過來。不要替它搬。
+`gh pr list -R audichuang/openidea --base develop --state open`：每個 PR 的分支都還在舊基底上，留言請它照 FORK.md 用 `git rebase --onto fork/develop <舊 merge-base>` 搬過來，`<舊 merge-base>` 取 `git merge-base <PR head> OLD_DEVELOP`。這個 merge-base 是上游 commit（`git merge-base --is-ancestor <它> origin/main` 成立）代表 PR 錯過了更早的 rebase、不在 OLD_DEVELOP 上：不要給這個 sha（照它搬會重放舊的 fork 主題 commit），改寫「沿用上一則搬移留言的指令」，沒有上一則就請它用 `git log --oneline <PR head>` 找自己的第一個 commit、以它的父 commit 當起點（#1159 錯過 12-16 那輪，12-17 的留言給了上游 commit `68247ebc1`，照做會重放 43 個舊 fork commit）。不要替它搬。
 
 ## 6. 發版
 
