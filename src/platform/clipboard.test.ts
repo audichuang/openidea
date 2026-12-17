@@ -237,4 +237,13 @@ describe("plain text", () => {
     expect(await readClipboardPlainText()).toBe("webview");
     expect(native).not.toHaveBeenCalled();
   });
+  it("formats the file list when the text is the copied files' names (Windows project tree copy)", async () => {
+    // Windows puts the names on the clipboard as text beside the file list (crates/ide-clipboard `set_files`).
+    vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: "a b.txt\r\nc.txt" });
+    vi.spyOn(commands, "clipboardFileList").mockResolvedValue({ status: "ok", data: ["C:/p/a b.txt", "C:/p/c.txt"] });
+    const quoted = (paths: string[]) => paths.map((path) => `"${path}"`).join(" ");
+    expect(await readClipboardText(undefined, quoted)).toBe('"C:/p/a b.txt" "C:/p/c.txt"');
+    vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: "unrelated" });
+    expect(await readClipboardText(undefined, quoted)).toBe("unrelated");
+  });
 });
