@@ -5,7 +5,8 @@
  * batches.
  */
 import { clearDiffReviews } from "@/workbench/review/diffSession";
-import { readClipboardPlainText, readClipboardPng, writeClipboardText } from "@/platform/clipboard";
+import { readClipboardPng, writeClipboardText } from "@/platform/clipboard";
+import { pluginClipboardText } from "./forkClipboard";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
 import {
   onBuildSynced,
@@ -754,7 +755,7 @@ async function answerClipboard(requestId: string, pluginId: string) {
     if (isRemoteWindow() && !(await confirmRemoteClipboardRead(pluginId, controller.signal))) {
       answer = { kind: "refused" };
     } else {
-      const [text, png] = await Promise.allSettled([readClipboardPlainText(), readClipboardPng()]);
+      const [text, png] = await Promise.allSettled([pluginClipboardText(), readClipboardPng()]);
       const plain = (text.status === "fulfilled" && text.value) || null;
       const image = png.status === "fulfilled" ? png.value : null;
       // Either kind read is an answer; nothing read and a failure is not an empty clipboard.
