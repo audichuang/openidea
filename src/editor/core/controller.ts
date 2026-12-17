@@ -2236,8 +2236,8 @@ export class EditorController implements SlotHost {
       } catch (e) {
         notifications().notify({
           level: "error",
-          title: "Cannot reload from disk",
-          body: e instanceof Error ? e.message : String(e),
+          title: tx("Cannot reload from disk"),
+          body: tx(e instanceof Error ? e.message : String(e)),
         });
       }
     }
@@ -2452,7 +2452,9 @@ export class EditorController implements SlotHost {
         if (isTextTab(tab)) {
           const slot = await this.ensureSlot(tabId);
           if (!slot) return false;
-          await slot.model.save("explicit");
+          // Autosave's check: a file changed on disk keeps the tab instead of being overwritten.
+          await slot.model.save("auto");
+          if (slot.model.getMeta().dirty) return false;
         }
         try {
           await call(commands.windowOpenFileInNewWindow(inProject ? project.root : null, path));
