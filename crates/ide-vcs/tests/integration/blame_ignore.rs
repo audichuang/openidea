@@ -209,3 +209,17 @@ fn a_configured_list_named_with_surrounding_spaces_is_the_trimmed_worktree_path(
     assert_eq!(std::fs::read_to_string(fx.path("custom-revs")).unwrap(), format!("{second}\n"));
     assert!(!fx.path(".git-blame-ignore-revs").exists());
 }
+
+// fork: a list named in an included config file; the cached handle reopens only for the local config.
+#[test]
+fn a_list_named_in_an_included_config_file_refreshes_the_cached_blame() {
+    let (fx, first, second) = reformatted_file();
+    let file = fx.path("file.txt");
+    fx.write("extra.cfg", "[user]\n\tname = someone\n");
+    fx.git(&["config", "--local", "include.path", "../extra.cfg"]);
+    let repo = fx.repo();
+    assert_eq!(commits(&repo, &file), vec![first.clone(), second.clone()]);
+    fx.write("custom-revs", &format!("{second}\n"));
+    fx.write("extra.cfg", "[blame]\n\tignoreRevsFile = custom-revs\n");
+    assert_eq!(commits(&repo, &file), vec![first.clone(), first]);
+}
