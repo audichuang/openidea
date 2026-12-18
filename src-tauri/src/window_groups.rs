@@ -1524,7 +1524,9 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
         // The caller's group, and every group once all are merged into it, has a window on screen
         // already: its other tabs wait as dormant tabs. A group shown on its own opens its selected
         // tab, or the first one left when that folder is gone.
-        let shown_path = if merge_all || group_owns_caller {
+        // fork: `main` on Welcome holds no project to merge into, so each group still opens its
+        // selected tab and the first one anchors the plan below.
+        let shown_path = if (merge_all && root.is_some()) || group_owns_caller {
             None
         } else {
             group
@@ -1578,6 +1580,8 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
         fork_fullscreen::after_grouping(app, enter).await;
         return Ok(());
     }
+    // fork: a dormant selected tab wakes under a new label; full screen goes to that label.
+    let mut woken = std::collections::HashMap::new();
     for group in ide_workspace::window_groups::plan_restore(&restored, &anchor, merge_all) {
         // Merge anchored on a live window so the saved selected tab can be woken on top of it.
         let active = if state.is_dormant(&group.selected) {
@@ -1597,6 +1601,9 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
         } else {
             select_returning_label(app, &active, &active)?
         };
+        if selected_label != group.selected {
+            woken.insert(group.selected.clone(), selected_label.clone());
+        }
         if let Some(current_group) = state.groups.lock().group(&selected_label).cloned() {
             for member in &current_group.members {
                 if member != &selected_label && app.get_webview_window(member).is_some() {
@@ -1605,6 +1612,7 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
             }
         }
     }
+    let enter = enter.into_iter().map(|label| woken.remove(&label).unwrap_or(label)).collect();
     fork_fullscreen::after_grouping(app, enter).await;
     changed(app);
     persist(app).await?;
