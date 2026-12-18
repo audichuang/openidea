@@ -89,6 +89,7 @@ import { createElement } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { gitGraphBridge, type GraphCommit } from "@/workbench/gitGraphBridge";
 import { activate, retargetClipItems } from "../gitGraphBridge";
+import { laneColor } from "../graph";
 import { useVcs } from "../store";
 import { closeLogTab, emptyFilters, selectGitTab, useGitLog } from "../logStore";
 import { useFavoriteBranches } from "../branchOps";
@@ -200,7 +201,8 @@ describe("git graph bridge", () => {
     const next = bridge().layout([commit("b", [])], first.state);
     expect(next.rows[0]!.lane).toBe(0);
     expect(next.rows[0]!.color).toBe(first.rows[0]!.color);
-    expect(bridge().laneColor(0)).toMatch(/^var\(--/);
+    // Git Graph paints lanes with the Git Log's own palette (upstream 11200 made it computed rgb).
+    expect(bridge().laneColor(first.rows[0]!.color)).toBe(laneColor(first.rows[0]!.color));
   });
 
   // s branches off `base` above a 40-commit main line: its lane runs 40 rows with no node.
