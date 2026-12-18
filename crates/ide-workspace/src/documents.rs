@@ -156,6 +156,8 @@ pub trait DocumentObserver: Send + Sync {
     fn closed(&self, _doc: DocId, _path: &Path) {}
 }
 
+mod fork_idle_release;
+mod fork_overwritten;
 mod workspace_edit;
 
 type Slot = Arc<Mutex<DocState>>;

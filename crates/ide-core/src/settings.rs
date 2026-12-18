@@ -1289,7 +1289,7 @@ pub struct GeneralSettings {
     pub close_without_welcome: bool,
     /// When on, closing a window drops its saved editor tabs, so they are not restored next time.
     pub close_tabs_with_window: bool,
-    /// Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`.
+    /// Where Open… puts a project while one is open: `ask` | `new` | `tab` | `same` | `attach`.
     pub open_project_in: String,
     /// What closing a remote development window does with its backend: `ask` | `keep` | `stop`.
     pub close_remote_window: String,
@@ -1298,6 +1298,9 @@ pub struct GeneralSettings {
     /// Save all files after `idle_seconds` without input.
     pub save_on_idle: bool,
     pub idle_seconds: u32,
+    /// Fork (#1157): minutes a project window stays unfocused before it drops its page to free
+    /// the WebView's memory (it loads again when focused); 0 never.
+    pub release_idle_window_minutes: u32,
     /// Hibernate background project tabs that have not been focused for `hibernate_inactive_tabs_minutes`.
     pub hibernate_inactive_tabs: bool,
     pub hibernate_inactive_tabs_minutes: u32,
@@ -1330,6 +1333,7 @@ impl Default for GeneralSettings {
             default_project_directory: String::new(),
             save_on_idle: false,
             idle_seconds: 15,
+            release_idle_window_minutes: 30,
             hibernate_inactive_tabs: false,
             hibernate_inactive_tabs_minutes: 30,
             date_format: DateFormatSettings::default(),

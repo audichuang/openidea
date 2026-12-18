@@ -14,6 +14,9 @@ mod commands;
 mod dev;
 mod dictation;
 mod events;
+mod fork_idle_release;
+mod fork_update_install;
+mod fork_updater;
 mod jump_list;
 #[cfg(any(target_os = "linux", test))]
 mod linux_webkit;
@@ -44,6 +47,8 @@ mod updates;
 mod web_server;
 #[cfg(any(windows, test))]
 mod window_display;
+#[cfg(any(target_os = "macos", test))]
+mod window_frames;
 mod window_groups;
 #[cfg(any(windows, test))]
 mod window_work_area;
@@ -122,6 +127,13 @@ pub fn run() {
     jump_list::set_app_id(&context.config().identifier);
     logging::init(&context.config().identifier);
     ide_core::process::raise_open_file_limit();
+    // Shows whether an installer or another launch actually started a process (#246).
+    tracing::info!(
+        version = %context.package_info().version,
+        pid = std::process::id(),
+        args = ?std::env::args_os().skip(1).collect::<Vec<_>>(),
+        "OpenIDEA starting"
+    );
     #[cfg(target_os = "linux")]
     linux_webkit::configure();
 
@@ -181,6 +193,9 @@ pub fn run() {
     let window_state = window_state.with_filter(windows::keeps_window_state);
     #[cfg(not(target_os = "linux"))]
     let app = app.plugin(window_state.build());
+    // After window-state, so it rewrites the sizes window-state saved at exit.
+    #[cfg(target_os = "macos")]
+    let app = app.plugin(window_frames::plugin());
     let app = app
         // Inert until an endpoint is configured (see `commands::window::app_check_update`).
         .plugin(tauri_plugin_updater::Builder::new().build());
@@ -222,6 +237,10 @@ pub fn run() {
     })
     .setup(move |app| {
         builder.mount_events(app);
+        #[cfg(target_os = "macos")]
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            macos::observe_fullscreen_transitions(mtm);
+        }
         #[cfg(windows)]
         tauri::async_runtime::spawn_blocking(|| {
             if let Ok(exe) = tauri::utils::platform::current_exe() {
@@ -272,6 +291,7 @@ pub fn run() {
             windows::report_cli_error(app.handle(), error);
         }
         app.manage(application_focus::ApplicationFocus::default());
+        app.manage(fork_idle_release::Released::default());
         system_notifications::init(app.handle());
         #[cfg(target_os = "macos")]
         macos::intercept_system_quit(app.handle());
@@ -294,7 +314,7 @@ pub fn run() {
         Ok(())
     })
     .on_window_event(|window, event| match event {
-        tauri::WindowEvent::CloseRequested { .. } => {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
             // Close and exit paths are logged: a window that closes on its own is otherwise silent.
             let quitting = window.try_state::<WindowsState>().is_some_and(|w| w.quitting());
             tracing::info!(window = window.label(), quitting, "window close requested");
@@ -304,13 +324,22 @@ pub fn run() {
                 let _ = window.destroy();
                 return;
             }
+            if fork_idle_release::close_requested(window, api) {
+                return;
+            }
             #[cfg(target_os = "linux")]
             linux_window_state::save_before_close(window.app_handle());
+            // While quitting, `app_quit` recorded it before closing any window.
+            #[cfg(target_os = "macos")]
+            if window.label() == "main" && window.try_state::<WindowsState>().is_some_and(|w| !w.quitting()) {
+                window_frames::save_main_fullscreen(window.app_handle());
+            }
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.close_requested(window.label());
             }
         }
         tauri::WindowEvent::Focused(true) => {
+            fork_idle_release::focused(window.app_handle(), window.label());
             application_focus::changed(window.app_handle(), true);
             #[cfg(windows)]
             window_display::remember(window);
@@ -374,6 +403,7 @@ pub fn run() {
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.forget(window.label());
             }
+            fork_idle_release::forget(window.app_handle(), window.label());
             if windows::auxiliary_parent(window.label()).is_none() {
                 windows::continue_quit(window.app_handle(), Some(window.label()));
             }
@@ -418,6 +448,12 @@ pub fn run() {
             windows::flush_auxiliary_geometry(app);
             let restart = app.try_state::<WindowsState>().is_some_and(|w| w.restart_requested());
             tracing::info!(restart, "exiting");
+            // Quitting from the Dock or the system terminates without `app_quit`, which otherwise
+            // saved these before closing any window.
+            #[cfg(target_os = "macos")]
+            if app.try_state::<WindowsState>().is_some_and(|w| !w.quitting()) {
+                window_groups::fork_fullscreen::save_before_quit(app);
+            }
             if let Some(state) = app.try_state::<AppState>() {
                 let reason = if restart {
                     ide_agent::AgentShutdownReason::Restart
@@ -434,6 +470,9 @@ pub fn run() {
             logging::flush_before_exit();
             // Cleanup must finish before update/restart replaces this process.
             if restart {
+                // A downloaded Windows update installs here, after the cleanup above.
+                #[cfg(windows)]
+                fork_update_install::install_staged();
                 #[cfg(target_os = "macos")]
                 relaunch::restart(&app.env());
                 #[cfg(not(target_os = "macos"))]
@@ -454,10 +493,9 @@ fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        // No FULLSCREEN on macOS: state is kept per window label, and `project-N` labels are reused
-        // by other projects, so a stale flag put later windows into full screen, each claiming a
-        // Space, some while still hidden and blank. A full-screen window comes back maximized.
-        StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED
+        let flags = StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED;
+        // macOS: `window_frames::save_main_fullscreen` instead.
+        if cfg!(target_os = "macos") { flags } else { flags | StateFlags::FULLSCREEN }
     }
 }
 
