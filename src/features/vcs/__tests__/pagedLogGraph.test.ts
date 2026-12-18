@@ -230,6 +230,27 @@ function refreshThrough(
   return presented;
 }
 
+/**
+ * `all` with `containingBranches` on some commits (names from the history's refs and a few others),
+ * so a stretch two branches share takes the colour of the one that outranks the other.
+ */
+function withContaining(all: readonly Commit[], seed: number): Commit[] {
+  const random = rng(seed);
+  const names = [
+    ...new Set(all.flatMap((c) => c.refs.filter((r) => !r.startsWith("tag: ")).map((r) => r.replace(/^HEAD -> /, "")))),
+    "origin/main",
+    "origin/shared",
+    "main",
+    "topic",
+  ];
+  return all.map((c) => {
+    if (random() < 0.4) return c;
+    const count = 1 + Math.floor(random() * 3);
+    const picked = [...new Set(Array.from({ length: count }, () => names[Math.floor(random() * names.length)]!))];
+    return { ...c, containingBranches: picked };
+  });
+}
+
 describe("paged Git Log graph", () => {
   it("gives the full computation's rows, page by page, on random merge-heavy histories", () => {
     const stats = [1, 2, 3, 4, 5, 6].map((seed) => pageThrough(history(seed, 900, 6 + seed * 8), [97, 131, 300]));
@@ -244,6 +265,19 @@ describe("paged Git Log graph", () => {
       pageThrough(history(seed, 700, 40, 0), [83, 200]);
       pageThrough(history(seed, 700, 40, 1), [83, 200]);
     }
+  }, 60_000);
+
+  it("gives the full computation's colours when commits list the branches that contain them", () => {
+    for (const seed of [41, 42]) pageThrough(withContaining(history(seed, 700, 30), seed), [83, 200]);
+    // Ref-aware through the containing branches alone.
+    pageThrough(
+      withContaining(
+        history(43, 400, 20, 0).map((c) => ({ ...c, refs: [] })),
+        43,
+      ),
+      [97],
+    );
+    refreshThrough(withContaining(history(44, 400, 12), 44), 250, 44);
   }, 60_000);
 
   it("gives the full computation's rows with Show Long Edges on", () => {

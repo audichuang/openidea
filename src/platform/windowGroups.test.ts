@@ -102,6 +102,7 @@ describe("installWindowGroups", () => {
   it("restores them at startup also when the window stays on welcome", async () => {
     const dispose = installWindowGroups();
     try {
+      startupProjectDecided();
       await startupLaunchHandled();
       await new Promise((r) => setTimeout(r, 0));
       expect(windowGroupRestore).toHaveBeenCalledOnce();

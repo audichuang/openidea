@@ -519,7 +519,7 @@ const isRemoteRef = (c: GraphCommit, ref: string) =>
     return ref === name || ref === remote || ref.startsWith(`${remote}/`);
   });
 
-const refKindRank = (c: GraphCommit, ref: string): number =>
+export const refKindRank = (c: GraphCommit, ref: string): number =>
   ref.startsWith("tag: ")
     ? REF_RANK.tag
     : ref === "HEAD"
@@ -535,7 +535,7 @@ const refKindRank = (c: GraphCommit, ref: string): number =>
 /**
  * Java's `String.hashCode`, which is the colour id a branch is keyed by.
  */
-function javaHash(text: string): number {
+export function javaHash(text: string): number {
   let hash = 0;
   for (let i = 0; i < text.length; i++) hash = (Math.imul(31, hash) + text.charCodeAt(i)) | 0;
   return hash;

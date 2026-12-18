@@ -11,7 +11,7 @@
  *
  * - Lanes: {@link layOut} is `computeGraph` resumable from its lane state, given the lane layout of
  *   the whole list. Two things a row shows change with commits after it, and both are resolved
- *   when a row is drawn ({@link resolveRow}): colours (`graphLayout`'s owners move as its DFS finds
+ *   when a row is drawn ({@link resolveRow}): colours (`graphLayout`'s heads move as its DFS finds
  *   more chains) and the `unloaded` kind of edges into parents that got loaded or dropped.
  * - The DFS also moves the lane a branch tip prefers (`layout - 1`), so lanes of rows already laid
  *   out may get other numbers. Every later pass only reads the lanes' order, so those rows stay
@@ -25,7 +25,9 @@
 import {
   compactLanes,
   headPriority,
+  javaHash,
   layoutChains,
+  refKindRank,
   straightenLaneChanges,
   type EdgeKind,
   type GraphCommit,
@@ -65,7 +67,7 @@ export function run<T>(steps: Steps<T>): T {
 
 /** A segment as laid out, with what {@link resolveRow} needs to finish it. */
 interface LaidSegment extends GraphSegment {
-  /** Commit whose `graphLayout` owner gives the colour (ref-aware layouts). */
+  /** Commit whose colour the segment falls back to when an end is not loaded (ref-aware layouts). */
   colorKey?: string;
   /** The parent the lane leads to, and the edge's kind while that parent is loaded. */
   target?: string;
@@ -237,11 +239,42 @@ function* indexLayout(
 const seg = (from: number, to: number, color: number, dashed?: boolean): GraphSegment =>
   dashed ? { from, to, color, dashed: true } : { from, to, color };
 
-/** `computeGraph`'s `stableColor` for a commit's owner. */
-function ownerColor(owner: string) {
-  let hash = 2166136261;
-  for (const char of owner) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
-  return hash >>> 0;
+/**
+ * `computeGraph`'s `stableColor` (a commit's colour) and `edgeColor` (an edge's) over the whole
+ * list, for ref-aware layouts; `at` gives a loaded commit's row.
+ */
+function branchColors(
+  graph: readonly GraphCommit[],
+  at: (id: string) => number | undefined,
+  layout: ArrayLike<number>,
+  headOf: (row: number) => number,
+  headRefs: readonly (string | undefined)[],
+) {
+  const outranks = (c: GraphCommit, a: string, b: string) => {
+    const rank = refKindRank(c, a) - refKindRank(c, b);
+    return rank < 0 || (rank === 0 && a < b);
+  };
+  const colourBranch = new Map<number, string | undefined>();
+  const branchOf = (index: number) => {
+    if (colourBranch.has(index)) return colourBranch.get(index);
+    const c = graph[index]!;
+    let best: string | undefined;
+    for (const name of c.containingBranches ?? []) if (best === undefined || outranks(c, name, best)) best = name;
+    colourBranch.set(index, best);
+    return best;
+  };
+  const stable = (id: string, fallback: number) => {
+    const index = at(id);
+    if (index === undefined) return fallback;
+    const head = headOf(index);
+    const ref = headRefs[head];
+    const containing = branchOf(index);
+    if (containing !== undefined && (ref === undefined || outranks(graph[index]!, containing, ref)))
+      return javaHash(containing);
+    if (layout[head] !== layout[index]) return layout[index]!;
+    return ref ? javaHash(ref) : 0;
+  };
+  return { stable };
 }
 
 /** The lane a commit without a lane starts at, before `firstFree` if it is taken. */
@@ -475,7 +508,7 @@ function* layOut(
         dashed ? { ...info, color: col, dashed: true as const, colorKey: key } : { ...info, color: col, colorKey: key };
       if (kind === "shallow") {
         down.push({
-          ...describe(seg(lane, lane, color, dashed), laneOf(color, colorKey)),
+          ...describe(seg(lane, lane, color, dashed), laneOf(color, c.id)),
           kind: "shallow",
           arrow: "down",
           targetRow: -1,
@@ -484,8 +517,8 @@ function* layOut(
       }
       // The first parent continues this lane even if another lane also leads to it.
       if (k === 0) {
-        putLane(lane, laneOf(color, colorKey));
-        down.push(describe(seg(lane, lane, color, dashed), laneOf(color, colorKey)));
+        putLane(lane, laneOf(color, c.id));
+        down.push(describe(seg(lane, lane, color, dashed), laneOf(color, c.id)));
         return;
       }
       const existing = lanes.withId(p)[0];
@@ -806,9 +839,10 @@ interface Paged {
   children: Map<string, number>;
   refAware: boolean;
   longEdges: boolean;
-  /** `graphLayout(graph)`'s layout and owners (ref-aware layouts), and its inputs. */
+  /** `graphLayout(graph)`'s layout, each row's head and the heads' branches (ref-aware layouts), and its inputs. */
   layout: ArrayLike<number>;
-  owner: (row: number) => string;
+  headOf: (row: number) => number;
+  headRefs: readonly (string | undefined)[];
   index: LayoutIndex | null;
   /** Presented rows, colours and kinds resolved by {@link resolveRow}. */
   rows: LaidRow[];
@@ -854,7 +888,8 @@ function emptyPaged(longEdges: boolean): Paged {
     refAware: false,
     longEdges,
     layout: [],
-    owner: () => "",
+    headOf: () => 0,
+    headRefs: [],
     index: null,
     rows: [],
     ranks: [],
@@ -898,7 +933,8 @@ interface Input {
   refAware: boolean;
   longEdges: boolean;
   layout: ArrayLike<number>;
-  owner: (row: number) => string;
+  headOf: (row: number) => number;
+  headRefs: readonly (string | undefined)[];
   index: LayoutIndex | null;
 }
 
@@ -1285,41 +1321,61 @@ export interface PagedLogGraph {
 /** `row` with its colours and edge kinds as the whole list gives them. */
 function resolveRow(
   row: LaidRow,
-  color: (key: string | undefined, fallback: number) => number,
+  nodeColor: (row: LaidRow) => number,
+  segmentColor: (segment: LaidSegment) => number,
   loaded: (id: string) => boolean,
 ): GraphRow {
-  const segment = ({ colorKey, target, loadedKind, ...s }: LaidSegment): GraphSegment =>
-    target === undefined || loadedKind === "shallow"
-      ? { ...s, color: color(colorKey, s.color) }
-      : { ...s, color: color(colorKey, s.color), kind: loaded(target) ? loadedKind : "unloaded" };
-  const { colorKey, ...rest } = row;
-  return { ...rest, color: color(colorKey, row.color), up: row.up.map(segment), down: row.down.map(segment) };
+  const segment = (s: LaidSegment): GraphSegment => {
+    const { colorKey: _key, target, loadedKind, ...rest } = s;
+    const color = segmentColor(s);
+    return target === undefined || loadedKind === "shallow"
+      ? { ...rest, color }
+      : { ...rest, color, kind: loaded(target) ? loadedKind : "unloaded" };
+  };
+  const { colorKey: _key, ...rest } = row;
+  return { ...rest, color: nodeColor(row), up: row.up.map(segment), down: row.down.map(segment) };
 }
 
 function toResult(paged: Paged): PagedLogGraph {
-  const { graph, positions, owner, refAware, rows, children } = paged;
+  const { graph, positions, layout, headOf, headRefs, refAware, rows, children } = paged;
   // `positions` keeps growing with later pages: this result reads only its own rows.
   const at = (id: string) => {
     const index = positions.get(id);
     return index != null && index < graph.length ? index : undefined;
   };
-  const colors = new Map<string, number>();
-  const color = (key: string | undefined, fallback: number) => {
-    if (!refAware || key === undefined) return fallback;
-    let value = colors.get(key);
-    if (value === undefined) {
-      const index = at(key);
-      colors.set(key, (value = ownerColor(index === undefined ? key : owner(index))));
-    }
+  const branch = refAware ? branchColors(graph, at, layout, headOf, headRefs) : null;
+  const stable = new Map<string, number>();
+  const stableColor = (id: string, fallback: number) => {
+    if (!branch || at(id) === undefined) return fallback;
+    let value = stable.get(id);
+    if (value === undefined) stable.set(id, (value = branch.stable(id, fallback)));
     return value;
   };
+  // Every row asks for its own colour, and an edge for the colour of whichever end has the larger
+  // layout index (`computeGraph`); an end not loaded leaves the colour of the commit `colorKey`
+  // names, read through `recolor` for rows kept below commits made on top.
+  const nodeColor = (row: LaidRow) => (branch ? stableColor(row.id, row.color) : row.color);
   const loaded = (id: string) => at(id) !== undefined;
   const resolved = new Map<number, GraphRow>();
-  const colorOf = (index: number) => {
+  const segmentColorOf = (index: number) => {
     const entries = paged.recolor.filter((e) => index >= e.from && index < e.to);
-    if (!entries.length) return color;
-    return (key: string | undefined, fallback: number) =>
-      color(key === undefined ? key : entries.reduce((k, e) => e.keys.get(k) ?? k, key), fallback);
+    const fallback = ({ colorKey, color }: LaidSegment) =>
+      colorKey === undefined
+        ? color
+        : stableColor(
+            entries.reduce((k, e) => e.keys.get(k) ?? k, colorKey),
+            color,
+          );
+    return (s: LaidSegment) =>
+      !branch
+        ? s.color
+        : s.loadedKind === "shallow" || s.source === undefined || s.target === undefined
+          ? fallback(s)
+          : loaded(s.source) && loaded(s.target)
+            ? layout[at(s.source)!]! >= layout[at(s.target)!]!
+              ? stableColor(s.source, s.color)
+              : stableColor(s.target, s.color)
+            : fallback(s);
   };
   return {
     commits: paged.all,
@@ -1327,7 +1383,8 @@ function toResult(paged: Paged): PagedLogGraph {
     rows,
     row(index) {
       let row = resolved.get(index);
-      if (!row && rows[index]) resolved.set(index, (row = resolveRow(rows[index], colorOf(index), loaded)));
+      if (!row && rows[index])
+        resolved.set(index, (row = resolveRow(rows[index], nodeColor, segmentColorOf(index), loaded)));
       return row;
     },
     rowsOf(id) {
@@ -1386,7 +1443,7 @@ export function createPagedLogGraph() {
       positions.set(c.id, i);
       for (const p of c.parents) children.set(p, (children.get(p) ?? 0) + 1);
     }
-    const hasRefs = (c: GraphCommit) => !!c.refs?.length;
+    const hasRefs = (c: GraphCommit) => !!c.refs?.length || !!c.containingBranches?.length;
     const refAware = extending ? prev.refAware || graph.slice(n0).some(hasRefs) : graph.some(hasRefs);
     if (!n) {
       paged = { ...emptyPaged(longEdges), all, refAware };
@@ -1399,8 +1456,10 @@ export function createPagedLogGraph() {
     const index = refAware
       ? yield* indexLayout(prev.index, graph, extending && prev.refAware ? n0 : 0, positions, children)
       : null;
-    const { layout, owner } = index ? layoutChains(graph, index.parents, index.heads) : { layout: [], owner: () => "" };
-    const input = { all, graph, positions, children, refAware, longEdges, layout, owner, index };
+    const { layout, headOf, headRefs } = index
+      ? layoutChains(graph, index.parents, index.heads)
+      : { layout: [], headOf: () => 0, headRefs: [] };
+    const input = { all, graph, positions, children, refAware, longEdges, layout, headOf, headRefs, index };
     // Rows from here on may change; rows above it are kept when a checkpoint lies far enough above.
     let first = refAware === prev.refAware ? Math.min(unchanged, n0) : 0;
     // Changes near the top only (commits made on top): keep the rows below them instead.
