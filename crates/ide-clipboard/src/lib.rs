@@ -32,6 +32,11 @@ use std::path::PathBuf;
 #[cfg(any(windows, test))]
 mod image;
 
+mod fork;
+pub use fork::compression_sizes;
+#[cfg(target_os = "macos")]
+pub use fork::text_with_files;
+
 /// Writes a PNG as a native image, independently of WebView clipboard permissions.
 /// Call on the main thread on macOS and Linux; `owner` is a window handle on Windows.
 pub fn set_png(png: &[u8], owner: usize) -> std::io::Result<()> {
@@ -61,6 +66,8 @@ pub fn set_text(text: &str, owner: usize) -> std::io::Result<()> {
 /// The clipboard's plain text. None when macOS holds none, or when Windows cannot
 /// open the clipboard; empty when Windows holds none. Call on the main thread on
 /// macOS; Linux reads it asynchronously through GTK in the app.
+/// fork: macOS gives empty instead of None (the webview's fallback read asks the user to confirm a
+/// "Paste" callout), and empty while it holds a file list, so the caller reads [`files`].
 #[cfg(any(windows, target_os = "macos"))]
 pub fn text() -> Option<String> {
     imp::text()
@@ -777,11 +784,16 @@ mod imp {
     }
 
     pub fn text() -> Option<String> {
+        // fork: see `super::text`.
+        if has_files() {
+            return Some(String::new());
+        }
         debug_assert!(MainThreadMarker::new().is_some(), "NSPasteboard access requires the main thread");
         autoreleasepool(|_| {
             // SAFETY: the type is an AppKit constant, valid for the process' lifetime.
             NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string())
         })
+        .or_else(|| Some(String::new()))
     }
 
     pub fn set_text(text: &str, _owner: usize) -> std::io::Result<()> {
