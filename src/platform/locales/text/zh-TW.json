@@ -1133,8 +1133,6 @@
   "Close Terminal Session": "關閉終端機工作階段",
   "Close Unmodified Tabs": "關閉未修改的分頁",
   "Close all editor tabs when the window closes": "關閉視窗時關閉所有編輯器分頁",
-  "Unload project windows not focused for": "卸載未聚焦的專案視窗，時長",
-  "Frees the memory of a window left in the background; it loads again when you return to it. Windows with unsaved changes or running processes stay loaded. 0 keeps every window loaded.": "釋放長時間留在背景的視窗所佔的記憶體；回到該視窗時會重新載入。有未儲存變更或執行中程序的視窗不會卸載。設為 0 則所有視窗都保持載入。",
   "Close least recently used files": "關閉最近最少使用的檔案",
   "Close non-modified files first": "優先關閉未修改的檔案",
   "Close performance overlay": "關閉效能浮層",

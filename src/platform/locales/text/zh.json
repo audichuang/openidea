@@ -268,8 +268,6 @@
   "Unstash…": "取消储藏…",
   "Staged": "已暂存",
   "Unstaged": "未暂存",
-  "Unload project windows not focused for": "卸载未聚焦的项目窗口，时长",
-  "Frees the memory of a window left in the background; it loads again when you return to it. Windows with unsaved changes or running processes stay loaded. 0 keeps every window loaded.": "释放长时间留在后台的窗口所占的内存；回到该窗口时会重新加载。有未保存更改或正在运行进程的窗口不会卸载。设为 0 则始终保持所有窗口加载。",
   "A canvas is not available": "画布不可用",
   "A charset in .editorconfig takes precedence. Change one file's encoding from the status bar.": ".editorconfig 中的 charset 优先。可以从状态栏更改单个文件的编码。",
   "A command line, e.g. /bin/zsh --login. Leave empty to use the login shell.": "命令行，例如 /bin/zsh --login。留空则使用登录 Shell。",

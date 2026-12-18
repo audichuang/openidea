@@ -71,22 +71,6 @@ globs = [
 ]
 
 [[topic]]
-name = "閒置視窗釋放 WebView"
-about = "A project window left unfocused for a while drops its page and loads it again on focus (#1157): the setting, the release command and the page's eligibility check."
-globs = [
-  "src-tauri/src/fork_idle_release.rs",
-  "crates/ide-workspace/src/documents/fork_idle_release.rs",
-  "src-tauri/src/commands/mod.rs",
-  "src/features/fork-idle-release/*",
-  "src/features/agents/index.ts",
-  "src/editor/core/index.ts",
-  "src/workbench/contributions/editor.ts",
-  "src/features/settings/pages/behavior.tsx",
-  "src/features/settings/model/behaviorSchema.ts",
-  "src/platform/clientSettings.ts",
-]
-
-[[topic]]
 name = "ClipCode"
 about = "ClipCode copy/paste across IDEs: ide-clip crate, host ops, VCS UI, settings, clipboard plumbing."
 globs = [ "vendor/kanzi-preview/*",

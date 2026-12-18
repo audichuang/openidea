@@ -1628,8 +1628,6 @@
   "Could not reopen the project in a container": "Could not reopen the project in a container",
   "Could not resolve the test assembly path.": "Could not resolve the test assembly path.",
   "Could not restore local changes after checkout": "Could not restore local changes after checkout",
-  "Unload project windows not focused for": "Unload project windows not focused for",
-  "Frees the memory of a window left in the background; it loads again when you return to it. Windows with unsaved changes or running processes stay loaded. 0 keeps every window loaded.": "Frees the memory of a window left in the background; it loads again when you return to it. Windows with unsaved changes or running processes stay loaded. 0 keeps every window loaded.",
   "Could not revoke the host of the {setting} setting for {name}": "Could not revoke the host of the {setting} setting for {name}",
   "Could not revoke {host} for {name}": "Could not revoke {host} for {name}",
   "Could not run dotnet ef": "Could not run dotnet ef",
