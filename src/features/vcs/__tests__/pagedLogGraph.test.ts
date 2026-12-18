@@ -302,6 +302,28 @@ describe("paged Git Log graph", () => {
     );
   });
 
+  // A Refresh whose new branch moves the checkpoint it resumes from below a merge's lane to a
+  // parent not loaded: numbered alike above, that lane's colour has still moved.
+  it.each([false, true])("recolours an open merge lane on refresh (longEdges=%s)", (longEdges) => {
+    const options = { ...DEFAULT_LOG_OPTIONS, longEdges };
+    const present = createLogGraphPresenter();
+    const merge = commit("m", ["a0", "unloaded"], ["main"]);
+    const tail = Array.from({ length: 579 }, (_, i) => commit(`a${i}`, [`a${i + 1}`]));
+    const topic = (...containingBranches: string[]) =>
+      Array.from({ length: 512 }, (_, i) => ({
+        ...commit(`b${i}`, i === 511 ? [] : [`b${i + 1}`], i ? [] : ["topic"], { containingBranches }),
+        repo: "/b",
+      }));
+    present([merge, ...topic("topic"), ...tail], options, fragments, keep);
+    const tip = { ...commit("x", ["b0"], ["work"]), repo: "/b" };
+    const list = [tip, merge, ...topic("topic", "work"), ...tail];
+    const got = present(list, options, fragments, keep);
+    expectStrictEqual(
+      got.rows.map((_, i) => got.row(i)),
+      full(list, options).rows,
+    );
+  });
+
   it("lays out again when a Refresh changes only the branches that contain commits", () => {
     const base = history(52, 400, 12, 0).map((c) => ({ ...c, refs: [] }));
     const containing = withContaining(base, 52);

@@ -1104,6 +1104,8 @@ function sameOrder(a: LaneSnapshot, b: LaneSnapshot, identities: number, sameCol
         p.id === q.id &&
         p.source === q.source &&
         sameColor(p.colorKey, q.colorKey) &&
+        // An edge to a parent not loaded is drawn in its numbered colour, not its key's.
+        (p.kind !== "unloaded" || p.color === q.color) &&
         p.dashed === q.dashed &&
         p.loadedKind === q.loadedKind &&
         p.identity === q.identity + identities
