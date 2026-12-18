@@ -1298,6 +1298,7 @@ const sameGraphCommit = (a: GraphCommit, b: GraphCommit) =>
   sameList(a.dashed, b.dashed) &&
   sameList(a.edgeTypes, b.edgeTypes) &&
   sameList(a.refs, b.refs) &&
+  sameList(a.containingBranches, b.containingBranches) &&
   // `graphLayout` reads remote names to rank a commit's refs.
   (!a.refs?.length || sameList(a.remoteNames, b.remoteNames));
 

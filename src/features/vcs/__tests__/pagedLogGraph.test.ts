@@ -280,6 +280,23 @@ describe("paged Git Log graph", () => {
     refreshThrough(withContaining(history(44, 400, 12), 44), 250, 44);
   }, 60_000);
 
+  it("lays out again when a Refresh changes only the branches that contain commits", () => {
+    const base = history(52, 400, 12, 0).map((c) => ({ ...c, refs: [] }));
+    const containing = withContaining(base, 52);
+    for (const [before, after] of [
+      [base, containing],
+      [containing, base],
+    ]) {
+      const present = createLogGraphPresenter();
+      present(before!.slice(0, 250), DEFAULT_LOG_OPTIONS, fragments, keep);
+      const got = present(after!.slice(0, 250), DEFAULT_LOG_OPTIONS, fragments, keep);
+      expectStrictEqual(
+        got.rows.map((_, i) => got.row(i)),
+        full(after!.slice(0, 250)).rows,
+      );
+    }
+  }, 60_000);
+
   it("gives the full computation's rows with Show Long Edges on", () => {
     for (const seed of [9, 10]) pageThrough(history(seed, 700, 30), [120], { ...DEFAULT_LOG_OPTIONS, longEdges: true });
   }, 60_000);
