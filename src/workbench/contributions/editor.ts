@@ -553,6 +553,8 @@ export interface EditorService {
   dirtyDocumentIds?(): number[];
   /** Doc ids the editor holds open in the backend, one reference each. */
   documentIds?(): number[];
+  /** Open custom editor documents (e.g. notebooks) with unsaved changes; free of side effects. */
+  dirtyCustomDocumentCount?(): number;
   /** Move keyboard focus to the active editor (used by Escape from tool windows). */
   focus?(): void;
   /** Paths of the documents open in editor tabs (all panes, tab order). */

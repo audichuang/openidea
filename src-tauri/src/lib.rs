@@ -309,6 +309,7 @@ pub fn run() {
         app.on_menu_event(on_menu_event);
         windows::create_main_window(app.handle())?;
         windows::ready_for_cli(app.handle());
+        window_groups::spawn_hibernation_loop(app.handle().clone());
         jump_list::refresh(app.handle(), app.state::<AppState>().recent.list());
         Ok(())
     })
@@ -414,7 +415,8 @@ pub fn run() {
     .run(move |app, event| {
         match &event {
             tauri::RunEvent::ExitRequested { code: None, api, .. }
-                if app.state::<WindowsState>().keep_alive.load(std::sync::atomic::Ordering::SeqCst)
+                if (app.state::<WindowsState>().keep_alive.load(std::sync::atomic::Ordering::SeqCst)
+                    || app.state::<WindowsState>().is_waking_successor())
                     && !app.state::<WindowsState>().quitting() =>
             {
                 api.prevent_exit();

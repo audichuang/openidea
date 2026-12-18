@@ -184,6 +184,9 @@ export interface GeneralExtras {
   idleSeconds: number;
   /** Fork (#1157): minutes unfocused before a project window drops its page; 0 never. */
   releaseIdleWindowMinutes: number;
+  /** Hibernate background project tabs after `hibernateInactiveTabsMinutes` without focus. */
+  hibernateInactiveTabs: boolean;
+  hibernateInactiveTabsMinutes: number;
   dateFormat: DateFormatValid;
 }
 
@@ -209,6 +212,7 @@ export interface NotificationsValid {
 
 export const IDLE_LIMITS = { min: 1, max: 3600 } as const;
 export const RELEASE_IDLE_WINDOW_LIMITS = { min: 0, max: 1440 } as const;
+export const HIBERNATE_TAB_MINUTES_LIMITS = { min: 1, max: 1440 } as const;
 export const PROJECT_COLOR_STRENGTH = { min: 10, max: 70 } as const;
 /**
  * Range of the "Maximum number of folders" setting for sticky folders in trees.
@@ -284,6 +288,8 @@ export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
   saveOnIdle: false,
   idleSeconds: 15,
   releaseIdleWindowMinutes: 30,
+  hibernateInactiveTabs: false,
+  hibernateInactiveTabsMinutes: 30,
   dateFormat: { overrideSystem: false, pattern: "dd.MM.yyyy", use24Hour: true, pretty: true },
 };
 
@@ -440,6 +446,12 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
     saveOnIdle: bool(g.saveOnIdle, d.saveOnIdle),
     idleSeconds: int(g.idleSeconds, d.idleSeconds, IDLE_LIMITS),
     releaseIdleWindowMinutes: int(g.releaseIdleWindowMinutes, d.releaseIdleWindowMinutes, RELEASE_IDLE_WINDOW_LIMITS),
+    hibernateInactiveTabs: bool(g.hibernateInactiveTabs, d.hibernateInactiveTabs),
+    hibernateInactiveTabsMinutes: int(
+      g.hibernateInactiveTabsMinutes,
+      d.hibernateInactiveTabsMinutes,
+      HIBERNATE_TAB_MINUTES_LIMITS,
+    ),
     dateFormat: {
       overrideSystem: bool(df.overrideSystem, d.dateFormat.overrideSystem),
       pattern: typeof df.pattern === "string" && df.pattern.trim() ? df.pattern : d.dateFormat.pattern,

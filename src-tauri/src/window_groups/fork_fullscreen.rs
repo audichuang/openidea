@@ -121,7 +121,8 @@ pub(super) fn closed_meanwhile(app: &AppHandle, restored: &[(Vec<String>, Option
         .iter()
         .flat_map(|(labels, _)| labels.iter().map(String::as_str))
         .chain([anchor])
-        .any(|l| app.get_webview_window(l).is_none())
+        // A dormant tab has no window by design.
+        .any(|l| app.get_webview_window(l).is_none() && !app.state::<crate::windows::WindowsState>().is_dormant(l))
 }
 
 /// The saved fullscreen state of the entry `label` was reopened from.
