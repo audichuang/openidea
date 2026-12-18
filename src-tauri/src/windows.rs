@@ -1419,6 +1419,14 @@ impl DeferredReveal {
 
 #[cfg(windows)]
 fn reveal_deferred_window(window: &WebviewWindow, focused: bool) {
+    // fork: the Welcome restore opens each group's tab, then merges them; a tab hidden behind
+    // another by then stays hidden.
+    let hidden_tab = window.app_handle().try_state::<WindowsState>().is_some_and(|state| {
+        state.groups.lock().group(window.label()).is_some_and(|group| group.selected != window.label())
+    });
+    if hidden_tab {
+        return;
+    }
     if !window.is_visible().unwrap_or(false) {
         let _ = window.show();
         if focused {
