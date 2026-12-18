@@ -1295,6 +1295,9 @@ pub struct GeneralSettings {
     /// Save all files after `idle_seconds` without input.
     pub save_on_idle: bool,
     pub idle_seconds: u32,
+    /// Fork (#1157): minutes a project window stays unfocused before it drops its page to free
+    /// the WebView's memory (it loads again when focused); 0 never.
+    pub release_idle_window_minutes: u32,
     pub date_format: DateFormatSettings,
     /// File › Power Save Mode: no automatic popups (completion, parameter info,
     /// quick documentation) or background highlighting (usages, code vision).
@@ -1324,6 +1327,7 @@ impl Default for GeneralSettings {
             default_project_directory: String::new(),
             save_on_idle: false,
             idle_seconds: 15,
+            release_idle_window_minutes: 30,
             date_format: DateFormatSettings::default(),
             power_save_mode: false,
             project_name: String::new(),

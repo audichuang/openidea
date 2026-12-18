@@ -93,3 +93,18 @@ fn reload_overwritten_keeps_a_remembered_encoding_that_shows_the_restored_text()
     assert_eq!((reloaded.text.as_str(), reloaded.encoding.as_str()), ("plain\n", "windows-1252"));
     assert!(!f.events.lock().iter().any(|e| matches!(e, IdeEvent::DocEncoding { .. })));
 }
+
+/// fork (#1157): an unloaded window releases only documents without unsaved edits.
+#[test]
+fn close_if_clean_keeps_a_dirty_document() {
+    let f = fixture();
+    let path = f.root.join("idle.txt");
+    fs::write(&path, "idle\n").unwrap();
+    let doc = f.docs.open(&path).unwrap();
+    f.docs.edit(doc.id, doc.version, change(0, 0, "x")).unwrap();
+    assert!(!f.docs.close_if_clean(doc.id));
+    assert_eq!(f.docs.snapshot(doc.id).unwrap().text, "xidle\n");
+    f.docs.save(doc.id).unwrap();
+    assert!(f.docs.close_if_clean(doc.id));
+    assert!(f.docs.snapshot(doc.id).is_err());
+}
