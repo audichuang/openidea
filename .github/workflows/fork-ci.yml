@@ -176,7 +176,15 @@ jobs:
         include:
           # Not --test-threads 6 any more: on the 3-core runner it hung ide-agent's shutdown_reasons and
           # ide-vcs metadata_watch tests and timed others out (12-02 A/B), each a 60-90 min rerun (#862).
-          - { os: macos-latest }
+          # Two upstream tests fail twice on hosted macOS and openidea-mbp alike, on upstream's own tree too
+          # (control run 50288001728 on 76b9b056a; upstream's macOS job never completes on main), until
+          # upstream fixes them (#1184): jbuild parallel_compilation_matches_sequential_outputs_byte_for_byte
+          # (StripPrefixError at tests.rs:2616, as on Windows) and unity captures_screenshot_responses_larger_than_
+          # the_standard_body_limit ("failed to fill whole buffer" at tests.rs:1216).
+          - {
+              os: macos-latest,
+              filter: "not (package(ide-build) & test(=jbuild::tests::parallel_compilation_matches_sequential_outputs_byte_for_byte)) & not (package(ide-workspace) & test(=unity::pipeline::tests::captures_screenshot_responses_larger_than_the_standard_body_limit))",
+            }
           # ubuntu-latest like upstream's Rust job: on ubuntu-22.04 (image 20261207.385.1) ide-sdk's
           # a_dependency_jar_downloaded_after_the_listing_shows_up (upstream PR 9553) failed twice in a row
           # on upstream's own tree too (control run 48905720955) and passes in upstream's CI; the mechanism
@@ -412,10 +420,12 @@ jobs:
       # --retries 1: a test that passes on the retry is flaky, reported below, and does not fail the job;
       # one that fails twice does. A macOS rerun costs 60-90 min and drew a different flake each time on
       # v0.1.58 (#862). On the command line, not in .config/nextest.toml, so local runs still show flakes.
-      # The self-hosted MacBook Pro (macOS 27) fails bounded_memory's 1 MiB skipped-file bound by 1-8 KiB
-      # every time; hosted macOS passes it (#876). One -E only (nextest runs the union of several), so there it
-      # joins matrix.filter with `&`.
-      - run: cargo nextest run --workspace --no-fail-fast --retries 1 --timings ${{ matrix.partition && format('--partition slice:{0}', matrix.partition) || '' }} ${{ (matrix.filter || runner.environment == 'self-hosted') && format('-E ''{0}''', runner.environment == 'self-hosted' && format('{0}not (package(=ide-search) & test(=searching_a_big_file_holds_a_bounded_part_of_it))', matrix.filter && format('({0}) & ', matrix.filter) || '') || matrix.filter) || '' }}
+      # The self-hosted MacBook Pro (macOS 27) fails tests hosted macOS passes, so they are left out there only:
+      # bounded_memory's 1 MiB skipped-file bound by 1-8 KiB every time (#876); ide-tools' two interrupted
+      # downloads, because macOS 27's curl 8.14 exits 0 after a failed transfer when --retry is given
+      # (curl/curl#17554, fixed in 8.15.0; #1186); ide-host's remote_daemon phone pairing, red twice in 2 of 4 runs there
+      # (#1186). One -E only (nextest runs the union of several), so there it joins matrix.filter with `&`.
+      - run: cargo nextest run --workspace --no-fail-fast --retries 1 --timings ${{ matrix.partition && format('--partition slice:{0}', matrix.partition) || '' }} ${{ (matrix.filter || runner.environment == 'self-hosted') && format('-E ''{0}''', runner.environment == 'self-hosted' && format('{0}not (package(=ide-search) & test(=searching_a_big_file_holds_a_bounded_part_of_it)) & not (package(=ide-tools) & (test(=process::download_tests::interrupted_download_resumes_with_range) | test(=process::download_tests::interrupted_download_restarts_without_range_support))) & not (package(=ide-host) & test(=remote_daemon::a_phone_pairs_with_the_remote_host_without_a_desktop_grant))', matrix.filter && format('({0}) & ', matrix.filter) || '') || matrix.filter) || '' }}
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
       - name: Report flaky tests
         if: ${{ !cancelled() }}
