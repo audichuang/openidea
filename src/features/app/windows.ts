@@ -826,8 +826,10 @@ export function installHibernationGuard(): () => void {
   if (!isTauri()) return () => {};
   let reported: boolean | undefined;
   const sync = () => {
-    const { databaseSessionState, pullRequestDraft } = useContextKeys.getState();
-    const blocked = Boolean(databaseSessionState || pullRequestDraft || hasOpenDialog() || hasUnsavedChanges());
+    const { databaseSessionState, pullRequestDraft, "fork.agentDraftUnsaved": agentDraft } = useContextKeys.getState();
+    const blocked = Boolean(
+      databaseSessionState || pullRequestDraft || agentDraft || hasOpenDialog() || hasUnsavedChanges(),
+    );
     if (blocked === reported) return;
     reported = blocked;
     void commands.windowGroupSetHibernationBlocked(blocked).catch(() => {});
@@ -839,6 +841,7 @@ export function installHibernationGuard(): () => void {
     "unsavedReviewDrafts",
     "unsavedGitHubReviewComment",
     "popupOpen",
+    "fork.agentDraftUnsaved",
   ] as const;
   const offKeys = useContextKeys.subscribe((state, previous) => {
     if (watched.some((key) => state[key] !== previous[key])) sync();

@@ -1050,6 +1050,22 @@ describe("installHibernationGuard", () => {
     }
   });
 
+  // fork (#1157): agent drafts and stashes keep images, long text and queued edits only in memory.
+  it("counts an agent draft not kept in storage", async () => {
+    const { clearContext, setContext } = await import("@/platform/context");
+    const dispose = installHibernationGuard();
+    try {
+      expect(blockedCalls()).toEqual([false]);
+      setContext("fork.agentDraftUnsaved", true);
+      expect(blockedCalls()).toEqual([false, true]);
+      clearContext("fork.agentDraftUnsaved");
+      expect(blockedCalls()).toEqual([false, true, false]);
+    } finally {
+      dispose();
+      clearContext("fork.agentDraftUnsaved");
+    }
+  });
+
   it("counts an open dialog, re-checked when the page's visibility changes", async () => {
     const dispose = installHibernationGuard();
     const dialog = document.createElement("div");
