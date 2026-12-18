@@ -10,6 +10,7 @@ pub mod assembly;
 pub mod bdd;
 pub mod build;
 pub mod bytes;
+pub mod clip;
 pub mod coverage;
 pub mod db;
 pub mod debug;
@@ -20,6 +21,7 @@ pub mod doc;
 pub mod docker;
 pub mod env;
 pub mod flutter;
+pub mod fork_graph;
 pub mod fs;
 pub mod github;
 pub mod heap;
@@ -98,6 +100,7 @@ ide_command::domains!(
     assembly: crate::ops::assembly,
     build: crate::ops::build,
     bytes: crate::ops::bytes,
+    clip: crate::ops::clip,
     coverage: crate::ops::coverage,
     db: crate::ops::db,
     debug: crate::ops::debug,
@@ -108,6 +111,7 @@ ide_command::domains!(
     docker: crate::ops::docker,
     env: crate::ops::env,
     flutter: crate::ops::flutter,
+    fork_graph: crate::ops::fork_graph,
     fs: crate::ops::fs,
     github: crate::ops::github,
     heap: crate::ops::heap,
