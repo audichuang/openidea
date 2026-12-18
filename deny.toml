@@ -6,6 +6,11 @@ ignore = [
     # SQLx MySQL uses RSA public-key encryption; russh/ssh-key use signatures.
     # No RSA private-key decryption is exposed to attacker-controlled ciphertext.
     { id = "RUSTSEC-2023-0071", reason = "RSA is used for MySQL password encryption and SSH signatures, not RSA decryption" },
+    # fork: wasmtime 51.0.1 advisories published 2026-12-18; upstream 76b9b056a ships the same version and is red too
+    # (control run 50288001728). Remove once a rebase brings upstream's bump to wasmtime >= 51.0.2 (#1185).
+    { id = "RUSTSEC-2026-0691", reason = "upstream still on wasmtime 51.0.1 (#1185)" },
+    { id = "RUSTSEC-2026-0692", reason = "upstream still on wasmtime 51.0.1 (#1185)" },
+    { id = "RUSTSEC-2026-0693", reason = "upstream still on wasmtime 51.0.1 (#1185)" },
 ]
 
 [licenses]
