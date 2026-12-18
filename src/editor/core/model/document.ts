@@ -1426,6 +1426,9 @@ export class DocumentManager {
       if (!canRelease()) return;
       const handoff = model.handoffRelease;
       model.handoffRelease = false;
+      // Typing still on its way to the backend decides whether there is anything to save.
+      await model.sync.whenIdle();
+      if (!canRelease()) return;
       const files = this.settings()?.files;
       if (!handoff && files?.autoSave !== false && model.getMeta().dirty) {
         try {
