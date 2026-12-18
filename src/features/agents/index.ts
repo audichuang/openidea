@@ -160,6 +160,16 @@ export function activate(): () => void {
   let prevSession = useRemote.getState().session;
   sync(useProject.getState().project?.root);
   const disposers = [
+    // fork (#1157): an unsent draft or a stash with images keeps the window loaded (fork-idle-release):
+    // storage drops images, caps text and is shared by every window.
+    useAgents.subscribe((s) =>
+      setContext(
+        "fork.agentDraftUnsaved",
+        s.queuedEdits.size > 0 ||
+          [...s.composers.values()].some((d) => d.text.trim() || d.images.length || d.files.length) ||
+          s.stashes.some((e) => e.images?.length),
+      ),
+    ),
     activateTaskWindows(),
     trackAutomationPromptDirty(),
     trackPromptHistory(),

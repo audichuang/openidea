@@ -35,6 +35,7 @@ pub mod window_group;
 pub mod workspace;
 pub mod wsl;
 
+use crate::fork_idle_release;
 use crate::mobile;
 use crate::remote_dev;
 use crate::remote_iroh;
@@ -200,6 +201,7 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop debug;
         desktop file_dialog;
         desktop fonts;
+        desktop fork_idle_release;
         desktop fs;
         desktop hotkeys;
         desktop http;
