@@ -1354,7 +1354,7 @@ function toResult(paged: Paged): PagedLogGraph {
   // Every row asks for its own colour, and an edge for the colour of whichever end has the larger
   // layout index (`computeGraph`); an end not loaded leaves the colour of the commit `colorKey`
   // names, read through `recolor` for rows kept below commits made on top.
-  const nodeColor = (row: LaidRow) => (branch ? stableColor(row.id, row.color) : row.color);
+  const nodeColor = (row: LaidRow) => (branch && row.id !== undefined ? stableColor(row.id, row.color) : row.color);
   const loaded = (id: string) => at(id) !== undefined;
   const resolved = new Map<number, GraphRow>();
   const segmentColorOf = (index: number) => {
