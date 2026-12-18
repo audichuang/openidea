@@ -66,8 +66,7 @@ pub fn set_text(text: &str, owner: usize) -> std::io::Result<()> {
 /// The clipboard's plain text. None when macOS holds none, or when Windows cannot
 /// open the clipboard; empty when Windows holds none. Call on the main thread on
 /// macOS; Linux reads it asynchronously through GTK in the app.
-/// fork: macOS gives empty instead of None (the webview's fallback read asks the user to confirm a
-/// "Paste" callout), and empty while it holds a file list, so the caller reads [`files`].
+/// fork: macOS gives empty while it holds a file list, so the caller reads [`files`].
 #[cfg(any(windows, target_os = "macos"))]
 pub fn text() -> Option<String> {
     imp::text()
@@ -793,7 +792,6 @@ mod imp {
             // SAFETY: the type is an AppKit constant, valid for the process' lifetime.
             NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string())
         })
-        .or_else(|| Some(String::new()))
     }
 
     pub fn set_text(text: &str, _owner: usize) -> std::io::Result<()> {

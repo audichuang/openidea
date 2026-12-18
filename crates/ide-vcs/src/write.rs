@@ -372,8 +372,6 @@ fn revision_blame(
             repo.common_dir().join("shallow"),
             repo.common_dir().join("info/grafts"),
         ]);
-        // Every config file read (system, global, includes): one may set either key below.
-        files.extend(config.plumbing().sections().filter_map(|section| section.meta().path.clone()));
         for file in config.plumbing().strings("blame.ignoreRevsFile").into_iter().flatten() {
             files.extend(config_file(r, file.as_ref()));
         }

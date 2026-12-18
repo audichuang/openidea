@@ -1760,8 +1760,7 @@ export function updateLogOptions(patch: Partial<LogOptions>) {
       },
     });
   else if ("linearizeMerges" in patch) useGitLog.setState({ fragments: emptyFragments() });
-  if (!setLogOptions(patch)) return;
-  void reloadLog();
+  if (setLogOptions(patch)) void reloadLog();
 }
 
 /** Highlight › My Commits: authored by the current user. */
