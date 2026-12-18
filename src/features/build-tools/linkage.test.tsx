@@ -12,10 +12,12 @@ import { activate } from "./index";
 import { expandableKeys, gradleChildren, gradleRoots, gradleProjectKey } from "./model";
 import { executeBuildLine } from "./runAnything";
 import {
+  cancelSync,
   classifyPickedPoms,
   loadModel,
   mavenPomForImport,
   noteExternalBuildChange,
+  resetBuild,
   suggestsLoadingPom,
   syncTool,
   useBuild,
@@ -118,7 +120,10 @@ beforeEach(async () => {
   mocks.get.mockResolvedValue({
     languages: { java: { maven: { unlinkedProjects: [] } } },
   });
-  mocks.set.mockResolvedValue({});
+  // Like the backend: the reply carries the list as written.
+  mocks.set.mockImplementation(async (_scope: string, key: string, value: string) => ({
+    languages: { java: { maven: { [key.split(".").pop()!]: JSON.parse(value) as unknown } } },
+  }));
   mocks.model.mockResolvedValue(model);
   mocks.configs.mockResolvedValue([]);
   mocks.confirm.mockResolvedValue(true);
@@ -291,6 +296,7 @@ function manualReactor() {
   mocks.set.mockImplementation(async (_scope: string, key: string, value: string) => {
     if (key === "languages.java.maven.linkedProjects") maven.linkedProjects = JSON.parse(value);
     if (key === "languages.java.maven.unlinkedProjects") maven.unlinkedProjects = JSON.parse(value);
+    return { languages: { java: { maven } } };
   });
   const current = (): BuildModel => {
     const loaded =
@@ -1011,28 +1017,201 @@ async function folderActions(...paths: string[]) {
   return menuGroupItems("projectView", ctx).filter((i) => i.kind === "action" && i.action.startsWith("maven."));
 }
 
-it("links a collapsed folder's own POM like Add as Maven Project, without importing it", async () => {
-  mocks.kind.mockResolvedValue("file");
-  const projects = [
-    ...model.maven!.projects,
-    { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b", artifactId: "b" },
-  ];
-  mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects, stale: true } });
-  const [item] = await folderActions("/p/b");
-  expect(item).toMatchObject({
-    action: "maven.addFileAsProject",
-    arg: { path: "/p/b/pom.xml" },
-    label: "Add as Maven Project",
-  });
-  expect(mocks.kind).toHaveBeenCalledWith("/p/b/pom.xml");
-  if (item?.kind !== "action") throw new Error("Missing folder action");
+async function settingsReload() {
   await act(async () => {
-    await executeAction(item.action, item.arg);
+    emitLocalIdeEvent({ type: "settingsChanged", key: "languages.java.maven.linkedProjects" });
+    await vi.advanceTimersByTimeAsync(300);
   });
-  expect(mocks.set).toHaveBeenCalledWith("project", "languages.java.maven.linkedProjects", '["b/pom.xml"]');
-  expect(mocks.sync).not.toHaveBeenCalled();
-  expect(useBuild.getState().model?.maven?.stale).toBe(true);
-  expect(await folderActions("/p/b")).toEqual([]);
+}
+
+it("links a collapsed folder's own POM like Add as Maven Project and imports it once", async () => {
+  vi.useFakeTimers();
+  try {
+    mocks.kind.mockResolvedValue("file");
+    const projects = [
+      ...model.maven!.projects,
+      { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b", artifactId: "b" },
+    ];
+    mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects, stale: true } });
+    mocks.sync.mockResolvedValue({ ...model, maven: { ...model.maven!, projects } });
+    const [item] = await folderActions("/p/b");
+    expect(item).toMatchObject({
+      action: "maven.addFileAsProject",
+      arg: { path: "/p/b/pom.xml" },
+      label: "Add as Maven Project",
+    });
+    expect(mocks.kind).toHaveBeenCalledWith("/p/b/pom.xml");
+    if (item?.kind !== "action") throw new Error("Missing folder action");
+    await act(async () => {
+      await executeAction(item.action, item.arg);
+    });
+    expect(mocks.set).toHaveBeenCalledWith("project", "languages.java.maven.linkedProjects", '["b/pom.xml"]');
+    // The sync waits for the reload the settings change schedules, which would otherwise drop its result.
+    expect(mocks.sync).not.toHaveBeenCalled();
+    await settingsReload();
+    await vi.waitFor(() => expect(useBuild.getState().model?.maven?.stale).toBe(false));
+    expect(mocks.sync).toHaveBeenCalledTimes(1);
+    expect(await folderActions("/p/b")).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("imports a POM linked into a model that was offered but never synced", async () => {
+  vi.useFakeTimers();
+  try {
+    const projects = [...model.maven!.projects, { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b" }];
+    act(() => useBuild.setState({ model: unsynced(model) }));
+    mocks.model.mockResolvedValue(unsynced({ ...model, maven: { ...model.maven!, projects } }));
+    mocks.sync.mockResolvedValue({ ...model, maven: { ...model.maven!, projects } });
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/b/pom.xml" });
+    });
+    await settingsReload();
+    await vi.waitFor(() => expect(useBuild.getState().model?.maven?.syncedAt).not.toBeNull());
+    expect(mocks.sync).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("imports the first linked POM once when its first sync already covers it", async () => {
+  vi.useFakeTimers();
+  try {
+    const b = { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b" };
+    act(() => useBuild.setState({ model: { ...model, maven: null } }));
+    mocks.model.mockResolvedValue(unsynced({ ...model, maven: { ...model.maven!, projects: [b] } }));
+    let finish!: (m: BuildModel) => void;
+    mocks.sync.mockImplementation(() => new Promise<BuildModel>((r) => (finish = r)));
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/b/pom.xml" });
+    });
+    await vi.waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(1));
+    await settingsReload();
+    await act(async () => finish({ ...model, maven: { ...model.maven!, projects: [b] } }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mocks.sync).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("imports a POM linked from the banner of a symlinked tab", async () => {
+  vi.useFakeTimers();
+  try {
+    const projects = [...model.maven!.projects, { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b" }];
+    // The backend stores the link under its real path, so the model never shows the alias.
+    mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects, stale: true } });
+    mocks.sync.mockResolvedValue({ ...model, maven: { ...model.maven!, projects } });
+    // The backend stores the alias under its target's spelling.
+    mocks.set.mockResolvedValueOnce({ languages: { java: { maven: { linkedProjects: ["b/pom.xml"] } } } });
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/alias/pom.xml" });
+    });
+    await settingsReload();
+    await vi.waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(1));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["Stop", () => cancelSync("maven")],
+  ["a project switch", () => resetBuild()],
+])("does not import a linked POM after %s, nor on a later reload", async (_name, interrupt) => {
+  vi.useFakeTimers();
+  try {
+    const projects = [...model.maven!.projects, { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b" }];
+    mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects, stale: true } });
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/b/pom.xml" });
+    });
+    act(() => void interrupt());
+    await settingsReload();
+    await settingsReload();
+    expect(mocks.sync).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not import after a link whose settings write failed, nor on a later reload", async () => {
+  vi.useFakeTimers();
+  try {
+    mocks.set.mockRejectedValueOnce(new Error("settings.toml is read-only"));
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/b/pom.xml" }).catch(() => {});
+    });
+    // A later reload finds another project, as discovery would after an unrelated change.
+    const c = { ...model.maven!.projects[0]!, pom: "c/pom.xml", dir: "c" };
+    mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects: [...model.maven!.projects, c] } });
+    await settingsReload();
+    await settingsReload();
+    expect(mocks.sync).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not sync when the linked POM stays excluded (its parent is unlinked)", async () => {
+  vi.useFakeTimers();
+  try {
+    mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, stale: true } });
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/b/pom.xml" });
+    });
+    await settingsReload();
+    expect(mocks.sync).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not sync when the linked POM stays excluded while another project appears", async () => {
+  vi.useFakeTimers();
+  try {
+    const c = { ...model.maven!.projects[0]!, pom: "c/pom.xml", dir: "c" };
+    mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects: [...model.maven!.projects, c] } });
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/b/pom.xml" });
+    });
+    await settingsReload();
+    expect(mocks.sync).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not sync for an alias of a POM that is already loaded", async () => {
+  vi.useFakeTimers();
+  try {
+    mocks.set.mockResolvedValueOnce({ languages: { java: { maven: { linkedProjects: ["a/pom.xml"] } } } });
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/alias/pom.xml" });
+    });
+    await settingsReload();
+    expect(mocks.sync).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("imports a POM linked back from the unlinked projects once", async () => {
+  vi.useFakeTimers();
+  try {
+    const projects = [...model.maven!.projects, { ...model.maven!.projects[0]!, pom: "b/pom.xml", dir: "b" }];
+    mocks.get.mockResolvedValue({ languages: { java: { maven: { unlinkedProjects: ["b/pom.xml"] } } } });
+    mocks.model.mockResolvedValue({ ...model, maven: { ...model.maven!, projects, stale: true } });
+    mocks.sync.mockResolvedValue({ ...model, maven: { ...model.maven!, projects } });
+    await act(async () => {
+      await executeAction("maven.addFileAsProject", { path: "/p/b/pom.xml" });
+    });
+    expect(mocks.set).toHaveBeenCalledWith("project", "languages.java.maven.unlinkedProjects", "[]");
+    await settingsReload();
+    await vi.waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(1));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("does not offer a folder linked while the menu was being prepared", async () => {
