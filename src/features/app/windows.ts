@@ -552,7 +552,7 @@ export function windowActions(): Action[] {
         try {
           await call(commands.windowGroupMerge());
         } catch (e) {
-          // E.g. macOS refuses while another window is in its own fullscreen space.
+          // E.g. macOS refuses while a project window is entering or leaving full screen.
           notifications().notify({ level: "warning", title: "Merge All Project Windows", body: errorText(e) });
         }
       },

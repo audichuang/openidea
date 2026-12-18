@@ -7,16 +7,14 @@ use objc2_foundation::{NSNotification, NSNotificationCenter};
 use std::{collections::HashMap, time::Instant};
 
 /// Why `members` outside `anchor`'s tab group cannot join it now. Moving a window between tab groups
-/// while either is in a fullscreen transition, or the window is in a fullscreen Space of its own,
-/// makes `addTabbedWindow` raise an Objective-C exception, which aborts the app. Main thread only.
+/// while either is in a fullscreen transition makes `addTabbedWindow` (or the selection after it)
+/// raise an Objective-C exception, which aborts the app; upstream's `DeferredJoins` misses a
+/// second join that races one it deferred (FORK.md). Main thread only.
 pub(super) fn tab_join_blocked(members: &[WebviewWindow], anchor: &WebviewWindow) -> Option<&'static str> {
     let anchor = native(anchor)?;
     let joining: Vec<_> =
         members.iter().filter_map(native).filter(|w| !std::ptr::eq(*w, anchor) && !same_group(anchor, w)).collect();
-    ide_workspace::window_groups::tab_join_blocker(
-        group_moving(anchor),
-        joining.iter().map(|w| (in_fullscreen_space(w), group_moving(w))),
-    )
+    ide_workspace::window_groups::tab_join_blocker(group_moving(anchor), joining.iter().map(|w| group_moving(w)))
 }
 
 /// Waits until `members` can join `anchor`'s tab group (see [`tab_join_blocked`]), at most
