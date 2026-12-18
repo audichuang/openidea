@@ -1,5 +1,6 @@
 /** Update Project and Push dialogs. */
 import { useEffect, useMemo, useState } from "react";
+import { ForkPushSelect, forkInitialPushChecked } from "./forkPushSelect";
 import type {
   Branch,
   BranchInfo,
@@ -663,6 +664,9 @@ function MultiPushDialog({
       );
       const list = pushCandidates(loaded);
       setRepos(list);
+      // Fork decision (#224): the fork's first checked set; upstream's below stays behind `forkPushChecked`.
+      const forkChecked = forkInitialPushChecked(list, repositories, only, hasNothingToPush);
+      if (forkChecked) return setChecked(forkChecked);
       // Push all checks what has outgoing commits, plus a new branch of the current repository;
       // Push… from one repository checks it unless it is up to date.
       const current = currentRepo();
@@ -945,6 +949,7 @@ function MultiPushDialog({
               toggle(shown.repo.root);
             }}
           >
+            <ForkPushSelect repos={repos} upToDate={hasNothingToPush} onCheck={setChecked} />
             {loadErrors.map(({ root, message }) => (
               <div key={root} className={styles.error} role="alert">
                 <strong>{repoName(root)}</strong> {message}
