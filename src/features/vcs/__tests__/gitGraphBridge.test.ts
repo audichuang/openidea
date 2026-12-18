@@ -202,7 +202,9 @@ describe("git graph bridge", () => {
     expect(next.rows[0]!.lane).toBe(0);
     expect(next.rows[0]!.color).toBe(first.rows[0]!.color);
     // Git Graph paints lanes with the Git Log's own palette (upstream 11200 made it computed rgb).
-    expect(bridge().laneColor(first.rows[0]!.color)).toBe(laneColor(first.rows[0]!.color));
+    const painted = bridge().laneColor(first.rows[0]!.color);
+    expect(painted).toMatch(/^rgb\(/);
+    expect(painted).toBe(laneColor(first.rows[0]!.color));
   });
 
   // s branches off `base` above a 40-commit main line: its lane runs 40 rows with no node.

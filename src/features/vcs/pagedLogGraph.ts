@@ -1158,6 +1158,8 @@ function* resync(prev: Paged, input: Input, shift: number, tail: number): Steps<
       end,
     );
     const snap = snaps.get(at)!;
+    // Colours numbered below `at` back an edge whose parent is not loaded: they must number alike.
+    if (snap.nextColor !== cp.nextColor) return null;
     const identities = snap.nextIdentity - cp.nextIdentity;
     // The same lanes in the same order (the layout may number them otherwise)...
     // A lane through the old head now colours like a commit made on top: the rows kept below

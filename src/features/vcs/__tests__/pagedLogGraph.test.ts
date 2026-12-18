@@ -280,6 +280,28 @@ describe("paged Git Log graph", () => {
     refreshThrough(withContaining(history(44, 400, 12), 44), 250, 44);
   }, 60_000);
 
+  it("recolours an unloaded second parent after a merge is prepended", () => {
+    const base = Array.from({ length: 600 }, (_, i) =>
+      commit(`c${i}`, i === 550 ? ["c551", "notLoaded"] : [`c${i + 1}`], i === 0 ? ["main"] : [], {
+        containingBranches: ["main"],
+      }),
+    ).map((c) => ({ ...c, repo: "/repo" }));
+    const present = createLogGraphPresenter();
+    present(base.slice(0, 300), DEFAULT_LOG_OPTIONS, fragments, keep);
+    present(base, DEFAULT_LOG_OPTIONS, fragments, keep);
+    const list = [
+      { ...commit("m", ["c0", "side"], ["main"], { containingBranches: ["main"] }), repo: "/repo" },
+      { ...commit("side", ["c1"]), repo: "/repo" },
+      { ...base[0]!, refs: [] },
+      ...base.slice(1),
+    ];
+    const got = present(list, DEFAULT_LOG_OPTIONS, fragments, keep);
+    expectStrictEqual(
+      got.rows.map((_, i) => got.row(i)),
+      full(list).rows,
+    );
+  });
+
   it("lays out again when a Refresh changes only the branches that contain commits", () => {
     const base = history(52, 400, 12, 0).map((c) => ({ ...c, refs: [] }));
     const containing = withContaining(base, 52);
