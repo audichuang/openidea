@@ -290,8 +290,8 @@ export function askNonText(summary: ClipNonTextSummary): Promise<NonTextChoice> 
   });
 }
 
-/** Why a files copy kept no file, beyond the refusals `namedSkips` names. */
-export function nothingCopiedWhy(r: ClipCopyResult): string {
+/** Why a files copy kept no file, beyond the refusals `namedSkips` names; `fromDisk` for a Project tree copy. */
+export function nothingCopiedWhy(r: ClipCopyResult, fromDisk = true): string {
   const lines: string[] = [];
   const { filtered, skippedSize } = r;
   if (filtered) lines.push(tx`Excluded by the ClipCode filters: ${filtered}`);
@@ -300,7 +300,7 @@ export function nothingCopiedWhy(r: ClipCopyResult): string {
   if (nonText && !r.nonTextCopied) lines.push(tx`Non-text files left out: ${nonText}`);
   const over = r.nonText.overLimitCount;
   if (over) lines.push(tx`Non-text files over the size limit (not copied): ${over}`);
-  if (!lines.length && !namedSkips(r))
+  if (fromDisk && !lines.length && !namedSkips(r))
     lines.push(tx("The selection holds no file to copy: nested repositories and Git metadata are left out."));
   return lines.map((l) => `\n${l}`).join("");
 }

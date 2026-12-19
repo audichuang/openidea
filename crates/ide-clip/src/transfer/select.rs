@@ -614,10 +614,14 @@ pub fn selection_from_paths_or_refused(
         let full_path = if path.is_absolute() { path.to_path_buf() } else { cwd.join(path) };
         let normalized = lexical_normalize(&full_path);
 
-        // Git metadata is never copied, wherever the root is (a path outside the project is its own root,
-        // so its `.git` would not show in the root-relative path).
-        if normalized.components().any(|c| paths::has_git_segment(&c.as_os_str().to_string_lossy())) {
-            let rel = normalized.strip_prefix(&lexical_root).unwrap_or(&normalized);
+        // Git metadata below the root is never copied; the root's own ancestors may be named `.git` (a linked
+        // worktree kept under `.git/`). A path outside the project is checked whole by its caller.
+        let below_root =
+            normalized.strip_prefix(&lexical_root).or_else(|_| normalized.strip_prefix(canonical_root.path())).ok();
+        if below_root
+            .is_some_and(|rel| rel.components().any(|c| paths::has_git_segment(&c.as_os_str().to_string_lossy())))
+        {
+            let rel = below_root.unwrap_or(&normalized);
             skipped += 1;
             note_skipped(&mut skipped_paths, rel.to_string_lossy().replace('\\', "/"));
             continue;

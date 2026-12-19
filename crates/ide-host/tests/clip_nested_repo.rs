@@ -211,3 +211,33 @@ fn a_collapsed_folder_counts_no_git_metadata() {
     let r = copied(&root, vec![root.join("normal")], ClipNonTextMode::Exclude);
     assert_eq!(r.files, 2);
 }
+
+/// A linked worktree kept under another repository's `.git` folder copies like any project.
+#[test]
+fn a_project_below_a_git_folder_copies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap().join(".git").join("wt").join("proj");
+    write(&root.join(".git"), "gitdir: ../../worktrees/proj");
+    write(&root.join("src/a.txt"), "a");
+    write(&root.join("src/b.txt"), "b");
+    let src = root.join("src");
+    assert_eq!(leaves(&scan(&root, std::slice::from_ref(&src))), 2);
+    assert_eq!(copied(&root, vec![src.clone()], ClipNonTextMode::Exclude).files, 2);
+    assert_eq!(copied(&root, vec![src.join("a.txt")], ClipNonTextMode::Exclude).files, 1);
+    // Its own metadata still stays out.
+    assert!(scan(&root, &[root.join(".git")]).is_empty());
+}
+
+/// Outside the project a path is its own root: its `.git` is still refused, and named.
+#[test]
+fn git_metadata_outside_the_project_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let root = base.join("ws");
+    write(&root.join("top.txt"), "t");
+    write(&base.join("ext/.git/config"), "[core]");
+    let config = base.join("ext/.git/config");
+    assert!(scan(&root, std::slice::from_ref(&config)).is_empty());
+    let r = copied(&root, vec![config], ClipNonTextMode::Exclude);
+    assert_eq!((r.files, r.skipped), (0, 1));
+}
