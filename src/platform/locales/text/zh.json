@@ -14910,5 +14910,6 @@
   "SVG or PNG file, up to 64 KiB. Empty: the default icon.": "SVG 或 PNG 文件，最大 64 KiB。留空则使用默认图标。",
   "Empty: the same icon as in light themes.": "留空则使用与浅色主题相同的图标。",
   "Select an icon": "选择图标",
-  "Select an icon for {name}": "为 {name} 选择图标"
+  "Select an icon for {name}": "为 {name} 选择图标",
+  "The settings repository changed since you were asked. Sync again to answer for this one.": "设置仓库在询问之后已更改。请重新同步，为当前仓库作答。"
 }
