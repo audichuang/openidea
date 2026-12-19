@@ -217,8 +217,9 @@ fn a_collapsed_folder_counts_no_git_metadata() {
 fn a_project_below_a_git_folder_copies() {
     let tmp = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(tmp.path()).unwrap().join(".git").join("wt").join("proj");
-    write(&root.join(".git"), "gitdir: ../../worktrees/proj");
     write(&root.join("src/a.txt"), "a");
+    let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(&root).status().unwrap();
+    assert!(init.success());
     write(&root.join("src/b.txt"), "b");
     let src = root.join("src");
     assert_eq!(leaves(&scan(&root, std::slice::from_ref(&src))), 2);
