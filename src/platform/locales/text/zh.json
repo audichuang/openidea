@@ -14911,5 +14911,6 @@
   "Empty: the same icon as in light themes.": "留空则使用与浅色主题相同的图标。",
   "Select an icon": "选择图标",
   "Select an icon for {name}": "为 {name} 选择图标",
-  "The settings repository changed since you were asked. Sync again to answer for this one.": "设置仓库在询问之后已更改。请重新同步，为当前仓库作答。"
+  "The settings repository changed since you were asked. Sync again to answer for this one.": "设置仓库在询问之后已更改。请重新同步，为当前仓库作答。",
+  "The folder of the repository the settings are kept in, such as openidea. Leave empty for the repository root. Settings outside the folder are left as they are.": "设置保存在仓库中的这个文件夹，例如 openidea。留空则使用仓库根目录。文件夹以外的设置保持不变。"
 }

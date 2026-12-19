@@ -8100,5 +8100,6 @@
   "Empty: the same icon as in light themes.": "Empty: the same icon as in light themes.",
   "Select an icon": "Select an icon",
   "Select an icon for {name}": "Select an icon for {name}",
-  "The settings repository changed since you were asked. Sync again to answer for this one.": "The settings repository changed since you were asked. Sync again to answer for this one."
+  "The settings repository changed since you were asked. Sync again to answer for this one.": "The settings repository changed since you were asked. Sync again to answer for this one.",
+  "The folder of the repository the settings are kept in, such as openidea. Leave empty for the repository root. Settings outside the folder are left as they are.": "The folder of the repository the settings are kept in, such as openidea. Leave empty for the repository root. Settings outside the folder are left as they are."
 }
