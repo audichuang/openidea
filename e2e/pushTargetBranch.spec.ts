@@ -121,6 +121,18 @@ for (const multi of [false, true]) {
       const editor = await openFromTree(page, "build.gradle.kts");
       await editor.locator(".cm-content").focus();
       const { dialog } = await openPushDialog(page, { outgoing: true, multi, keyboard: true });
+      const repos = ["acme-api", "billing-and-refunds"].map((name) =>
+        dialog.getByRole("checkbox", { name, exact: true }),
+      );
+      if (multi) {
+        // The fork opens the multi-repository Push with no repository checked (#224): Select All from the
+        // keyboard, then put focus back where the dialog opened it so Cmd+Enter is still sent from there.
+        const opened = await page.evaluateHandle(() => document.activeElement!);
+        await dialog.getByRole("button", { name: "Select All", exact: true }).press("Enter");
+        for (const repo of repos) await expect(repo).toBeChecked();
+        await opened.evaluate((el) => (el as HTMLElement).focus());
+        expect(await opened.evaluate((el) => el === document.activeElement)).toBe(true);
+      }
       await expect(dialog.getByRole("button", { name: "Push", exact: true })).toBeEnabled();
       if (focusCommits) {
         const commits = dialog.getByRole(multi ? "tree" : "listbox", { name: "Outgoing commits" });
@@ -128,6 +140,8 @@ for (const multi of [false, true]) {
         await expect(commits).toBeFocused();
         await page.keyboard.press("Enter");
         await expect(dialog).toBeVisible();
+        await expect(commits).toBeFocused();
+        if (multi) for (const repo of repos) await expect(repo).toBeChecked();
       }
       await page.keyboard.press("Meta+Enter");
       await expect(dialog).toHaveCount(0);
@@ -527,10 +541,13 @@ test("Push keeps per-repository targets editable with long source branches", asy
       )
       .toBe(true);
   }
+  // The fork opens the multi-repository Push with no repository checked (#224): check one, then edit its target.
+  const repo = dialog.getByRole("checkbox", { name: "acme-api" });
+  await repo.check();
   await input.fill("release/checkout");
   await expect(input).toHaveValue("release/checkout");
   await expect(other).toHaveValue(/^feature\//);
-  await expect(dialog.getByRole("checkbox", { name: "acme-api" })).toBeChecked();
+  await expect(repo).toBeChecked();
   await expect(dialog.getByRole("checkbox", { name: "Push tags:" })).toBeInViewport();
 });
 
