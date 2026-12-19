@@ -184,7 +184,9 @@ export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick 
   // A files copy that kept no file is Nothing to copy, even when a size placeholder fills the text.
   if (result.files === 0 && (result.mode === "files" || result.text === "")) {
     // Not a failure: name what was refused (a symlinked folder, a non-portable name) so the user sees why.
-    const named = (namedSkips(result) + (result.mode === "files" ? nothingCopiedWhy(result) : "")).trim();
+    const named = (
+      namedSkips(result) + (result.mode === "files" ? nothingCopiedWhy(result, source.kind === "files") : "")
+    ).trim();
     notifications().notify({
       group: "clipcode",
       level: "warning",

@@ -402,6 +402,36 @@ fn by_repo(paths: &[PathBuf]) -> IdeResult<Vec<(PathBuf, Vec<PathBuf>)>> {
 /// The root a selected path outside every project root is read under: its repository, else its folder (a
 /// file's parent). A folder that cannot be listed is not a root: it is read from its parent, where the copy
 /// skips and names it instead of failing.
+/// `p` with `.` and `..` resolved lexically, as the copy reads it.
+fn lexical(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A component of `p` names Git metadata (`.git` in any spelling Windows reads as one).
+fn names_git(p: &Path) -> bool {
+    p.components().any(|c| ide_clip::paths::has_git_segment(&c.as_os_str().to_string_lossy()))
+}
+
+/// `p` below the project or one of its content roots, else the whole path: where Git metadata is looked for.
+/// The roots' own ancestors may be named `.git` (a linked worktree kept under `.git/`).
+fn below_roots(project: &Path, content_roots: &[PathBuf], p: &Path) -> PathBuf {
+    let p = lexical(p);
+    std::iter::once(project)
+        .chain(content_roots.iter().map(PathBuf::as_path))
+        .find_map(|r| p.strip_prefix(r).ok().map(Path::to_path_buf))
+        .unwrap_or(p)
+}
+
 fn outside_root(p: &Path) -> PathBuf {
     let at = if p.is_dir() && std::fs::read_dir(p).is_err() { p.parent().unwrap_or(p) } else { p };
     repo_root(at)
@@ -620,6 +650,12 @@ pub fn copy_in_with(
                 } else if let Some(r) = content_roots.iter().find(|r| p.starts_with(r)) {
                     r.clone()
                 } else {
+                    // Outside the project the path is its own root, so the copy would not see its `.git`.
+                    if names_git(&lexical(p)) {
+                        skipped += 1;
+                        skipped_paths.push(p.to_string_lossy().replace('\\', "/"));
+                        continue;
+                    }
                     let dir = outside_root(p);
                     if !absolute.contains(&dir) {
                         absolute.push(dir.clone());
@@ -1546,18 +1582,8 @@ pub fn copy_scan(
     SCAN_POOL.install(|| {
         let mut out = Vec::new();
         for p in paths {
-            // Git metadata is never copied (`transfer::select` refuses it), so it is not listed either.
-            let mut lexical = PathBuf::new();
-            for c in p.components() {
-                match c {
-                    std::path::Component::ParentDir => {
-                        lexical.pop();
-                    }
-                    std::path::Component::CurDir => {}
-                    c => lexical.push(c),
-                }
-            }
-            if lexical.components().any(|c| ide_clip::paths::has_git_segment(&c.as_os_str().to_string_lossy())) {
+            // Git metadata is never copied, so it is not listed either.
+            if names_git(&below_roots(project, content_roots, p)) {
                 continue;
             }
             let meta = std::fs::metadata(p)?;

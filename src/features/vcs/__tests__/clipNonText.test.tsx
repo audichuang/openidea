@@ -180,6 +180,11 @@ describe("copyClip non-text decision", () => {
     expect(notify.mock.calls[0]![0].body).toBe(
       "The selection holds no file to copy: nested repositories and Git metadata are left out.",
     );
+    // Git copies never walk folders, so that reason does not apply to them.
+    notify.mockClear();
+    call.mockResolvedValueOnce(result("", summary(), { files: 0 }));
+    await copyClip({ kind: "changes", paths: ["/p/a.ts"], side: "working" });
+    expect(notify.mock.calls[0]![0].body).toBeUndefined();
   });
 
   it("a selection of only a symlinked folder is a Nothing to copy notice naming the folder", async () => {

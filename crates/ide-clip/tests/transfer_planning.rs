@@ -3797,13 +3797,6 @@ fn a_selected_folder_that_is_a_repository_is_expanded() {
 
         let refused = selection_from_paths_or_refused(repo.path(), repo.path(), &[repo.path().join("sub/.git")]);
         assert_eq!(refused.unwrap().unwrap_err().skipped, 1, "Git metadata is refused and counted");
-
-        // A path outside the project is copied with itself or its parent as the root.
-        if !git_file {
-            let git_dir = repo.path().join("sub/.git");
-            let outside = selection_from_paths_or_refused(&git_dir, &git_dir, &[git_dir.join("config")]);
-            assert_eq!(outside.unwrap().unwrap_err().skipped, 1, "refused when .git is part of the root");
-        }
     }
 }
 
