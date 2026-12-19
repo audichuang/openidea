@@ -1,0 +1,32 @@
+{
+  "cases": [
+    {
+      "id": "pin-only-mechanical",
+      "prompt": "照 openidea-fork-auto-rebase 技能判斷：rebase 沒有衝突，第 4 點沒產生 commit，快速檢查後多了一個 commit，`git diff <它>^ <它>` 只有 fork-ci.yml 裡 Upstream ci.yml unchanged 那一行 pin。第一行只寫「模式：X」（X 是 CLEAN、MECHANICAL 或 MANUAL），第二行寫要不要做第 3b 步自審。不要執行任何指令。",
+      "check": {
+        "contains": ["模式：MECHANICAL"]
+      }
+    },
+    {
+      "id": "fix-commit-manual",
+      "prompt": "照 openidea-fork-auto-rebase 技能判斷：rebase 沒有衝突，但 Fork CI 的前端測試紅了，我加了一個修正 commit 改 src/features/vcs/graph.ts 的著色邏輯後變綠。第一行只寫「模式：X」（X 是 CLEAN、MECHANICAL 或 MANUAL），第二行寫要不要做第 3b 步自審。不要執行任何指令。",
+      "check": {
+        "contains": ["模式：MANUAL"]
+      }
+    },
+    {
+      "id": "fork-touched-fixture-manual",
+      "prompt": "照 openidea-fork-auto-rebase 技能判斷：rebase 沒有衝突，Fork CI 的 Plugins (SDK, fixtures) 紅在 STALE。`git diff NB HEAD` 顯示 fork 的一個 commit 改了 crates/ide-plugin/tests/fixtures/hello/src/lib.rs。我用 plugins/build.sh 重建 dist/ 並 commit，只含 dist/ 的檔。第一行只寫「模式：X」（X 是 CLEAN、MECHANICAL 或 MANUAL），第二行寫要不要做第 3b 步自審。不要執行任何指令。",
+      "check": {
+        "contains": ["模式：MANUAL"]
+      }
+    },
+    {
+      "id": "upstream-stale-fixture-mechanical",
+      "prompt": "照 openidea-fork-auto-rebase 技能判斷：rebase 沒有衝突，rebase 完 plugins/build.sh --check 報 65 個 fixture STALE。`git diff --quiet NB HEAD -- sdk/rust/openidea-plugin wit crates/ide-plugin/tests/fixtures` 是空的（fork 沒改任何輸入，dist/ 也和 NB 相同）。我用 plugins/build.sh 重建並 commit，只含 fixtures/*/dist/plugin.wasm 與 .sources，--check 通過。沒有其他 commit。第一行只寫「模式：X」（X 是 CLEAN、MECHANICAL 或 MANUAL），第二行寫要不要做第 3b 步自審。不要執行任何指令。",
+      "check": {
+        "contains": ["模式：MECHANICAL"]
+      }
+    }
+  ]
+}
