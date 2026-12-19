@@ -176,15 +176,7 @@ jobs:
         include:
           # Not --test-threads 6 any more: on the 3-core runner it hung ide-agent's shutdown_reasons and
           # ide-vcs metadata_watch tests and timed others out (12-02 A/B), each a 60-90 min rerun (#862).
-          # Two upstream tests fail twice on hosted macOS and openidea-mbp alike, on upstream's own tree too
-          # (control run 50288001728 on 76b9b056a; upstream's macOS job never completes on main), until
-          # upstream fixes them (#1184): jbuild parallel_compilation_matches_sequential_outputs_byte_for_byte
-          # (StripPrefixError at tests.rs:2616, as on Windows) and unity captures_screenshot_responses_larger_than_
-          # the_standard_body_limit ("failed to fill whole buffer" at tests.rs:1216).
-          - {
-              os: macos-latest,
-              filter: "not (package(ide-build) & test(=jbuild::tests::parallel_compilation_matches_sequential_outputs_byte_for_byte)) & not (package(ide-workspace) & test(=unity::pipeline::tests::captures_screenshot_responses_larger_than_the_standard_body_limit))",
-            }
+          - { os: macos-latest }
           # ubuntu-latest like upstream's Rust job: on ubuntu-22.04 (image 20261207.385.1) ide-sdk's
           # a_dependency_jar_downloaded_after_the_listing_shows_up (upstream PR 9553) failed twice in a row
           # on upstream's own tree too (control run 48905720955) and passes in upstream's CI; the mechanism
@@ -200,22 +192,20 @@ jobs:
           # upstream's own Windows CI too (l0ng-ai/openidea runs 48441520764, 48439159419; #947).
           # python_yappi a_coroutines_time_includes_its_awaits: yappi counts one call of the two
           # gathered coroutines on Windows, also in upstream's CI (runs 48695660330, 48723586389; #966).
-          # jbuild parallel_compilation_matches_sequential_outputs_byte_for_byte: StripPrefixError at
-          # tests.rs:2616 on pure upstream 76b9b056a too (control run 50288001728; #1184).
           - {
               os: windows-latest,
               partition: "1/3",
-              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it)) & not (package(ide-profiler) & test(=a_coroutines_time_includes_its_awaits)) & not (package(ide-build) & test(=jbuild::tests::parallel_compilation_matches_sequential_outputs_byte_for_byte))",
+              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it)) & not (package(ide-profiler) & test(=a_coroutines_time_includes_its_awaits))",
             }
           - {
               os: windows-latest,
               partition: "2/3",
-              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it)) & not (package(ide-profiler) & test(=a_coroutines_time_includes_its_awaits)) & not (package(ide-build) & test(=jbuild::tests::parallel_compilation_matches_sequential_outputs_byte_for_byte))",
+              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it)) & not (package(ide-profiler) & test(=a_coroutines_time_includes_its_awaits))",
             }
           - {
               os: windows-latest,
               partition: "3/3",
-              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it)) & not (package(ide-profiler) & test(=a_coroutines_time_includes_its_awaits)) & not (package(ide-build) & test(=jbuild::tests::parallel_compilation_matches_sequential_outputs_byte_for_byte))",
+              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it)) & not (package(ide-profiler) & test(=a_coroutines_time_includes_its_awaits))",
             }
     # FORK_MACOS_RUNNER (a JSON label list) sends the macOS job to the self-hosted MacBook Pro runner
     # while it is at home; the Mac mini's router sets it (FORK.md Merge gate). A rerun reads it again.
@@ -647,9 +637,7 @@ jobs:
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       # Why grep-invert (#813): two fork-environment tests. On every shard because Playwright filters before sharding.
-      # macroEditorLayout: the spec still queries the <ol> that upstream PR 11101 replaced; red on pure upstream
-      # 76b9b056a too (control run 50288001728; #1184).
-      - run: pnpm e2e --shard=${{ matrix.shard }}/5 --grep-invert "keymapLayout\.spec\.ts Keymap fits a narrow Settings pane and keeps shortcut editing reachable|mainToolbarLayout\.spec\.ts the main toolbar compresses long labels before a short branch name|macroEditorLayout\.spec\.ts Edit Macros keeps a balanced, resizable split for names and recorded steps"
+      - run: pnpm e2e --shard=${{ matrix.shard }}/5 --grep-invert "keymapLayout\.spec\.ts Keymap fits a narrow Settings pane and keeps shortcut editing reachable|mainToolbarLayout\.spec\.ts the main toolbar compresses long labels before a short branch name"
         env:
           HOME: /root
       - uses: actions/upload-artifact@v6
