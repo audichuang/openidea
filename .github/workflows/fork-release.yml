@@ -175,15 +175,13 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       MODE: ${{ needs.plan.outputs.mode }}
     steps:
-      # Self-hosted keeps its untracked target/ between builds instead of restoring a hosted cache,
-      # whose absolute paths it cannot reuse.
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          clean: ${{ runner.environment != 'self-hosted' }}
       # Restores the caches the newest develop candidate saved; only develop candidates save (a
       # tag- or branch-scoped cache is readable only from that ref, and a dispatch on a rebase
-      # branch would fill the cache quota with entries nothing restores).
+      # branch would fill the cache quota with entries nothing restores). Self-hosted builds cold:
+      # it cannot reuse a hosted cache's absolute paths, and its own target/ is removed below.
       - uses: ./.github/actions/fork-release-setup
         with:
           target: ${{ matrix.target }}
@@ -289,6 +287,11 @@ jobs:
       - name: Remove the API key
         if: always() && runner.os == 'macOS'
         run: rm -f "$RUNNER_TEMP/AuthKey.p8"
+      # The MacBook Pro's disk is the user's: Fork CI's checkout there removed this target/ anyway
+      # whenever one of its jobs ran in between, and otherwise it stayed until the next job.
+      - name: Free the self-hosted runner's disk
+        if: always() && runner.environment == 'self-hosted'
+        run: rm -rf target
 
   publish:
     needs: [plan, build]

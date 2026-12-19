@@ -477,6 +477,11 @@ jobs:
           $line = "{0} used {1:N1} of {2:N1} GB, {3:N1} GB free; target {4:N1} GB; host {5} {6:N1} GB free" -f $env:DEV_DRIVE, (($v.Size - $v.SizeRemaining) / 1GB), ($v.Size / 1GB), ($v.SizeRemaining / 1GB), ($t / 1GB), $env:DEV_DRIVE_PATH.Substring(0, 2), ($d.SizeRemaining / 1GB)
           Write-Output "::notice title=Dev Drive::$line"
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "Dev Drive: $line"
+      # Nothing reuses it: the next job's checkout removes target/ (git clean). Left behind, it held 19 GB of
+      # the MacBook Pro's disk until that job, and the router stops sending jobs there under 25 GiB free.
+      - name: Free the self-hosted runner's disk
+        if: always() && runner.environment == 'self-hosted'
+        run: rm -rf target
 
   server:
     name: Remote server (linux musl)
