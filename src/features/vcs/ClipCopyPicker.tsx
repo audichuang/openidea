@@ -187,6 +187,17 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
     call(commands.clipCopyScan(request, paths, true))
       .then((r) => {
         if (!live) return;
+        if (r.every((n) => n.files === 0)) {
+          notifications().notify({
+            group: "clipcode",
+            level: "warning",
+            title: "Nothing to copy",
+            body: tx(
+              "Nothing in the selection can be copied: Git metadata, nested repositories, folder symlinks and files the ClipCode filters exclude are left out.",
+            ),
+          });
+          return onDone(null);
+        }
         setRoots(r);
         setChecked(defaultChecked(r));
         setExpanded(new Set(r.map((n) => n.path)));

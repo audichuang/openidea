@@ -8217,6 +8217,8 @@ export type ClipCopyResult = {
 	skippedSymlinkDirs: number,
 	/**  The first 10 of them (files mode). */
 	skippedSymlinkDirPaths: string[],
+	/**  Files the ClipCode filter rules left out (files mode), not counted in `skipped`. */
+	filtered: number,
 };
 
 /**
