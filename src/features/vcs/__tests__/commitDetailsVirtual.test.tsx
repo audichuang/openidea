@@ -273,7 +273,9 @@ describe("CommitDetails multi-selection virtualization", () => {
     // Combined changed-files view calls vcsCommitsChanges with oldest-first commit IDs.
     expect(await screen.findByText("alpha.ts")).toBeInTheDocument();
     expect(screen.getByText("beta.ts")).toBeInTheDocument();
-    expect(screen.getByText("2 files in 500 commits")).toBeInTheDocument();
+    // The changes root carries the file total; the toolbar keeps the commit count (upstream 11368).
+    expect(screen.getByText("2 files", { selector: '[class*="fileName"]' })).toBeInTheDocument();
+    expect(screen.getByText("in 500 commits")).toBeInTheDocument();
     expect(api.commitsChanges).toHaveBeenCalledTimes(1);
     const [, passedIds] = api.commitsChanges.mock.calls[0] as [string | null, string[]];
     expect(passedIds).toHaveLength(500);
