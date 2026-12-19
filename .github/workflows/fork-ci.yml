@@ -411,11 +411,9 @@ jobs:
       # one that fails twice does. A macOS rerun costs 60-90 min and drew a different flake each time on
       # v0.1.58 (#862). On the command line, not in .config/nextest.toml, so local runs still show flakes.
       # The self-hosted MacBook Pro (macOS 27) fails tests hosted macOS passes, so they are left out there only:
-      # bounded_memory's 1 MiB skipped-file bound by 1-8 KiB every time (#876); ide-tools' two interrupted
-      # downloads, because macOS 27's curl 8.14 exits 0 after a failed transfer when --retry is given
-      # (curl/curl#17554, fixed in 8.15.0; #1186); ide-host's remote_daemon phone pairing, red twice in 2 of 4 runs there
-      # (#1186). One -E only (nextest runs the union of several), so there it joins matrix.filter with `&`.
-      - run: cargo nextest run --workspace --no-fail-fast --retries 1 --timings ${{ matrix.partition && format('--partition slice:{0}', matrix.partition) || '' }} ${{ (matrix.filter || runner.environment == 'self-hosted') && format('-E ''{0}''', runner.environment == 'self-hosted' && format('{0}not (package(=ide-search) & test(=searching_a_big_file_holds_a_bounded_part_of_it)) & not (package(=ide-tools) & (test(=process::download_tests::interrupted_download_resumes_with_range) | test(=process::download_tests::interrupted_download_restarts_without_range_support))) & not (package(=ide-host) & test(=remote_daemon::a_phone_pairs_with_the_remote_host_without_a_desktop_grant))', matrix.filter && format('({0}) & ', matrix.filter) || '') || matrix.filter) || '' }}
+      # bounded_memory's 1 MiB skipped-file bound by 1-8 KiB every time (#876); ide-host's remote_daemon phone
+      # pairing, red twice in 2 of 4 runs there (#1186). One -E only (nextest runs the union of several), so there it joins matrix.filter with `&`.
+      - run: cargo nextest run --workspace --no-fail-fast --retries 1 --timings ${{ matrix.partition && format('--partition slice:{0}', matrix.partition) || '' }} ${{ (matrix.filter || runner.environment == 'self-hosted') && format('-E ''{0}''', runner.environment == 'self-hosted' && format('{0}not (package(=ide-search) & test(=searching_a_big_file_holds_a_bounded_part_of_it)) & not (package(=ide-host) & test(=remote_daemon::a_phone_pairs_with_the_remote_host_without_a_desktop_grant))', matrix.filter && format('({0}) & ', matrix.filter) || '') || matrix.filter) || '' }}
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
       - name: Report flaky tests
         if: ${{ !cancelled() }}
