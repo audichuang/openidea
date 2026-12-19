@@ -1056,7 +1056,7 @@ describe("installHibernationGuard", () => {
     }
   });
 
-  // fork (#1157): agent drafts and stashes keep images, long text and queued edits only in memory.
+  // fork (#1157): an agent draft composer storage may not bring back (images are upstream's unsentAgentImages).
   it("counts an agent draft not kept in storage", async () => {
     const { clearContext, setContext } = await import("@/platform/context");
     const dispose = installHibernationGuard();

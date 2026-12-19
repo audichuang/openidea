@@ -1,15 +1,16 @@
 import { clearContext, setContext } from "@/platform/context";
 import { useAgents } from "./store";
-import { MAX_SAVED_DRAFT_CHARS } from "./storePersistence";
 
 type DraftState = Pick<ReturnType<typeof useAgents.getState>, "composers" | "queuedEdits">;
 
 /**
- * What a page reload loses beyond upstream's `unsentAgentImages`: a draft over the storage cap,
- * and a queued message being edited (unqueued from the backend, with the draft it set aside).
+ * A draft a page reload (hibernation) can lose that upstream's `unsentAgentImages` (images only)
+ * does not cover: composer storage is one key shared by every desktop window and rewritten whole by
+ * each, skips inline message edits, keeps 50 drafts and long text not at all, and swallows a failed
+ * write; a queued message being edited exists only in memory. So any non-empty draft counts.
  */
 export const draftLostOnReload = (s: DraftState) =>
-  s.queuedEdits.size > 0 || [...s.composers.values()].some((d) => d.text.length > MAX_SAVED_DRAFT_CHARS);
+  s.queuedEdits.size > 0 || [...s.composers.values()].some((d) => d.text.trim() || d.files.length);
 
 /** fork (#1157): keeps the tab awake (`installHibernationGuard`) while `draftLostOnReload` holds. */
 export function trackForkDraftGuard(): () => void {
