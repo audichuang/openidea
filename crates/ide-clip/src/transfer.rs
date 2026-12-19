@@ -584,6 +584,8 @@ pub struct ExportPlan {
     pub non_text: NonTextSummary,
     /// The first [`SKIPPED_PATHS_SHOWN`] unreadable files' payload paths, so a notice can name them.
     pub skipped_unreadable_paths: Vec<String>,
+    /// Files the filter rules left out.
+    pub filtered_count: usize,
 }
 
 /// How many unreadable file paths a copy reports by name.
@@ -2270,6 +2272,7 @@ fn plan_export_once(
         let mut files = Vec::new();
         let mut copied_file_count = 0usize;
         let mut skipped_file_size_count = 0usize;
+        let mut filtered_count = 0usize;
         let mut skipped_unreadable_count = 0usize;
         let mut largest_file_bytes = 0u64;
         let mut non_text_file_count = 0usize;
@@ -2297,6 +2300,7 @@ fn plan_export_once(
             let absolute = item.root.path().join(&item.relative_path);
 
             if !item_passes_filters(selection, settings, primary.as_ref(), anchor.as_ref(), item) {
+                filtered_count += 1;
                 continue;
             }
 
@@ -2858,6 +2862,7 @@ fn plan_export_once(
                 non_text_file_count,
                 non_text: non_text_summary,
                 skipped_unreadable_paths,
+                filtered_count,
             },
             include_len,
         ))

@@ -84,6 +84,7 @@ const result = (text: string, nonText: ClipNonTextSummary, extra: Partial<ClipCo
   skippedUnportablePaths: [],
   skippedSymlinkDirs: 0,
   skippedSymlinkDirPaths: [],
+  filtered: 0,
   ...extra,
 });
 
@@ -166,7 +167,19 @@ describe("copyClip non-text decision", () => {
     await expect(copyClip(source)).resolves.toBe(false);
     expect(copied).not.toHaveBeenCalled();
     expect(notify.mock.calls[0]![0].title).toBe("Nothing to copy");
-    expect(notify.mock.calls[0]![0].body).toBeUndefined();
+    expect(notify.mock.calls[0]![0].body).toBe("Non-text files left out: 2");
+  });
+
+  it("a Nothing to copy notice always says why", async () => {
+    call.mockResolvedValueOnce(result("", summary(), { files: 0, skipped: 1, skippedSize: 1 }));
+    await copyClip(source);
+    expect(notify.mock.calls[0]![0].body).toBe("Over the size limit: 1");
+    notify.mockClear();
+    call.mockResolvedValueOnce(result("", summary(), { files: 0 }));
+    await copyClip(source);
+    expect(notify.mock.calls[0]![0].body).toBe(
+      "The selection holds no file to copy: nested repositories and Git metadata are left out.",
+    );
   });
 
   it("a selection of only a symlinked folder is a Nothing to copy notice naming the folder", async () => {
@@ -178,6 +191,14 @@ describe("copyClip non-text decision", () => {
     expect(n.title).toBe("Nothing to copy");
     expect(n.body).toContain("Symlinked folder: d14/linkdir");
     expect(JSON.stringify(n)).not.toMatch(/IpcError|symlinked folder not followed/);
+  });
+
+  it("a selection the ClipCode filters drop whole is a Nothing to copy notice saying so", async () => {
+    call.mockResolvedValueOnce(result("", summary(), { files: 0, filtered: 3 }));
+    await expect(copyClip(source)).resolves.toBe(false);
+    const n = notify.mock.calls[0]![0];
+    expect(n.title).toBe("Nothing to copy");
+    expect(n.body).toBe("Excluded by the ClipCode filters: 3");
   });
 
   it("names a commit the replay did not create in user text", () => {

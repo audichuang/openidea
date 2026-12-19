@@ -198,6 +198,8 @@ pub struct ClipCopyResult {
     pub skipped_symlink_dirs: u32,
     /// The first 10 of them (files mode).
     pub skipped_symlink_dir_paths: Vec<String>,
+    /// Files the ClipCode filter rules left out (files mode), not counted in `skipped`.
+    pub filtered: u32,
 }
 
 impl ClipCopyResult {
@@ -224,6 +226,7 @@ impl ClipCopyResult {
             skipped_unportable_paths: Vec::new(),
             skipped_symlink_dirs: 0,
             skipped_symlink_dir_paths: Vec::new(),
+            filtered: 0,
         }
     }
 }
@@ -452,6 +455,7 @@ fn file_copy(
         skipped_unportable_paths: refusals.unportable_paths,
         skipped_symlink_dirs: n(refusals.symlink_dirs),
         skipped_symlink_dir_paths: refusals.symlink_dir_paths,
+        filtered: n(report.filtered),
         text: o.payload,
     })
 }
@@ -546,6 +550,7 @@ fn commit_result(export: commits::CommitExport, settings: &Settings) -> ClipCopy
         skipped_unportable_paths: Vec::new(),
         skipped_symlink_dirs: 0,
         skipped_symlink_dir_paths: Vec::new(),
+        filtered: 0,
         text: export.text,
     }
 }
@@ -1541,6 +1546,20 @@ pub fn copy_scan(
     SCAN_POOL.install(|| {
         let mut out = Vec::new();
         for p in paths {
+            // Git metadata is never copied (`transfer::select` refuses it), so it is not listed either.
+            let mut lexical = PathBuf::new();
+            for c in p.components() {
+                match c {
+                    std::path::Component::ParentDir => {
+                        lexical.pop();
+                    }
+                    std::path::Component::CurDir => {}
+                    c => lexical.push(c),
+                }
+            }
+            if lexical.components().any(|c| ide_clip::paths::has_git_segment(&c.as_os_str().to_string_lossy())) {
+                continue;
+            }
             let meta = std::fs::metadata(p)?;
             let name =
                 p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
@@ -1650,11 +1669,15 @@ impl Scan<'_> {
         if self.cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
+        // Git metadata, a `.git` folder or the `.git` file of a linked worktree or submodule, is never copied.
+        if ide_clip::paths::has_git_segment(&e.name) {
+            return Ok(None);
+        }
         let path = e.path.to_path_buf();
         let child = match (e.kind, e.target_kind) {
             (ide_vfs::EntryKind::Dir, _) => {
                 // A folder copy never enters these (`transfer::select`).
-                if e.name == ".git" || path.join(".git").exists() || self.filtered(&path, true) {
+                if path.join(".git").exists() || self.filtered(&path, true) {
                     return Ok(None);
                 }
                 // A folder the user opened is read whole: its own caches are what they asked for.
@@ -1693,14 +1716,14 @@ impl Scan<'_> {
             collapsed: true,
             ..Default::default()
         };
-        let walk = ide_clip::fsutil::list_files_recursive(p, |d| {
-            !(d.file_name() == Some(".git".as_ref()) || d.join(".git").exists())
-        });
+        let is_git = |d: &Path| d.file_name().is_some_and(|n| ide_clip::paths::has_git_segment(&n.to_string_lossy()));
+        let walk = ide_clip::fsutil::list_files_recursive(p, |d| !(is_git(d) || d.join(".git").exists()));
         for item in walk {
             if self.cancel.is_cancelled() {
                 break;
             }
             if let ide_clip::fsutil::WalkItem::File(f) = item
+                && !is_git(&f)
                 && let Ok(m) = std::fs::metadata(&f)
             {
                 node.size += m.len() as f64;

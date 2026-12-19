@@ -120,6 +120,11 @@ pub(crate) fn folder_file_rel(root: &Path, path: &Path, real: &mut paths::RealPa
     Some(rel)
 }
 
+/// `path` is named `.git` in a spelling Windows reads as one (`.GIT`, `.git.`, `.git `): Git metadata.
+fn is_git_name(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| paths::has_git_segment(&n.to_string_lossy()))
+}
+
 /// A symlink at `path` that resolves to a directory. A copy never follows it, whether it is selected
 /// directly or found while a folder is expanded: it is counted and named as a symlinked folder.
 pub fn is_dir_symlink(path: &Path) -> bool {
@@ -168,6 +173,8 @@ pub struct CopyReport {
     /// The folder walk's refusals that were unportable names or symlinked folders: part of `outcome.skipped`,
     /// not of `skipped_unreadable`.
     pub skip_detail: WalkRefusals,
+    /// Files the ClipCode filter rules left out: not skipped, but named when nothing else is copied.
+    pub filtered: usize,
 }
 
 /// The copy engine for a selection, shared by the desktop app, a remote
@@ -233,6 +240,7 @@ pub fn copy_selection_detailed(
             skipped_unreadable: walk_unreadable,
             skipped_unreadable_paths: expanded.skipped_paths,
             skip_detail: expanded.detail,
+            filtered: 0,
         });
     }
     let plan = super::plan_export_with(&expanded.sel, settings, Some(super::CLIPBOARD_PAYLOAD_MAX), opts)?;
@@ -265,6 +273,7 @@ pub fn copy_selection_detailed(
             skipped_unreadable: plan.skipped_unreadable_count + walk_unreadable,
             skipped_unreadable_paths: unreadable_paths,
             skip_detail: expanded.detail,
+            filtered: plan.filtered_count,
         });
     }
     hold(&plan);
@@ -287,12 +296,13 @@ pub fn copy_selection_detailed(
         skipped_unreadable: plan.skipped_unreadable_count + walk_unreadable,
         skipped_unreadable_paths: unreadable_paths,
         skip_detail: expanded.detail,
+        filtered: plan.filtered_count,
     })
 }
 
 /// A selected folder copies its files, walked in the copy job: a folder
-/// item itself cannot export. A repo's files (and `.git`) never come
-/// along, not even when the selected folder is one; a path already
+/// item itself cannot export. `.git` and the repositories below a selected
+/// folder never come along (the selected folder itself may be one); a path already
 /// selected is not added twice. A file the export would refuse is skipped
 /// and counted, never failing the whole copy.
 ///
@@ -393,9 +403,9 @@ fn expand_folder_items_inner(
         }
         let root = item.root.path();
         let dir = root.join(&item.relative_path);
-        let walk = fsutil::list_files_recursive(&dir, |d| {
-            !(d.file_name() == Some(".git".as_ref()) || d.join(".git").exists())
-        });
+        // The folder the user picked is read even when it is a repository of its own (a nested repository,
+        // a submodule, a linked worktree); repositories below it are not.
+        let walk = fsutil::list_files_recursive(&dir, |d| !(is_git_name(d) || (d != dir && d.join(".git").exists())));
         for walked in walk {
             if cancel.is_cancelled() || truncated {
                 break;
@@ -413,7 +423,7 @@ fn expand_folder_items_inner(
                     continue;
                 }
             };
-            if path.file_name() == Some(".git".as_ref()) {
+            if is_git_name(&path) {
                 continue;
             }
             let Some(rel) = folder_file_rel(root, &path, &mut real) else {
@@ -509,7 +519,7 @@ fn collect_root_children(
     for entry in read_dir {
         let entry = entry?;
         let name = entry.file_name();
-        if name == ".git" {
+        if paths::has_git_segment(&name.to_string_lossy()) {
             continue;
         }
         child_names.push(name);
@@ -535,6 +545,10 @@ fn collect_root_children(
             *skipped += 1;
             detail.symlink_dir(name_str.to_string());
         } else if child_sym_meta.is_dir() {
+            // The root never takes in a nested repository; a folder copy of it would read it whole.
+            if child_path.join(".git").exists() {
+                continue;
+            }
             if seen.insert(name_str.to_string()) {
                 items.push(ExportItem {
                     root: canonical_root.clone(),
@@ -599,6 +613,15 @@ pub fn selection_from_paths_or_refused(
     for path in paths {
         let full_path = if path.is_absolute() { path.to_path_buf() } else { cwd.join(path) };
         let normalized = lexical_normalize(&full_path);
+
+        // Git metadata is never copied, wherever the root is (a path outside the project is its own root,
+        // so its `.git` would not show in the root-relative path).
+        if normalized.components().any(|c| paths::has_git_segment(&c.as_os_str().to_string_lossy())) {
+            let rel = normalized.strip_prefix(&lexical_root).unwrap_or(&normalized);
+            skipped += 1;
+            note_skipped(&mut skipped_paths, rel.to_string_lossy().replace('\\', "/"));
+            continue;
+        }
 
         // A folder symlink is never followed, even one that points back at the root: it must be refused
         // before the root test below, which compares canonical paths and would expand the root instead. The

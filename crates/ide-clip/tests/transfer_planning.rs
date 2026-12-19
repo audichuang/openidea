@@ -44,7 +44,7 @@ use ide_clip::transfer::{
     ExportSelection, ImportMapping, SourceFreshnessSnapshot, SourceKind, TransferError, changed_items,
     detect_clipboard_prefixes, expand_folder_items, expand_folder_items_in_input_order, plan_commit_export,
     plan_commit_export_exact, plan_commit_export_with, plan_export, plan_import, plan_import_with,
-    selection_from_paths, validate_commit_selection,
+    selection_from_paths, selection_from_paths_or_refused, validate_commit_selection,
 };
 
 struct TestRepo {
@@ -3779,6 +3779,35 @@ fn test_expand_folder_items_git_and_nested_repo_pruning() {
 }
 
 #[test]
+fn a_selected_folder_that_is_a_repository_is_expanded() {
+    for git_file in [false, true] {
+        let repo = TestRepo::new("folder-is-repo");
+        if git_file {
+            repo.write("sub/.git", "gitdir: ../.git/worktrees/sub");
+        } else {
+            repo.write("sub/.git/config", "[core]");
+        }
+        repo.write("sub/a.txt", "a");
+        repo.write("sub/inner/.git/HEAD", "ref");
+        repo.write("sub/inner/b.txt", "b");
+        let sel = selection_from_paths(repo.path(), repo.path(), &[repo.path().join("sub")]).unwrap();
+        let expanded = expand_folder_items(sel.sel, 100, &CancelToken::new()).unwrap();
+        let rels: Vec<_> = expanded.sel.items.iter().map(|item| item.relative_path.as_str()).collect();
+        assert_eq!(rels, ["sub/a.txt"], ".git file {git_file}");
+
+        let refused = selection_from_paths_or_refused(repo.path(), repo.path(), &[repo.path().join("sub/.git")]);
+        assert_eq!(refused.unwrap().unwrap_err().skipped, 1, "Git metadata is refused and counted");
+
+        // A path outside the project is copied with itself or its parent as the root.
+        if !git_file {
+            let git_dir = repo.path().join("sub/.git");
+            let outside = selection_from_paths_or_refused(&git_dir, &git_dir, &[git_dir.join("config")]);
+            assert_eq!(outside.unwrap().unwrap_err().skipped, 1, "refused when .git is part of the root");
+        }
+    }
+}
+
+#[test]
 #[cfg(unix)]
 fn test_expand_folder_items_fifo_skipped() {
     let repo = TestRepo::new("folder-fifo");
@@ -4617,6 +4646,7 @@ fn test_selection_from_paths_root_dot_and_nested_repo_pruning() {
 
     // Test "."
     let res_dot = selection_from_paths(repo.path(), repo.path(), &[PathBuf::from(".")]).unwrap();
+    assert!(res_dot.sel.items.iter().all(|item| item.relative_path != "nested"), "the root never lists a repository");
 
     let expanded_dot = expand_folder_items(res_dot.sel, 100, &CancelToken::new()).unwrap();
     let rels: Vec<_> = expanded_dot.sel.items.iter().map(|item| item.relative_path.as_str()).collect();

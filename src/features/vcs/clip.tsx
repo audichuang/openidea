@@ -48,8 +48,9 @@ import {
   pasteRowTitle,
   replayFileNote,
   resolveNonText,
+  namedSkips,
+  nothingCopiedWhy,
   skipReasonText,
-  visibleName,
 } from "./clipNonText";
 import { NameText, PathText } from "./PathText";
 import { buildPasteTree, fileKey, filesUnder, rowKey, type PasteNode } from "./clipPasteTree";
@@ -103,24 +104,6 @@ function notifyCopied(r: ClipCopyResult, included = false) {
   if (r.mode !== "commits") body += namedSkips(r);
   if (!r.notify && level === "info") return;
   notifications().notify({ group: "clipcode", level, title: parts.join(" "), body });
-}
-
-/** One line per refused category, naming the first few paths (files mode). */
-function namedSkips(r: ClipCopyResult): string {
-  let out = "";
-  const lists: [string[], (names: string) => string][] = [
-    [r.skippedUnreadablePaths, (names) => tx`Unreadable: ${names}`],
-    [r.skippedUnportablePaths, (names) => tx`Name not portable: ${names}`],
-    [r.skippedSymlinkDirPaths, (names) => tx`Symlinked folder: ${names}`],
-  ];
-  for (const [paths, line] of lists) {
-    if (!paths.length) continue;
-    const shown = paths.slice(0, 3);
-    const rest = paths.length - shown.length;
-    out += `\n${line(shown.map(visibleName).join(", "))}`;
-    if (rest > 0) out += ` ${tx`and ${rest} more`}`;
-  }
-  return out;
 }
 
 // A dismissed preview must not open later or replace the user's clipboard.
@@ -201,7 +184,7 @@ export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick 
   // A files copy that kept no file is Nothing to copy, even when a size placeholder fills the text.
   if (result.files === 0 && (result.mode === "files" || result.text === "")) {
     // Not a failure: name what was refused (a symlinked folder, a non-portable name) so the user sees why.
-    const named = namedSkips(result).trim();
+    const named = (namedSkips(result) + (result.mode === "files" ? nothingCopiedWhy(result) : "")).trim();
     notifications().notify({
       group: "clipcode",
       level: "warning",

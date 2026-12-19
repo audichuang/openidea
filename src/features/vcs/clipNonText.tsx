@@ -289,3 +289,36 @@ export function askNonText(summary: ClipNonTextSummary): Promise<NonTextChoice> 
     ));
   });
 }
+
+/** Why a files copy kept no file, beyond the refusals `namedSkips` names. */
+export function nothingCopiedWhy(r: ClipCopyResult): string {
+  const lines: string[] = [];
+  const { filtered, skippedSize } = r;
+  if (filtered) lines.push(tx`Excluded by the ClipCode filters: ${filtered}`);
+  if (skippedSize) lines.push(tx`Over the size limit: ${skippedSize}`);
+  const nonText = r.nonText.count;
+  if (nonText && !r.nonTextCopied) lines.push(tx`Non-text files left out: ${nonText}`);
+  const over = r.nonText.overLimitCount;
+  if (over) lines.push(tx`Non-text files over the size limit (not copied): ${over}`);
+  if (!lines.length && !namedSkips(r))
+    lines.push(tx("The selection holds no file to copy: nested repositories and Git metadata are left out."));
+  return lines.map((l) => `\n${l}`).join("");
+}
+
+/** One line per refused category, naming the first few paths (files mode). */
+export function namedSkips(r: ClipCopyResult): string {
+  let out = "";
+  const lists: [string[], (names: string) => string][] = [
+    [r.skippedUnreadablePaths, (names) => tx`Unreadable: ${names}`],
+    [r.skippedUnportablePaths, (names) => tx`Name not portable: ${names}`],
+    [r.skippedSymlinkDirPaths, (names) => tx`Symlinked folder: ${names}`],
+  ];
+  for (const [paths, line] of lists) {
+    if (!paths.length) continue;
+    const shown = paths.slice(0, 3);
+    const rest = paths.length - shown.length;
+    out += `\n${line(shown.map(visibleName).join(", "))}`;
+    if (rest > 0) out += ` ${tx`and ${rest} more`}`;
+  }
+  return out;
+}
