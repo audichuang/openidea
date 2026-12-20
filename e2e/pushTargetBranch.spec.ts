@@ -166,12 +166,18 @@ for (const multi of [false, true]) {
       await expect(dialog.getByRole("checkbox", { name: "acme-api", exact: true })).not.toBeChecked();
       await expect(push).toBeDisabled();
       await expect(push).not.toBeFocused();
+      // Select All from the keyboard, then put focus back where the dialog opened it and confirm with
+      // Cmd+Enter from there, as the fork's other multi-repository cases do.
+      const opened = await page.evaluateHandle(() => document.activeElement!);
       await dialog.getByRole("button", { name: "Select All", exact: true }).press("Enter");
       await expect(push).toBeEnabled();
-      await push.focus();
+      await opened.evaluate((el) => (el as HTMLElement).focus());
+      expect(await opened.evaluate((el) => el === document.activeElement)).toBe(true);
+      await page.keyboard.press("Meta+Enter");
+    } else {
+      await expect(push).toBeFocused();
+      await page.keyboard.press("Enter");
     }
-    await expect(push).toBeFocused();
-    await page.keyboard.press("Enter");
     await expect(dialog).toHaveCount(0);
     await expect.poll(() => ipcCalls(page, "vcs_remote")).toHaveLength(multi ? 2 : 1);
   });
