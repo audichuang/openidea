@@ -159,7 +159,18 @@ for (const multi of [false, true]) {
     const editor = await openFromTree(page, "build.gradle.kts");
     await editor.locator(".cm-content").focus();
     const { dialog } = await openPushDialog(page, { outgoing: true, multi, keyboard: true });
-    await expect(dialog.getByRole("button", { name: "Push", exact: true })).toBeFocused();
+    const push = dialog.getByRole("button", { name: "Push", exact: true });
+    if (multi) {
+      // The fork opens the multi-repository Push with no repository checked (#224): Push stays
+      // disabled and unfocused until a repository is checked, here with Select All from the keyboard.
+      await expect(dialog.getByRole("checkbox", { name: "acme-api", exact: true })).not.toBeChecked();
+      await expect(push).toBeDisabled();
+      await expect(push).not.toBeFocused();
+      await dialog.getByRole("button", { name: "Select All", exact: true }).press("Enter");
+      await expect(push).toBeEnabled();
+      await push.focus();
+    }
+    await expect(push).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(dialog).toHaveCount(0);
     await expect.poll(() => ipcCalls(page, "vcs_remote")).toHaveLength(multi ? 2 : 1);

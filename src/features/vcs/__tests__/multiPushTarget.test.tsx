@@ -432,13 +432,19 @@ it("lists every repository on Push all, checks none, expands none and shows the 
   expect(mocks.ops[0]?.repo).toBe("/p/a");
 });
 
-it("focuses Push once the repositories resolve, not the pane splitter", async () => {
+it("keeps Push disabled with nothing checked once the repositories resolve", async () => {
   render(<VcsDialogHost />);
   await act(() => showPushDialog());
 
+  // Fork decision (#224, FORK.md): Push all starts with nothing checked, so Push stays disabled
+  // and Dialog has no enabled default button to move focus to.
   const push = await screen.findByRole("button", { name: "Push" });
+  await screen.findByText("a.txt");
+  for (const name of ["a", "b", "c"]) expect(screen.getByRole("checkbox", { name })).not.toBeChecked();
+  expect(push).toBeDisabled();
+  expect(document.activeElement).not.toBe(push);
+  fireEvent.click(screen.getByRole("checkbox", { name: "a" }));
   await waitFor(() => expect(push).toBeEnabled());
-  expect(document.activeElement).toBe(push);
 });
 
 it("selects the repository of the active editor's file over the selected one", async () => {
