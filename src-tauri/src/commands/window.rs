@@ -477,6 +477,9 @@ pub fn app_quit(app: AppHandle, windows: State<'_, WindowsState>) {
     if windows.quitting() {
         return;
     }
+    // Before any window closes; once quitting, nothing is saved.
+    #[cfg(target_os = "macos")]
+    crate::window_groups::fork_fullscreen::save_before_quit(&app);
     windows.set_quitting(true);
     windows::start_quit(&app);
 }
@@ -646,7 +649,8 @@ pub struct BuildInfo {
 #[specta::specta]
 pub fn app_build_info(app: AppHandle) -> BuildInfo {
     BuildInfo {
-        version: env!("CARGO_PKG_VERSION").into(),
+        // The bundle's version: a fork release overrides it, the crate version stays upstream's.
+        version: app.package_info().version.to_string(),
         build: option_env!("OPENIDEA_BUILD").unwrap_or("dev").into(),
         profile: if cfg!(debug_assertions) { "debug" } else { "release" }.into(),
         os: std::env::consts::OS.into(),
@@ -720,7 +724,7 @@ fn source_endpoints(official: Vec<String>, channel: UpdateChannel, source: Updat
 /// the configured channel and `source`.
 fn update_endpoints(app: &AppHandle, source: UpdateSource) -> Vec<String> {
     use tauri::Manager;
-    match update_endpoint_env() {
+    let upstream = match update_endpoint_env() {
         Some(url) => vec![url],
         None => source_endpoints(
             config_endpoints(app),
@@ -728,7 +732,9 @@ fn update_endpoints(app: &AppHandle, source: UpdateSource) -> Vec<String> {
             source,
             env!("CARGO_PKG_VERSION"),
         ),
-    }
+    };
+    // fork: the fork's own release endpoint (or the override), never upstream's channels or CNB.
+    crate::fork_updater::endpoints(app.config(), upstream)
 }
 
 /// Bounds connection establishment (TCP and TLS) for the updater. reqwest divides this
@@ -743,7 +749,7 @@ fn configure_updater_client(
     ide_http::client::with_proxy(builder, proxy).connect_timeout(UPDATER_CONNECT_TIMEOUT)
 }
 
-pub(crate) fn updater(app: &AppHandle, source: UpdateSource) -> IdeResult<Option<tauri_plugin_updater::Updater>> {
+pub(crate) async fn updater(app: &AppHandle, source: UpdateSource) -> IdeResult<Option<tauri_plugin_updater::Updater>> {
     use tauri_plugin_updater::UpdaterExt;
     if !updates_configured(app) {
         return Ok(None);
@@ -761,6 +767,9 @@ pub(crate) fn updater(app: &AppHandle, source: UpdateSource) -> IdeResult<Option
     ) {
         builder = builder.target(target);
     }
+    // fork: Windows reads the PAC / WPAD itself; on macOS `with_proxy` already does.
+    #[cfg(windows)]
+    let builder = crate::fork_updater::with_auto_proxy(builder, &endpoints).await?;
     builder
         .configure_client(move |b| configure_updater_client(b, &proxy))
         .endpoints(endpoints)
@@ -778,7 +787,7 @@ pub async fn app_check_update(app: AppHandle, source: UpdateSource) -> IdeResult
 }
 
 pub(crate) async fn check_update(app: &AppHandle, source: UpdateSource) -> IdeResult<UpdateCheck> {
-    let Some(updater) = updater(app, source)? else {
+    let Some(updater) = updater(app, source).await? else {
         return Ok(UpdateCheck { enabled: false, update: None });
     };
     let update = tokio::time::timeout(std::time::Duration::from_secs(60), updater.check())
