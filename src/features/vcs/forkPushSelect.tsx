@@ -35,6 +35,19 @@ export function forkInitialPushChecked(
       );
 }
 
+/**
+ * Commit and Push opens with nothing checked here, so upstream's first selected row (one of the
+ * checked committed repositories, upstream PR 11643) would be none: a committed repository counts too.
+ */
+export function forkPreselectable(
+  root: string,
+  selected: readonly (string | null)[] | undefined,
+  current: string | null | undefined,
+): boolean {
+  if (forkPushChecked.upstream || !selected) return false;
+  return selected.includes(root) || (selected.includes(null) && root === current);
+}
+
 /** Select All / Select None above the tree (as WorkspaceDialog's project list), for two or more repositories. */
 export function ForkPushSelect({
   repos,

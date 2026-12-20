@@ -1,6 +1,6 @@
 /** Update Project and Push dialogs. */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ForkPushSelect, forkInitialPushChecked } from "./forkPushSelect";
+import { ForkPushSelect, forkInitialPushChecked, forkPreselectable } from "./forkPushSelect";
 import type {
   Branch,
   BranchInfo,
@@ -882,7 +882,11 @@ function MultiPushDialog({
   const candidates =
     only === undefined && !repositories && !selected
       ? nodes
-      : nodes.filter((n) => n.children?.length && (only !== undefined || checked.has(n.repo.root)));
+      : nodes.filter(
+          (n) =>
+            n.children?.length &&
+            (only !== undefined || checked.has(n.repo.root) || forkPreselectable(n.repo.root, selected, current)),
+        );
   const preselect = !shownNode
     ? ((candidates.find((n) => n.repo.root === current) ?? candidates[0])?.key ?? null)
     : // A selected commit gone once its repository's commits have reloaded: select its repository.
