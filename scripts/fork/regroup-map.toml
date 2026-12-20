@@ -207,7 +207,7 @@ globs = [
 [[topic]]
 name = "Java 工具鏈"
 about = "Project JDK pin, Java run command line."
-globs = [ "crates/ide-build/src/maven.rs", "crates/ide-build/src/maven/*", "crates/ide-build/src/sync.rs", "crates/ide-lsp/tests/integration/mock_server.rs","crates/ide-sdk/*", "crates/ide-run/*", "src/features/settings/languages/*"]
+globs = [ "crates/ide-build/src/maven.rs", "crates/ide-build/src/maven/*", "crates/ide-build/src/jbuild/tests.rs", "crates/ide-build/src/sync.rs", "crates/ide-lsp/tests/integration/mock_server.rs","crates/ide-sdk/*", "crates/ide-run/*", "src/features/settings/languages/*"]
 
 [[topic]]
 name = "輸入法與文字欄位"
