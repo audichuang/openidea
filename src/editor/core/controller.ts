@@ -2644,6 +2644,8 @@ export class EditorController implements SlotHost {
             });
             return false;
           }
+          // fork (#928): input that arrived while saving leaves it dirty; the new window would open the older disk text.
+          if (model.getMeta().dirty) return false;
         }
         try {
           await call(commands.windowOpenFileInNewWindow(inProject ? project.root : null, path));

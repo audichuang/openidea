@@ -273,6 +273,25 @@ describe("detachTab", () => {
     expect(commands.windowOpenFileInNewWindow).not.toHaveBeenCalled();
   });
 
+  it("keeps the tab and opens no window when typing during the save leaves it dirty", async () => {
+    const backend = createMemoryBackend({ [path]: "original\n" });
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    await ctrl.openFile(path, { focus: false });
+    const [pane, id] = current();
+    const slot = ctrl.slotFor(id)!;
+    slot.dispatchLocal({ changes: { from: 0, to: 8, insert: "edited" } });
+    backend.autosave = vi.fn(async (doc) => {
+      await backend.save(doc);
+      slot.dispatchLocal({ changes: { from: 0, to: 0, insert: "more " } });
+      return true;
+    });
+    expect(await ctrl.detachTab(pane, id)).toBe(false);
+    expect(slot.model.getMeta().dirty).toBe(true);
+    expect(hasTab(id)).toBe(true);
+    expect(commands.windowOpenFileInNewWindow).not.toHaveBeenCalled();
+  });
+
   it("keeps a pinned text tab if window creation fails", async () => {
     ctrl = new EditorController(createMemoryBackend({ [path]: "original\n" }));
     ctrl.start();
