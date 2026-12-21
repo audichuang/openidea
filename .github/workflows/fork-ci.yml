@@ -11,7 +11,7 @@ on:
     types: [opened, synchronize, reopened]
   # A dispatch can leave job groups out (all on by default), e.g. only macOS for an upstream PR's
   # ci/<name> branch. A run that leaves any out skips "Fork CI release gate", so it is no release evidence,
-  # and is refused on develop and rebase/**: in their concurrency group it could replace the full run there.
+  # and on develop and rebase/** the inputs are ignored: every run there checks everything.
   workflow_dispatch:
     inputs:
       macos: { description: "Rust tests on macOS (with macOS clippy)", type: boolean, default: true }
@@ -136,9 +136,12 @@ jobs:
         run: |
           on=$(jq -c '(. // {}) as $i | {macos: ($i.macos != false), linux: ($i.linux != false), windows: ($i.windows != false),
             frontend: ($i.frontend != false), e2e: ($i.e2e != false)}' <<< "$INPUTS")
+          # develop and rebase/** always run everything: in their concurrency group a narrowed dispatch could
+          # replace the full run, and a refused one would fail a required job of the commit.
           if jq -e 'any(.[]; . == false)' <<< "$on" >/dev/null; then
             case "$GITHUB_REF" in refs/heads/develop | refs/heads/rebase/*)
-              echo "::error::leave job groups out only on other branches: a run here must check everything"; exit 1 ;;
+              echo "::warning::job groups are left out only on other branches; this run checks everything"
+              on=$(jq -c 'map_values(true)' <<< "$on") ;;
             esac
           fi
           {
