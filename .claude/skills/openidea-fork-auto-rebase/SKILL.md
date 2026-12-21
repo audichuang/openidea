@@ -9,7 +9,7 @@ description: Unattended pipeline that rebases the OpenIDEA fork's develop onto t
 
 ## 範圍
 
-只做一件事：把 develop 搬到上游最新 release，閘門全過而且是 CLEAN 或 MECHANICAL 就移動 develop 並發版。MANUAL 的照樣盡力解完、跑完閘門，再做第 3b 步的自審：通過就同樣移動 develop 並發版，沒通過才留 PR 給使用者。使用者要的是「不是有衝突就問我」：判斷得了的自己判斷、自己找人審；照第 3b 步第 5 點把不擋的 finding 列進已知問題總表 #823；視窗 chrome 由第 3c 步在本機實機檢查。交回時只留使用者才能決定或才做得到的事。交人分兩級：技術判斷（解法對不對、finding 成不成立、該歸哪一類、advisor 也判斷不了的）由你和 Fable 裁定：用 Agent 工具派 `model: "fable"` 的審查者，給它 finding、證據與你的看法，照它的裁定做，Fable 也判斷不了才交人。Fable 只依證據判定 finding 成不成立、符不符合第 3b 步第 5 點各類的條件，不能豁免那些條件或保留路徑，也不能放行 fork 造成的紅、fork 造成的資料遺失；只有 FORK.md「Reserved for the user」的保留項（ClipCode 格式、更新鏈、削弱閘門的修正；視窗 chrome 只在第 3c 步沒過或做不了時）、FORK.md 標為 the user's call 的客製取捨、上游改壞的 fork 功能，以及第 2、3 步要交人的紅才找使用者。慢沒關係；做不下去就停下來交人，不要為了發版硬修。
+只做一件事：把 develop 搬到上游最新 release，閘門全過而且是 CLEAN 或 MECHANICAL 就移動 develop 並發版。MANUAL 的照樣盡力解完、跑完閘門，再做第 3b 步的自審：通過就同樣移動 develop 並發版，沒通過才留 PR 給使用者。使用者要的是「不是有衝突就問我」：判斷得了的自己判斷、自己找人審；照第 3b 步第 5 點把不擋的 finding 列進已知問題總表 #823；視窗 chrome 由第 3c 步在本機實機檢查。交回時只留使用者才能決定或才做得到的事。交人分兩級：技術判斷（解法對不對、finding 成不成立、該歸哪一類、advisor 也判斷不了的）由你和 Fable 裁定：用 Agent 工具派 `model: "fable"` 的審查者，給它 finding、證據與你的看法，照它的裁定做，Fable 也判斷不了才交人。Fable 只依證據判定 finding 成不成立、符不符合第 3b 步第 5 點各類的條件，不能豁免那些條件或保留路徑，也不能放行 fork 造成的紅、fork 造成的資料遺失；只有 FORK.md「Reserved for the user」的保留項（ClipCode 格式、更新鏈、削弱閘門的修正；視窗 chrome 只在第 3c 步沒過或做不了時）、FORK.md 標為 the user's call 的客製取捨、上游改壞的 fork 功能，以及第 2、3 步要交人的紅才找使用者。其中保留項的交人照樣留 needs-human、自己不核可，由主線派 Fable 預審過後核可發版，不等使用者（使用者 2026-12-21 的決定，FORK.md「Reserved for the user」）。慢沒關係；做不下去就停下來交人，不要為了發版硬修。
 
 不處理，只列進第 7 步通知：這次沒碰到的既有問題、功能改進與重構、第 3c 步以外的實機 UI 測試。
 
@@ -382,5 +382,5 @@ app 下次啟動會提示更新，按更新即可
 
 - 不 push `origin`、不對上游開 PR。`main` 與 tag 只在第 6 步動；`develop` 只在第 4 步那一次 lease 推送動。
 - 不刪 `backup/*`；不動 `~/Project/openidea` 主 checkout（只在它的 `.agent-work/` 存盤點與交接檔，不碰 git 狀態）；暫時 worktree 只用 `../ar-$RUN-*`，用完刪。
-- 不放寬的三條，任何例外與 Fable 的裁定都不能越過：fork 造成的紅不放行；fork 造成的資料遺失要擋（NT 重現但歸因不明也算）；ClipCode 格式與更新鏈交給使用者。
+- 不放寬的三條，任何例外與 Fable 的裁定都不能越過：fork 造成的紅不放行；fork 造成的資料遺失要擋（NT 重現但歸因不明也算）；ClipCode 格式與更新鏈交人（留 needs-human，由主線經 Fable 預審後核可，run 自己不核可）。
 - 不在本機編 Rust（Mac mini 磁碟），不安裝或更新 app、不開 app。唯一例外是第 3c 步的 `pnpm dev:app`，做完照它的收尾清掉。
