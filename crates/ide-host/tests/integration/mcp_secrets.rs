@@ -53,22 +53,23 @@ fn input(name: &str, scope: McpScope) -> McpServerInput {
     }
 }
 
-/// Waits until Local History has recorded `file` as it is on disk, and returns the names of the
-/// blobs holding its revisions: the only copies of a project's values allowed outside the project.
+/// fork (#307): Local History never records the project's settings file, so no revision may hold
+/// its values. Waits until Local History has recorded a file written after it (the watcher keeps
+/// their order), then checks the settings file has no revisions; returns them (none).
 async fn recorded_revisions(host: &Host, file: &Path) -> Vec<String> {
     let history = host.project("main").unwrap().history.clone();
-    let text = std::fs::read_to_string(file).unwrap();
+    let marker = file.parent().unwrap().parent().unwrap().join("recorded-after.txt");
+    std::fs::write(&marker, "marker\n").unwrap();
     tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            let entries = history.list(file).unwrap();
-            if entries.iter().any(|e| history.content(&e.id).is_ok_and(|content| content == text)) {
-                return entries.into_iter().map(|e| e.id).collect();
-            }
+        while history.list(&marker).unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("Local History records the project's settings file")
+    .expect("Local History records a file written after the project's settings file");
+    let entries = history.list(file).unwrap();
+    assert!(entries.is_empty(), "Local History recorded the project's settings file: {entries:?}");
+    Vec::new()
 }
 
 /// The files under `dir`, which has the app's config and data and the project, that hold the
