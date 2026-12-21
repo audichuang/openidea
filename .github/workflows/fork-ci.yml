@@ -106,13 +106,10 @@ jobs:
       - id: jobs
         env:
           INPUTS: ${{ toJSON(inputs) }}
-          # Same guard as the test job's runs-on: another repo's PR never gets the self-hosted runner.
-          MACOS_RUNNER: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.FORK_MACOS_RUNNER || '' }}
           # One entry per OS; slices > 1 splits it with nextest --partition slice:k/n.
-          # macOS: clippy and every test in one job on the self-hosted MacBook Pro (one job at a time, cold
-          # every time, so slicing there would only queue cold builds); 2 hosted slices otherwise, where a job
-          # was about 45 min building, 30 testing and 6-12 in clippy (12-19..21). Only the first slice
-          # runs clippy and saves the target cache.
+          # macOS: clippy and every test in one job. Hosted, it spends about 45 min building, 30 testing and 6-12
+          # in clippy (12-19..21), but a second hosted macOS arm64 job was not acquired by any runner (run
+          # 50818460523), and the self-hosted MacBook Pro takes one job at a time and builds cold.
           # ubuntu-latest like upstream's Rust job: on ubuntu-22.04 (image 20261207.385.1) ide-sdk's
           # a_dependency_jar_downloaded_after_the_listing_shows_up (upstream PR 9553) failed twice in a row
           # on upstream's own tree too (control run 48905720955) and passes in upstream's CI; the mechanism
@@ -128,7 +125,7 @@ jobs:
           # python_yappi a_coroutines_time_includes_its_awaits: yappi counts one call of the two
           # gathered coroutines on Windows, also in upstream's CI (runs 48695660330, 48723586389; #966).
           LEGS: >-
-            [{"group": "macos", "os": "macos-latest", "slices": 1, "hosted_slices": 2},
+            [{"group": "macos", "os": "macos-latest", "slices": 1},
              {"group": "linux", "os": "ubuntu-latest", "slices": 3,
               "filter": "not (package(ide-http) & test(=a_converted_command_sends_what_curl_sends))"},
              {"group": "windows", "os": "windows-latest", "slices": 3,
@@ -148,10 +145,9 @@ jobs:
             jq -r 'to_entries[] | "\(.key)=\(.value)"' <<< "$on"
             echo "partial=$(jq 'any(.[]; . == false)' <<< "$on")"
             echo "clippy=$(jq -c '[if .linux then "ubuntu-22.04" else empty end, if .windows then "windows-latest" else empty end]' <<< "$on")"
-            echo "tests=$(jq -c --argjson on "$on" --arg mbp "$MACOS_RUNNER" '[.[] | select($on[.group])
-            | (if .hosted_slices and $mbp == "" then .slices = .hosted_slices else . end) as $l
+            echo "tests=$(jq -c --argjson on "$on" '[.[] | select($on[.group]) | . as $l
             | if $l.slices > 1 then range(1; $l.slices + 1) as $k | $l + {partition: "\($k)/\($l.slices)"} else $l end
-            | del(.group, .slices, .hosted_slices)]' <<< "$LEGS")"
+            | del(.group, .slices)]' <<< "$LEGS")"
           } | tee -a "$GITHUB_OUTPUT"
 
   upstream-ci:
@@ -275,9 +271,8 @@ jobs:
         include: ${{ fromJSON(needs.scope.outputs.tests) }}
     # FORK_MACOS_RUNNER (a JSON label list) sends the macOS job to the self-hosted MacBook Pro runner
     # while it is at home; the Mac mini's router sets it (FORK.md Merge gate). A rerun reads it again.
-    # Hosted slices stay hosted: the scope job sliced macOS because the variable was unset.
     # Never for a PR from another repo (upstream ci.yml's guard): the runner has the MacBook Pro user's own rights.
-    runs-on: ${{ matrix.os == 'macos-latest' && !matrix.partition && vars.FORK_MACOS_RUNNER && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORK_MACOS_RUNNER) || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.FORK_MACOS_RUNNER && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORK_MACOS_RUNNER) || matrix.os }}
     # actions:write lets the develop run delete the target caches its save supersedes.
     permissions:
       contents: read
@@ -383,7 +378,7 @@ jobs:
         shell: bash
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
       - name: Clippy (macOS)
-        if: runner.os == 'macOS' && (!matrix.partition || startsWith(matrix.partition, '1/'))
+        if: runner.os == 'macOS'
         shell: bash
         run: cargo clippy --workspace --all-targets --message-format=json -- -D warnings | node .github/actions/target-cache/artifacts.mjs record "$RUNNER_TEMP/target-artifacts.jsonl"
       # Test fixtures write LF files; keep Git from converting them on checkout.

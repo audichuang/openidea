@@ -55,8 +55,7 @@ is_tag() {
   echo "gh api failed looking up tag $1: $out" >&2; exit 2
 }
 
-# The macOS leg that runs clippy: the only one, or the first of hosted slices.
-mac_step='.jobs[] | select(.name | test("^Rust tests \\(macos[^ )]*( 1/[0-9]+)?\\)$")) | ((.steps // []) | map(select(.name == "Clippy (macOS)")) | first) as $s |
+mac_step='.jobs[] | select(.name | startswith("Rust tests (macos")) | ((.steps // []) | map(select(.name == "Clippy (macOS)")) | first) as $s |
   ["Clippy (macOS) step", ($s.conclusion // "-"), ($s.completed_at // "-")] | @tsv'
 evidence=""
 evidence_done=""

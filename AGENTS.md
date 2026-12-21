@@ -106,7 +106,7 @@ Run what Fork CI runs for the parts you touched before opening a PR:
   build scripts check remotely with `--target aarch64-apple-darwin` (`ide-clip` does); `openidea` does not
   (`objc2-exception-helper` needs Apple's `cc`), so `src-tauri`'s macOS code first compiles in Fork CI's macOS
   job or `pnpm dev:app`. A local `cargo check -p openidea` at every macOS stop of a rebase needs the user's OK.
-- Do not call Fork CI's `Rust tests (macos-latest)` job (or a hosted slice of it, `macos-latest 1/2`) stuck before about 90 min (180 when its log says `target cache: no key; cold build`, the first develop run on a new base or of an ISO week; 118 min on 2026-12-14): five green runs on 2026-12-13
+- Do not call Fork CI's `Rust tests (macos-latest)` job stuck before about 90 min (180 when its log says `target cache: no key; cold build`, the first develop run on a new base or of an ISO week; 118 min on 2026-12-14): five green runs on 2026-12-13
   took 72–87 min, about 80 of them in the nextest step.
 - Node: 22.x, at least 22.22.2.
 
