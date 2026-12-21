@@ -211,6 +211,8 @@ pub fn run() {
     // Paths macOS asked to open (Finder's Open With, the Dock) before setup ran: the first window takes them.
     let early_opens: Arc<Mutex<Option<Vec<PathBuf>>>> = Arc::default();
     let setup_opens = early_opens.clone();
+    // fork: the code of the exit request that ends the app, for the staged Windows update.
+    let mut exit_requested: Option<Option<i32>> = None;
     let typed_invoke = builder.invoke_handler();
     // Raw Response is not a JSON/Specta type; keep the binary command out of generated bindings.
     let raw_invoke: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![commands::fonts::user_font_data];
@@ -429,6 +431,7 @@ pub fn run() {
             {
                 api.prevent_exit();
             }
+            tauri::RunEvent::ExitRequested { code, .. } => exit_requested = Some(*code),
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { has_visible_windows: false, .. }
                 if windows::project_window_labels(app).is_empty() =>
@@ -477,9 +480,8 @@ pub fn run() {
             }
             logging::flush_before_exit();
             // Cleanup must finish before update/restart replaces this process.
-            // A downloaded Windows update installs here, after the cleanup above, on any exit.
-            #[cfg(windows)]
-            fork_update_install::install_staged(restart);
+            // A downloaded Windows update installs here, after the cleanup above.
+            fork_update_install::install_staged(restart, exit_requested);
             if restart {
                 #[cfg(target_os = "macos")]
                 relaunch::restart(&app.env());

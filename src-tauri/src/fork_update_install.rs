@@ -5,8 +5,10 @@
 //! check, the session hand-over and `RunEvent::Exit`'s cleanup, so a dev server started from a
 //! run configuration kept its port. The download is staged instead; the UI then calls
 //! `app_restart` as on macOS, and `RunEvent::Exit` installs it once its cleanup is done. Any other
-//! exit installs it too, without reopening the app: upstream's detached install exits the app
-//! itself when no window is left, and a plain Quit would otherwise drop the download.
+//! exit the app accepted installs it too, without reopening the app: upstream's detached install
+//! exits the app itself when no window is left, and a plain Quit would otherwise drop the download.
+//! A Windows shutdown or sign-out reaches `RunEvent::Exit` with no `ExitRequested` before it
+//! (tao's `WM_ENDSESSION`) and installs nothing: the session would end under the installer.
 
 use tauri_plugin_updater::Update;
 
@@ -31,20 +33,29 @@ pub(crate) fn stage(update: Update, bytes: Vec<u8>) {
     *STAGED.lock().unwrap_or_else(|e| e.into_inner()) = Some((update, bytes));
 }
 
-/// What the exit does with a staged update: `None` when nothing is staged, otherwise whether the
-/// installer reopens OpenIDEA afterwards. Only a restart reopens it; the user closed it otherwise.
+/// What the exit does with a staged update: `None` leaves it, otherwise whether the installer
+/// reopens OpenIDEA afterwards. `exit_requested` is the code of the `ExitRequested` the app
+/// accepted, `None` when the session ended without one. Only a restart reopens the app, ours or
+/// Tauri's own (the WebView2 recovery's `request_restart`); the user closed it otherwise.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn exit_install(staged: bool, restart: bool) -> Option<bool> {
-    staged.then_some(restart)
+fn exit_install(staged: bool, restart: bool, exit_requested: Option<Option<i32>>) -> Option<bool> {
+    let code = exit_requested?;
+    staged.then_some(restart || code == Some(tauri::RESTART_EXIT_CODE))
+}
+
+/// Starts the staged installer, which ends this process. Returns when it leaves the update (see
+/// [`exit_install`]) or the installer could not be started (a cancelled elevation prompt), so the
+/// caller exits or restarts as usual. Does nothing off Windows, where nothing is staged.
+#[cfg_attr(not(windows), allow(unused_variables))]
+pub(crate) fn install_staged(restart: bool, exit_requested: Option<Option<i32>>) {
+    #[cfg(windows)]
+    install_staged_now(restart, exit_requested);
 }
 
 #[cfg(windows)]
-/// Starts the staged installer, which ends this process. Returns when nothing is staged or the
-/// installer could not be started (a cancelled elevation prompt), so the caller exits or restarts
-/// as usual.
-pub(crate) fn install_staged(restart: bool) {
+fn install_staged_now(restart: bool, exit_requested: Option<Option<i32>>) {
     let staged = STAGED.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let Some(relaunch) = exit_install(staged.is_some(), restart) else {
+    let Some(relaunch) = exit_install(staged.is_some(), restart, exit_requested) else {
         return;
     };
     let Some((update, bytes)) = staged else {
@@ -77,15 +88,32 @@ mod tests {
     use super::exit_install;
 
     #[test]
-    fn a_staged_update_installs_on_every_exit_and_reopens_only_on_restart() {
-        assert_eq!(exit_install(true, true), Some(true));
-        // Upstream's detached install exits with no window left; so does a plain Quit.
-        assert_eq!(exit_install(true, false), Some(false));
+    fn a_quit_installs_without_reopening() {
+        // `app.exit(0)`: Quit, and upstream's detached install with no window left.
+        assert_eq!(exit_install(true, false, Some(Some(0))), Some(false));
+        // The last window closed.
+        assert_eq!(exit_install(true, false, Some(None)), Some(false));
+    }
+
+    #[test]
+    fn a_restart_installs_and_reopens() {
+        // `app_restart` sets the flag and quits with code 0.
+        assert_eq!(exit_install(true, true, Some(Some(0))), Some(true));
+        // The WebView2 recovery restarts through Tauri, which never sets the flag.
+        assert_eq!(exit_install(true, false, Some(Some(tauri::RESTART_EXIT_CODE))), Some(true));
+    }
+
+    #[test]
+    fn a_session_end_installs_nothing() {
+        // Shutdown or sign-out: `RunEvent::Exit` with no `ExitRequested` before it.
+        assert_eq!(exit_install(true, false, None), None);
+        assert_eq!(exit_install(true, true, None), None);
     }
 
     #[test]
     fn nothing_staged_installs_nothing() {
-        assert_eq!(exit_install(false, true), None);
-        assert_eq!(exit_install(false, false), None);
+        assert_eq!(exit_install(false, true, Some(Some(0))), None);
+        assert_eq!(exit_install(false, false, Some(Some(tauri::RESTART_EXIT_CODE))), None);
+        assert_eq!(exit_install(false, false, None), None);
     }
 }
