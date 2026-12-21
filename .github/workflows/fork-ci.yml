@@ -113,23 +113,18 @@ jobs:
           # ubuntu-latest like upstream's Rust job: on ubuntu-22.04 (image 20261207.385.1) ide-sdk's
           # a_dependency_jar_downloaded_after_the_listing_shows_up (upstream PR 9553) failed twice in a row
           # on upstream's own tree too (control run 48905720955) and passes in upstream's CI; the mechanism
-          # is not established. curl_paste compared with 22.04's curl (#813); the filter stays until
-          # ubuntu-latest's curl is seen to pass. Three slices: nextest ran about 20 of its 21-38 min there.
+          # is not established. Three slices: nextest ran about 20 of its 21-38 min there.
           # Three Windows runners keep the projected Windows critical path below the single macOS job.
           # slice balances measured test time better than per-binary count (533 -> 497 test-seconds).
           # Why the Windows filter: ide-host's relay:: tests time out on these runners (#200); the relay only
           # runs inside Linux dev containers (ide-remote container_tunnel.rs), never on Windows.
           # A test that also fails in upstream's own Windows CI goes in this filter only until a rebase
-          # brings upstream's fix (#252). dotnet_tests_cli: the test DLL is still locked (0x80070020) in
-          # upstream's own Windows CI too (l0ng-ai/openidea runs 48441520764, 48439159419; #947).
-          # python_yappi a_coroutines_time_includes_its_awaits: yappi counts one call of the two
-          # gathered coroutines on Windows, also in upstream's CI (runs 48695660330, 48723586389; #966).
+          # brings upstream's fix (#252).
           LEGS: >-
             [{"group": "macos", "os": "macos-latest", "slices": 1},
-             {"group": "linux", "os": "ubuntu-latest", "slices": 3,
-              "filter": "not (package(ide-http) & test(=a_converted_command_sends_what_curl_sends))"},
+             {"group": "linux", "os": "ubuntu-latest", "slices": 3},
              {"group": "windows", "os": "windows-latest", "slices": 3,
-              "filter": "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it)) & not (package(ide-profiler) & test(=a_coroutines_time_includes_its_awaits))"}]
+              "filter": "not (package(ide-host) & test(/^relay::/))"}]
         run: |
           on=$(jq -c '(. // {}) as $i | {macos: ($i.macos != false), linux: ($i.linux != false), windows: ($i.windows != false),
             frontend: ($i.frontend != false), e2e: ($i.e2e != false)}' <<< "$INPUTS")
@@ -472,10 +467,7 @@ jobs:
       # --retries 1: a test that passes on the retry is flaky, reported below, and does not fail the job;
       # one that fails twice does. A macOS rerun costs 60-90 min and drew a different flake each time on
       # v0.1.58 (#862). On the command line, not in .config/nextest.toml, so local runs still show flakes.
-      # The self-hosted MacBook Pro (macOS 27) fails tests hosted macOS passes, so they are left out there only:
-      # bounded_memory's 1 MiB skipped-file bound by 1-8 KiB every time (#876); ide-host's remote_daemon phone
-      # pairing, red twice in 2 of 4 runs there (#1186). One -E only (nextest runs the union of several), so there it joins matrix.filter with `&`.
-      - run: cargo nextest run --workspace --no-fail-fast --retries 1 --timings ${{ matrix.partition && format('--partition slice:{0}', matrix.partition) || '' }} ${{ (matrix.filter || runner.environment == 'self-hosted') && format('-E ''{0}''', runner.environment == 'self-hosted' && format('{0}not (package(=ide-search) & test(=searching_a_big_file_holds_a_bounded_part_of_it)) & not (package(=ide-host) & test(=remote_daemon::a_phone_pairs_with_the_remote_host_without_a_desktop_grant))', matrix.filter && format('({0}) & ', matrix.filter) || '') || matrix.filter) || '' }}
+      - run: cargo nextest run --workspace --no-fail-fast --retries 1 --timings ${{ matrix.partition && format('--partition slice:{0}', matrix.partition) || '' }} ${{ matrix.filter && format('-E ''{0}''', matrix.filter) || '' }}
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
       - name: Report flaky tests
         if: ${{ !cancelled() }}
@@ -675,10 +667,7 @@ jobs:
             10.0.x
             11.0.x
       - run: pnpm install --frozen-lockfile
-      # One test that also fails in upstream's own Frontend job (l0ng-ai/openidea run 48429948996, merged
-      # onto this base; #947): its parse budget runs out on a busy runner. Excluded by full name until a
-      # rebase brings upstream's fix.
-      - run: pnpm test --shard=${{ matrix.shard }}/3 -t "^(?!drops a server color on a style literal of a Vue file the parser hasn.t reached yet$)"
+      - run: pnpm test --shard=${{ matrix.shard }}/3
 
   e2e:
     name: E2E (${{ matrix.shard }}/12)
@@ -703,9 +692,11 @@ jobs:
         with: { version: 11 }
       - uses: actions/setup-node@v5
         with: { node-version: 22, cache: pnpm }
+      # The image resolves --font-keys (-apple-system, system-ui, sans-serif) to WenQuanYi Zen Hei, whose ⌃⌥⇧ are
+      # narrower than DejaVu's: keymapLayout needs the shortcut row to overflow the narrow pane (#813).
+      - run: apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core
       - run: pnpm install --frozen-lockfile
-      # Why grep-invert (#813): two fork-environment tests. On every shard because Playwright filters before sharding.
-      - run: pnpm e2e --shard=${{ matrix.shard }}/12 --grep-invert "keymapLayout\.spec\.ts Keymap fits a narrow Settings pane and keeps shortcut editing reachable|mainToolbarLayout\.spec\.ts the main toolbar compresses long labels before a short branch name"
+      - run: pnpm e2e --shard=${{ matrix.shard }}/12
         env:
           HOME: /root
       - uses: actions/upload-artifact@v6
