@@ -319,7 +319,7 @@ develop 一移動（含已在 HEAD 不重推的情況）就列出這次 rebase �
    - router 只記錄 Fork Release 排隊。job 是 `queued`、labels 含 `openidea-mbp` 且 `gh api repos/audichuang/openidea/actions/runners` 裡該 runner 是 `offline`，記時間，等超過 15 分鐘再核對（用 `gh-wait run <id> -R audichuang/openidea -t 16`，不疊等待器）。兩者持續且 `gh variable list -R audichuang/openidea` 確認 router 已移除 `FORK_MACOS_RELEASE_RUNNER` 才 `gh run cancel <id> -R audichuang/openidea`。候選不重跑，讓 tag 另找候選或自己建；tag 等取消完成後 `gh run rerun <id> -R audichuang/openidea` 整輪重跑（不用 `--failed`），若需建置，確認落到 hosted；這次不占重跑額度。
    - 冷編撞 job 上限不重跑。候選逾時被取消（第 0 步的 annotation），tag 也是冷編、同種 runner、同上限，趁它還在跑先對 develop 開 PR 調高上限，照 FORK.md 合併並收新 sha 的 CI 證據。除上述離線排隊外不手動取消 tag run（下輪接不起來），結束前不推新 tag；成功就不另發，逾時才照第 0 步發版失敗的例外改發下一個 N，推前照第 3 點重查。其餘情況照常等結果（#1127、#1128）。
    - 被 GitHub 中止的 run（job 註記「repository invocation blocked」或其他非程式原因）`gh run rerun --failed` 會回 403「This workflow run cannot be retried」，改整個 run 重跑：`gh api -X POST repos/audichuang/openidea/actions/runs/<id>/rerun`。若已知 dispatch 回 422「Actions has been disabled for this repository」，先交使用者恢復 Actions（PR 留言並跳第 7 步），恢復後再重跑。停用期間已被接受的 rerun 即使 Actions 恢復仍可能卡住：v0.1.56-fork.2 在其他 run 已成功後仍是 `queued`、零個 job，取消卻回 completed、重跑又回 already running（#620）。回報這個 run ID。從 Actions 恢復起超過 30 分鐘，該 run 仍是 `queued` 且零個 job，就保留舊 tag，在同一 SHA 依 RELEASE 流程改發下一個 N（現有最大 N 加一，推前照第 3 點重查 CI 證據）。在 PR 留言寫明舊 run 若稍後獲派，可能蓋過新版的 latest 與 cask。發布後核對 `releases/latest/download/latest.json` 的版本及 tap 的 `Casks/openidea-fork.rb` 都指向新版。只靠改程式才能修的失敗不在這裡修，通知裡寫原因。tag run 停在 publish 前的重查（`Recheck the Fork CI evidence and main`）：推 tag 之後 develop push 的紅不會擋到這裡（它在證據 run 跑完之後才開始，#862），所以看那一步印出的每個 run 與原因：證據 run 跑完前就有的紅、證據不見了，或 main 已不是這個 sha。照第 3 點處理，不靠重跑 develop run 等它轉綠（v0.1.58 這樣等了三輪 macOS、約 3 小時）。
-5. 發版成功 → PR 留言結果後關閉，刪 `rebase/vNEW` 與 `ci-base/vNEW`。接著先做第 6 點與第 7 步的 Bark，再回來等：使用者等的是版本，不是剩下的 CI（12-09 發版後又等了 115 分鐘才通知，#932）。要等的是這個 SHA 還沒跑完的 Fork CI：`rebase/vNEW` 那個 run 剩下的 macOS Rust tests 與 E2E（刪分支不會停掉它），以及 develop push 的 run（`gh run list -R audichuang/openidea --workflow fork-ci.yml --branch develop --event push --commit <sha> --json databaseId` 取 id），各掛一個 `gh-wait run <id> -R audichuang/openidea`。紅了照第 3 步處理；重跑 develop 前排除冷編撞上限，並確認 `git ls-remote fork refs/heads/develop` 仍是該 run 的 `headSha`。已前進就看新 run，重跑舊的會擋住新的（develop 的 `cancel-in-progress` 是 false）。`Alert on red develop` 只在 develop push 失敗且不全是取消時開或更新 `Fork CI failures on develop`，不 @ 使用者。確認是真紅就在追蹤 issue 寫原因與修法，再推一則 Bark（標題「OpenIDEA fork vNEW-fork.N 發版後 CI 有 N 個紅」，一行原因、一行 issue 連結），不撤版；都綠就不再推，結果補進 PR 留言。
+5. 發版成功 → PR 留言結果後關閉，刪 `rebase/vNEW` 與 `ci-base/vNEW`。接著先做第 6 點與第 7 步的 Bark，再回來等：使用者等的是版本，不是剩下的 CI（12-09 發版後又等了 115 分鐘才通知，#932）。要等的是這個 SHA 還沒跑完的 Fork CI：`rebase/vNEW` 那個 run 剩下的 macOS Rust tests 與 E2E（刪分支不會停掉它），以及 develop push 的 run（`gh run list -R audichuang/openidea --workflow fork-ci.yml --branch develop --event push --commit <sha> --json databaseId` 取 id），各掛一個 `gh-wait run <id> -R audichuang/openidea`。develop push 的 run 結束後照第 7 步「Actions 快取預算」那條查它一次：查到而第 7 步的 Bark 沒寫，就另推一則（標題「OpenIDEA fork Actions 快取預算用完」）。紅了照第 3 步處理；重跑 develop 前排除冷編撞上限，並確認 `git ls-remote fork refs/heads/develop` 仍是該 run 的 `headSha`。已前進就看新 run，重跑舊的會擋住新的（develop 的 `cancel-in-progress` 是 false）。`Alert on red develop` 只在 develop push 失敗且不全是取消時開或更新 `Fork CI failures on develop`，不 @ 使用者。確認是真紅就在追蹤 issue 寫原因與修法，再推一則 Bark（標題「OpenIDEA fork vNEW-fork.N 發版後 CI 有 N 個紅」，一行原因、一行 issue 連結），不撤版；都綠就不再推，結果補進 PR 留言。
 6. 再跑 `"$SKILL_DIR/scripts/mark-releases-done.sh" vNEW`：把使用者 GitHub 收件匣裡 vNEW（含）以前的 l0ng-ai/openidea release 通知標成 Done，使用者看收件匣沒有上游 release 就知道 fork 已跟上。失敗（結束碼非 0）不擋收尾，寫進第 7 步通知。
 
 ## 7. Bark 通知（有做事就推）
@@ -332,7 +332,17 @@ develop 一移動（含已在 HEAD 不重推的情況）就列出這次 rebase �
 
 一次交人只留一則 needs-human。留完之後要補充或更正（多驗了一項、上一則寫錯），先重讀 PR 留言，用 `gh api -X PATCH repos/audichuang/openidea/issues/comments/<id> -F body=@<檔>` 改那一則，或另留一則第一行不是標記的留言。不要再留第一行是 `<!-- auto-rebase:needs-human -->` 的留言：precheck 只認排在最後一則 needs-human 之後的 approved，所以使用者在這之間留的核可會作廢（v0.1.53 的 PR #511：run 在 06:59Z 交人後 07:03Z 補了一則 needs-human 的更正，蓋掉 07:01Z 的核可，晚一小時發版）。更正改變了要使用者決定的事、而他已經核可時，在補充留言裡寫明，撤回由他自己留 needs-human。排程在核可之後留 needs-human 的情況：第 0 步拒絕核可（sha 的 Fork CI 不綠，或上游撤回了 vX 的 Release）、第 4 步持有 hold 時 lease 失敗，以及第 6 步第 3 點推 tag 前重查 Fork CI 不綠。
 
-送 Bark 前核對：已解決的 fork issue 已關、遇到技能缺口已開票、notes.md 首行符合基底（main 用第 0 步、Release 用第 6 步）、提早交回的檔案已複製。組內容與送出在同一個 Bash 指令裡：
+送 Bark 前核對：已解決的 fork issue 已關、遇到技能缺口已開票、notes.md 首行符合基底（main 用第 0 步、Release 用第 6 步）、提早交回的檔案已複製。也查 Actions 快取預算：只有 develop 的 run 會存快取，所以讀 develop 最近一次已完成的 Fork CI 與 Fork Release 各 job 的 annotation，印出 `reached your configured budget`（actions/cache 的原文；target-cache 自己的 `target cache not saved` 也可能是別的原因）就在 Bark 第 2 行寫「Actions 快取預算用完，快取存不進去，請調高預算」，細節附 run id（job 照樣是綠的，12-10～12-14 與 12-21 都沒人發現，#1129）：
+
+```sh
+for wf in fork-ci.yml fork-release.yml; do
+  id=$(gh run list -R audichuang/openidea --workflow "$wf" --branch develop --status completed --limit 1 --json databaseId --jq '.[0].databaseId')
+  gh api "repos/audichuang/openidea/actions/runs/$id/jobs?per_page=100" --jq '.jobs[].id' |
+    while read -r j; do gh api --paginate "repos/audichuang/openidea/check-runs/$j/annotations" --jq '.[].message'; done | grep -m1 'reached your configured budget' && echo "run $id"
+done
+```
+
+組內容與送出在同一個 Bash 指令裡：
 
 ```
 doppler run -p shioaji -c dev -- uv run --no-project python - <<'PY'
