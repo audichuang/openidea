@@ -9,7 +9,9 @@ use ide_clip::commits::{self, CommitsPayload, FilePlan, ReplaySkipReason};
 use ide_clip::gitrun::RunOptions;
 use ide_clip::gitsrc::{Git, GitSource};
 use ide_clip::nontext::NonTextSummary;
-use ide_clip::restore::{FsProbe, RestoreBase, RestoreSelection, SkipReason, suggest_restore_base};
+use ide_clip::restore::{
+    FsProbe, RestoreBase, RestoreSelection, SkipReason, suggest_folder_match, suggest_restore_base,
+};
 use ide_clip::settings::{NonTextMode, Settings};
 use ide_clip::transfer::{
     self, CLIPBOARD_PAYLOAD_MAX, CanonicalRootId, CommitReplayPreview, ExportItem, ExportSelection, ImportMapping,
@@ -899,6 +901,8 @@ pub struct ClipPastePreview {
     pub commits: Vec<ClipReplayCommit>,
     /// A restore base the files would better land under (`adjustPaths`).
     pub suggestion: Option<String>,
+    /// The folder, relative to the destination, the suggestion puts the paste in: Move All To starts from it.
+    pub suggestion_folder: Option<String>,
     pub adjusted: bool,
 }
 
@@ -1088,6 +1092,7 @@ pub fn paste_preview_remapped(
             files: Vec::new(),
             commits,
             suggestion: None,
+            suggestion_folder: None,
             adjusted: false,
         });
     }
@@ -1103,20 +1108,28 @@ pub fn paste_preview_remapped(
     // Missing roots only block their labels: like ClipCode's content roots, the
     // single-root guesses below count only the roots that exist.
     let single_root = !others.iter().any(|r| r.is_dir());
+    let primary = CanonicalRootId::new(dest).map_err(err)?;
+    // A repository at or under the project root is the project's own folder.
+    let project_root = primary.path().to_path_buf();
     // ClipCode detects a restore base for a single-root project only.
     let suggestion = if single_root {
-        suggest_restore_base(
-            &dest.to_string_lossy(),
-            &paths,
-            &FsProbe,
-            ide_clip::format::extract_source_root(text).as_deref(),
+        let root = dest.to_string_lossy();
+        suggest_restore_base(&root, &paths, &FsProbe, ide_clip::format::extract_source_root(text).as_deref()).or_else(
+            || {
+                // Fork-only: deeper than ClipCode's one-level base, a folder named like one the payload shares.
+                let inside: Vec<String> = repos
+                    .iter()
+                    .filter_map(|r| CanonicalRootId::new(r).ok())
+                    .filter_map(|id| {
+                        id.path().strip_prefix(&project_root).ok().map(|p| p.to_string_lossy().into_owned())
+                    })
+                    .collect();
+                suggest_folder_match(&root, &paths, &FsProbe, &inside)
+            },
         )
     } else {
         None
     };
-    let primary = CanonicalRootId::new(dest).map_err(err)?;
-    // A repository at or under the project root is the project's own folder.
-    let project_root = primary.path().to_path_buf();
     let in_project = |r: &Path| {
         CanonicalRootId::new(r).map_or_else(|_| r.starts_with(dest), |id| id.path().starts_with(&project_root))
     };
@@ -1167,6 +1180,14 @@ pub fn paste_preview_remapped(
             roots.push(repo.clone());
         }
     }
+    // A repository outside the project that took the leading folder keeps it: the swap would do nothing.
+    let suggestion = suggestion.filter(|s| match &s.base {
+        RestoreBase::Replace { from, .. } => {
+            let first = from.split('/').next().unwrap_or_default();
+            !mapping.prefix_destinations.contains_key(first) && !mapping.blocked_prefixes.contains(first)
+        }
+        _ => true,
+    });
     for r in remaps {
         let to = r.to.replace('\\', "/");
         let absolute = to.starts_with('/') || to.as_bytes().get(1) == Some(&b':');
@@ -1232,6 +1253,11 @@ pub fn paste_preview_remapped(
         destination: dest.to_string_lossy().into_owned(),
         files,
         commits: Vec::new(),
+        suggestion_folder: suggestion.as_ref().and_then(|s| match &s.base {
+            RestoreBase::Add { prefix } => Some(prefix.clone()),
+            RestoreBase::Replace { to, .. } => Some(to.clone()),
+            RestoreBase::Strip { .. } => None,
+        }),
         suggestion: suggestion.map(|s| s.label),
         adjusted: adjust_paths,
     })
@@ -2141,6 +2167,35 @@ mod tests {
 
     fn targets_of(preview: &ClipPastePreview) -> Vec<String> {
         preview.files.iter().filter_map(|f| f.target.as_deref().map(|t| slash(Path::new(t)))).collect()
+    }
+
+    /// Copied from deeper folders than this project has (`aaa/ccc/repo-1/…` into one holding
+    /// `bbb/ddd/repo-1`): the namesake is offered, and only once adjusted do creates and deletes go there.
+    #[test]
+    fn a_namesake_folder_takes_the_payload_once_adjusted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let w = base.join("W");
+        let target = w.join("bbb/ddd/repo-1");
+        fs::create_dir_all(target.join("src")).unwrap();
+        fs::write(target.join("old.txt"), "old\n").unwrap();
+        let text =
+            "// clipcode-root: A\n// file: aaa/ccc/repo-1/src/a.txt\na\n// file: [DELETED] aaa/ccc/repo-1/old.txt\n";
+
+        let preview = paste_preview_into(&w, None, &[], text, false, &[], &Settings::default()).unwrap();
+        assert_eq!(preview.suggestion.as_deref(), Some("\"bbb/ddd/repo-1/\" instead of \"aaa/ccc/repo-1/\""));
+        assert_eq!(preview.suggestion_folder.as_deref(), Some("bbb/ddd/repo-1"));
+        assert_eq!(targets_of(&preview), vec![slash(&w.join("aaa/ccc/repo-1/src/a.txt"))]);
+
+        let preview = paste_preview_into(&w, None, &[], text, true, &[], &Settings::default()).unwrap();
+        let mut targets = targets_of(&preview);
+        targets.sort();
+        assert_eq!(
+            targets,
+            vec![slash(&target.join("old.txt")), slash(&target.join("src/a.txt"))],
+            "{:?}",
+            preview.files
+        );
     }
 
     #[test]

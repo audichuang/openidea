@@ -69,6 +69,7 @@ describe("long names keep their end visible", () => {
       files,
       commits: [],
       suggestion: null,
+      suggestionFolder: null,
       adjusted: false,
     };
     render(<PastePreviewDialog text="" target={{ dest: "/p", repo: null }} initial={preview} onClose={() => {}} />);

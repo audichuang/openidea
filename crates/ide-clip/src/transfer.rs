@@ -624,6 +624,8 @@ pub struct ImportMapping {
     pub primary_destination: Option<CanonicalRootId>,
     /// Nest every entry that lands in the primary destination under this directory (applies to relative entries only).
     pub primary_prefix: Option<String>,
+    /// Swap this leading `from/` for `to/` in entries that land in the primary destination (relative ones only).
+    pub primary_replace: Option<(String, String)>,
     pub prefix_destinations: HashMap<String, CanonicalRootId>,
     pub entry_destinations: HashMap<String, EntryMapping>,
     pub blocked_prefixes: HashSet<String>,
@@ -652,6 +654,11 @@ impl ImportMapping {
             restore::RestoreBase::Add { prefix } => {
                 Self { primary_destination: Some(primary), primary_prefix: Some(prefix.clone()), ..Default::default() }
             }
+            restore::RestoreBase::Replace { from, to } => Self {
+                primary_destination: Some(primary),
+                primary_replace: Some((from.clone(), to.clone())),
+                ..Default::default()
+            },
         }
     }
 
@@ -3082,9 +3089,13 @@ pub fn plan_import_parsed_with(
                     // Prefix consumed EXACTLY ONCE
                     (dest, std::borrow::Cow::Owned(rest.to_string()))
                 } else if let Some(ref primary) = mapping.primary_destination {
-                    let rel = match &mapping.primary_prefix {
-                        Some(p) => format!("{p}/{rel}"),
-                        None => rel,
+                    let rel = match (&mapping.primary_prefix, &mapping.primary_replace) {
+                        (Some(p), _) => format!("{p}/{rel}"),
+                        (None, Some((from, to))) => restore::apply_restore_base(
+                            &restore::RestoreBase::Replace { from: from.clone(), to: to.clone() },
+                            &rel,
+                        ),
+                        (None, None) => rel,
                     };
                     unlabelled = true;
                     (primary, std::borrow::Cow::Owned(rel))

@@ -60,6 +60,7 @@ describe("PastePreviewDialog files mode", () => {
     ],
     commits: [],
     suggestion: null,
+    suggestionFolder: null,
     adjusted: false,
   };
 
