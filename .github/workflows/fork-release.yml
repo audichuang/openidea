@@ -178,7 +178,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # Restores the caches the newest develop candidate saved; only develop candidates save (a
+      # Restores the caches the newest develop candidate saved (other refs fall back to last week's
+      # target cache, fork-release-setup); only develop candidates save (a
       # tag- or branch-scoped cache is readable only from that ref, and a dispatch on a rebase
       # branch would fill the cache quota with entries nothing restores). Self-hosted builds cold:
       # it cannot reuse a hosted cache's absolute paths, and its own target/ is removed below.

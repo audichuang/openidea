@@ -59,12 +59,17 @@ runs:
         save-if: ${{ inputs.save-cache }}
     # Whole target/, rolled forward by every develop candidate build. A tag run can read caches
     # saved on the default branch, so a release rebuilds only what changed since that candidate.
+    # Only develop saves, so every other ref (a tag, a rebase/** dispatch) falls back to last
+    # week's entry until develop's first candidate of the week has saved; develop itself starts
+    # each week cold. Run 50704169192 (rebase/** on a Monday) found only last week's Windows entry
+    # and built cold: 78 min.
     - if: inputs.restore-target == 'true'
       uses: ./.github/actions/target-cache
       with:
         mode: restore
         name: release-${{ inputs.target }}
         workdir: ${{ env.WORK }}
+        restore-previous-week: ${{ github.ref != 'refs/heads/develop' }}
     - name: pnpm install
       shell: bash
       working-directory: ${{ env.WORK }}
