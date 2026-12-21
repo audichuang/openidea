@@ -40,6 +40,7 @@ globs = [
   "src/features/fork.ts",
   "src/workbench/contributions.ts",
   "crates/ide-workspace/src/history.rs",
+  "crates/ide-host/tests/integration/mcp_secrets.rs",
   "crates/ide-workspace/src/file_moves.rs",
   "crates/ide-host/src/ops/refactor.rs",
   "crates/ide-host/src/ops/history.rs",
