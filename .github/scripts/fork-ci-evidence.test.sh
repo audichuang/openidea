@@ -39,7 +39,7 @@ run() {
 jobs() {
   local id=$1 attempt=$2; shift 2
   printf '%s\n' "$@" | jq -R --arg d "${JOB_DONE:-}" --arg mc "${MAC_CLIPPY-success}" 'split("=") | {name: .[0], conclusion: (if .[1] == "" then null else .[1] end)} + (if $d == "" then {} else {completed_at: $d} end)
-      + (if (.[0] | startswith("Rust tests (macos")) then {steps: [{name: "Clippy (macOS)", conclusion: (if $mc == "" then null else $mc end)} + (if $d == "" then {} else {completed_at: $d} end)]} else {} end)' |
+      + (if (.[0] | test("^Rust tests \\(macos[^ )]*( 1/[0-9]+)?\\)$")) then {steps: [{name: "Clippy (macOS)", conclusion: (if $mc == "" then null else $mc end)} + (if $d == "" then {} else {completed_at: $d} end)]} else {} end)' |
     jq -s '{jobs: .}' > "$t/jobs-$id-$attempt.json"
 }
 # Job set of a full run (run 46371355566, attempt 2, updated to five E2E shards).
@@ -179,6 +179,31 @@ green_but "Rust tests (macos-latest)="; MAC_CLIPPY="" jobs 1 2 "${GB[@]}"
 check "macOS clippy step never ran in any attempt" 1
 reset; run 1 push rebase/v1 completed cancelled 1; green_but "Rust tests (macos-latest)=cancelled"; MAC_CLIPPY="" jobs 1 1 "${GB[@]}"
 check "macOS job got no runner (says did not run)" 1
+
+# Sliced legs : Linux in three slices like Windows, hosted macOS in two with clippy in the first.
+SLICED=(); for j in "${GREEN[@]}"; do case "$j" in "Rust tests (ubuntu"* | "Rust tests (macos"* | "E2E ("*) ;; *) SLICED+=("$j") ;; esac; done
+SLICED+=("Rust tests (ubuntu-latest 1/3)=success" "Rust tests (ubuntu-latest 2/3)=success" "Rust tests (ubuntu-latest 3/3)=success"
+  "Rust tests (macos-latest 1/2)=success" "Rust tests (macos-latest 2/2)=success")
+for k in 1 2 3 4 5 6 7 8; do SLICED+=("E2E ($k/8)=success"); done
+sliced_but() { local j; GB=(); for j in "${SLICED[@]}"; do [ "${j%%=*}" = "${1%%=*}" ] || GB+=("$j"); done; GB+=("$1"); }
+reset; run 1 push develop completed success 1; jobs 1 1 "${SLICED[@]}"
+check "sliced full green run" 0
+reset; run 1 push develop completed success 1; GB=(); for j in "${SLICED[@]}"; do [ "${j%%=*}" = "Rust tests (ubuntu-latest 2/3)" ] || GB+=("$j"); done; jobs 1 1 "${GB[@]}"
+check "one Linux slice not listed" 1
+reset; run 1 push develop in_progress "" 1; sliced_but "Rust tests (macos-latest 2/2)="; jobs 1 1 "${GB[@]}"
+check "second macOS slice still running, clippy done in the first" 0
+reset; run 1 push develop in_progress "" 1; sliced_but "Rust tests (macos-latest 1/2)="; MAC_CLIPPY="" jobs 1 1 "${GB[@]}"
+check "first macOS slice's clippy step still running" 1
+# A dispatch that leaves job groups out skips the release gate (A2): never evidence, even on develop.
+reset; run 1 workflow_dispatch develop completed success 1
+jobs 1 1 "Scope=success" "Upstream ci.yml unchanged=success" "Auto-rebase precheck scenarios=success" "Rust tests (macos-latest)=success" \
+  'Clippy (${{ matrix.os }})=skipped' "Remote server (linux musl)=skipped" "Plugins (SDK, fixtures)=skipped" "Cargo deny=skipped" \
+  "Frontend static checks=skipped" "Text catalog=skipped" 'Frontend tests (${{ matrix.shard }}/3)=skipped' 'E2E (${{ matrix.shard }}/8)=skipped' \
+  "Fork CI release gate=skipped" "Fork CI passed=success"
+check "macOS-only dispatch on develop" 1
+reset; run 1 workflow_dispatch develop completed success 1; GB=(); for j in "${SLICED[@]}"; do case "$j" in "E2E ("* | "Fork CI release gate="*) ;; *) GB+=("$j") ;; esac; done
+jobs 1 1 "${GB[@]}" 'E2E (${{ matrix.shard }}/8)=skipped' "Fork CI release gate=skipped"
+check "dispatch with only E2E left out, on develop" 1
 
 reset
 check "no run at all" 1

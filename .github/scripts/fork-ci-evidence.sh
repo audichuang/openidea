@@ -55,7 +55,8 @@ is_tag() {
   echo "gh api failed looking up tag $1: $out" >&2; exit 2
 }
 
-mac_step='.jobs[] | select(.name | startswith("Rust tests (macos")) | ((.steps // []) | map(select(.name == "Clippy (macOS)")) | first) as $s |
+# The macOS leg that runs clippy: the only one, or the first of hosted slices.
+mac_step='.jobs[] | select(.name | test("^Rust tests \\(macos[^ )]*( 1/[0-9]+)?\\)$")) | ((.steps // []) | map(select(.name == "Clippy (macOS)")) | first) as $s |
   ["Clippy (macOS) step", ($s.conclusion // "-"), ($s.completed_at // "-")] | @tsv'
 evidence=""
 evidence_done=""
@@ -95,10 +96,11 @@ while IFS=$'\t' read -r id event branch status conclusion attempt created; do
     pending=$(awk -F'\t' '$2 == "-" { printf "%s%s", sep, $1; sep = ", " }' <<< "$req")
     skipped=$(awk -F'\t' '$2 == "skipped" && $1 !~ /^Text catalog/ { printf "%s%s", sep, $1; sep = ", " }' <<< "$req")
     gate=$(awk -F'\t' '$1 == "Fork CI release gate" { print $2 }' <<< "$req")
-    # Every Windows shard: the n of "k/n" in their names.
-    legs=$(awk -F'\t' '$1 ~ /^Rust tests \(ubuntu/ { u = 1 } $1 == "Clippy (macOS) step" { m = 1 }
+    # Every Linux and Windows slice: the n of "k/n" in their names.
+    legs=$(awk -F'\t' '$1 == "Clippy (macOS) step" { m = 1 }
+      $1 ~ /^Rust tests \(ubuntu/ { u++; if (match($1, /\/[0-9]+\)$/)) un = substr($1, RSTART + 1, RLENGTH - 2) }
       $1 ~ /^Rust tests \(windows/ { w++; if (match($1, /\/[0-9]+\)$/)) n = substr($1, RSTART + 1, RLENGTH - 2) }
-      END { print u + m + (w > 0 && (n == "" || w == n)) }' <<< "$req")
+      END { print (u > 0 && (un == "" || u == un)) + m + (w > 0 && (n == "" || w == n)) }' <<< "$req")
     why=""
     if [ "$ok_branch" != true ]; then why="$event on $branch"
     elif [ -n "$odd" ]; then why=$odd
@@ -106,7 +108,7 @@ while IFS=$'\t' read -r id event branch status conclusion attempt created; do
     elif [ -n "$pending" ]; then why="still running: $pending"
     elif [ "$gate" != success ]; then why="Fork CI release gate: ${gate:-missing}"
     elif [ -n "$skipped" ]; then why="skipped: $skipped"
-    elif [ "$legs" != 3 ]; then why="a Rust tests leg is missing (Linux, a Windows shard or the macOS clippy step)"
+    elif [ "$legs" != 3 ]; then why="a Rust tests leg is missing (a Linux or Windows slice or the macOS clippy step)"
     fi
     if [ -z "$why" ]; then
       note="evidence${opt_red:+ (not required: $opt_red)}"; [ -n "$evidence" ] || evidence=$id

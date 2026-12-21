@@ -9,7 +9,20 @@ on:
   pull_request:
     branches: [develop]
     types: [opened, synchronize, reopened]
+  # A dispatch can leave job groups out (all on by default), e.g. only macOS for an upstream PR's
+  # ci/<name> branch. A run that leaves any out skips "Fork CI release gate", so it is no release evidence.
   workflow_dispatch:
+    inputs:
+      macos: { description: "Rust tests on macOS (with macOS clippy)", type: boolean, default: true }
+      linux:
+        {
+          description: "Linux Rust: tests, clippy and fmt, musl server, plugins, cargo deny",
+          type: boolean,
+          default: true,
+        }
+      windows: { description: "Windows Rust: tests and clippy", type: boolean, default: true }
+      frontend: { description: "Frontend static checks and tests", type: boolean, default: true }
+      e2e: { description: "E2E", type: boolean, default: true }
   # Why: the target cache key rolls over each ISO week; this builds the new week's caches on develop
   # before the first PR of the week would have to build cold.
   schedule:
@@ -42,9 +55,22 @@ jobs:
     if: ${{ !startsWith(github.event.head_commit.message, 'auto-rebase lock') }}
     timeout-minutes: 5
     runs-on: ubuntu-latest
+    # actions, checks and pull-requests: read for the same-tree lookup of a develop push.
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
       web: ${{ steps.scope.outputs.web }}
+      linux: ${{ steps.jobs.outputs.linux }}
+      frontend: ${{ steps.jobs.outputs.frontend }}
+      e2e: ${{ steps.jobs.outputs.e2e }}
+      partial: ${{ steps.jobs.outputs.partial }}
+      clippy: ${{ steps.jobs.outputs.clippy }}
+      tests: ${{ steps.jobs.outputs.tests }}
+      e2e-tested-in: ${{ steps.same-tree.outputs.run }}
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
@@ -53,11 +79,70 @@ jobs:
           # A PR compares with its base; a develop push with the commit it moved develop from.
           BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/develop' && github.event.before) || '' }}
         run: |
+          # What a develop push of the same tree looks for (fork-ci-same-tree.sh): the merge ref's tree and its base.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "::notice title=Tested tree::tree=$(git rev-parse 'HEAD^{tree}') base=$BASE"
+          fi
           # rebase/** pushes, manual runs and a develop push without a usable parent check everything.
           if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "rust=true" >> "$GITHUB_OUTPUT"; echo "web=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           git diff --name-only "$BASE...$GITHUB_SHA" | bash .github/scripts/fork-ci-scope.sh | tee -a "$GITHUB_OUTPUT"
+      # Why: E2E is most of a web change's wait and is not release evidence; a develop push whose tree a PR
+      # run already passed every E2E shard on, against the same develop commit, would only run it again.
+      # Anything else (another tree, develop moved before the merge, an API error) runs E2E.
+      - id: same-tree
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && steps.scope.outputs.web == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if run=$(bash .github/scripts/fork-ci-same-tree.sh "$BEFORE" "$GITHUB_SHA"); then
+            echo "::notice title=E2E skipped::PR run $run passed every E2E shard on this tree"
+            echo "run=$run" >> "$GITHUB_OUTPUT"
+          fi
+      # Job groups a dispatch picked (all on otherwise) and the Rust test legs.
+      - id: jobs
+        env:
+          INPUTS: ${{ toJSON(inputs) }}
+          MACOS_RUNNER: ${{ vars.FORK_MACOS_RUNNER }}
+          # One entry per OS; slices > 1 splits it with nextest --partition slice:k/n.
+          # macOS: clippy and every test in one job on the self-hosted MacBook Pro (one job at a time, cold
+          # every time, so slicing there would only queue cold builds); 2 hosted slices otherwise, where a job
+          # was about 45 min building, 30 testing and 6-12 in clippy (12-19..21). Only the first slice
+          # runs clippy and saves the target cache.
+          # ubuntu-latest like upstream's Rust job: on ubuntu-22.04 (image 20261207.385.1) ide-sdk's
+          # a_dependency_jar_downloaded_after_the_listing_shows_up (upstream PR 9553) failed twice in a row
+          # on upstream's own tree too (control run 48905720955) and passes in upstream's CI; the mechanism
+          # is not established. curl_paste compared with 22.04's curl (#813); the filter stays until
+          # ubuntu-latest's curl is seen to pass. Three slices: nextest ran about 20 of its 21-38 min there.
+          # Three Windows runners keep the projected Windows critical path below the single macOS job.
+          # slice balances measured test time better than per-binary count (533 -> 497 test-seconds).
+          # Why the Windows filter: ide-host's relay:: tests time out on these runners (#200); the relay only
+          # runs inside Linux dev containers (ide-remote container_tunnel.rs), never on Windows.
+          # A test that also fails in upstream's own Windows CI goes in this filter only until a rebase
+          # brings upstream's fix (#252). dotnet_tests_cli: the test DLL is still locked (0x80070020) in
+          # upstream's own Windows CI too (l0ng-ai/openidea runs 48441520764, 48439159419; #947).
+          # python_yappi a_coroutines_time_includes_its_awaits: yappi counts one call of the two
+          # gathered coroutines on Windows, also in upstream's CI (runs 48695660330, 48723586389; #966).
+          LEGS: >-
+            [{"group": "macos", "os": "macos-latest", "slices": 1, "hosted_slices": 2},
+             {"group": "linux", "os": "ubuntu-latest", "slices": 3,
+              "filter": "not (package(ide-http) & test(=a_converted_command_sends_what_curl_sends))"},
+             {"group": "windows", "os": "windows-latest", "slices": 3,
+              "filter": "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it)) & not (package(ide-profiler) & test(=a_coroutines_time_includes_its_awaits))"}]
+        run: |
+          on=$(jq -c '(. // {}) as $i | {macos: ($i.macos != false), linux: ($i.linux != false), windows: ($i.windows != false),
+            frontend: ($i.frontend != false), e2e: ($i.e2e != false)}' <<< "$INPUTS")
+          {
+            jq -r 'to_entries[] | "\(.key)=\(.value)"' <<< "$on"
+            echo "partial=$(jq 'any(.[]; . == false)' <<< "$on")"
+            echo "clippy=$(jq -c '[if .linux then "ubuntu-22.04" else empty end, if .windows then "windows-latest" else empty end]' <<< "$on")"
+            echo "tests=$(jq -c --argjson on "$on" --arg mbp "$MACOS_RUNNER" '[.[] | select($on[.group])
+            | (if .hosted_slices and $mbp == "" then .slices = .hosted_slices else . end) as $l
+            | if $l.slices > 1 then range(1; $l.slices + 1) as $k | $l + {partition: "\($k)/\($l.slices)"} else $l end
+            | del(.group, .slices, .hosted_slices)]' <<< "$LEGS")"
+          } | tee -a "$GITHUB_OUTPUT"
 
   upstream-ci:
     name: Upstream ci.yml unchanged
@@ -83,6 +168,7 @@ jobs:
         if: hashFiles('.github/scripts/fork-ci-evidence.test.sh') != ''
       - run: node --test .github/scripts/nextest-flaky.test.mjs
       - run: bash .github/scripts/fork-ci-scope.test.sh
+      - run: bash .github/scripts/fork-ci-same-tree.test.sh
       - run: bash .github/scripts/fork-release-reuse.test.sh
         if: hashFiles('.github/scripts/fork-release-reuse.test.sh') != ''
       # The Rust jobs build with current stable; test the cache script against the same Cargo layout.
@@ -100,14 +186,14 @@ jobs:
   clippy:
     name: Clippy (${{ matrix.os }})
     needs: scope
-    if: needs.scope.outputs.rust == 'true'
+    if: needs.scope.outputs.rust == 'true' && needs.scope.outputs.clippy != '[]'
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         # Why no macOS: hosted macOS arm64 runners are scarce (a second job waited 15 min and was
         # never acquired), so macOS runs clippy inside its test job instead.
-        os: [ubuntu-22.04, windows-latest]
+        os: ${{ fromJSON(needs.scope.outputs.clippy) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -161,7 +247,7 @@ jobs:
   test:
     name: Rust tests (${{ matrix.os }}${{ matrix.partition && format(' {0}', matrix.partition) || '' }})
     needs: scope
-    if: needs.scope.outputs.rust == 'true'
+    if: needs.scope.outputs.rust == 'true' && needs.scope.outputs.tests != '[]'
     # macOS runs clippy and every test in one job: 46-53 min on 11-28, and one run hit 60 (#545).
     # Without a target cache (develop's first push after a rebase) it took 70 min in run 46816739927
     # and was cancelled at 75 after passing every test in run 46905062590 (#722): about 82 min cold.
@@ -172,45 +258,16 @@ jobs:
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 180 || matrix.os == 'windows-latest' && 75 || 60 }}
     strategy:
       fail-fast: false
+      # The legs, their slices and filters: the scope job's LEGS. Not --test-threads 6 on macOS any more: on the
+      # 3-core runner it hung ide-agent's shutdown_reasons and ide-vcs metadata_watch tests and timed others
+      # out (12-02 A/B), each a 60-90 min rerun (#862).
       matrix:
-        include:
-          # Not --test-threads 6 any more: on the 3-core runner it hung ide-agent's shutdown_reasons and
-          # ide-vcs metadata_watch tests and timed others out (12-02 A/B), each a 60-90 min rerun (#862).
-          - { os: macos-latest }
-          # ubuntu-latest like upstream's Rust job: on ubuntu-22.04 (image 20261207.385.1) ide-sdk's
-          # a_dependency_jar_downloaded_after_the_listing_shows_up (upstream PR 9553) failed twice in a row
-          # on upstream's own tree too (control run 48905720955) and passes in upstream's CI; the mechanism
-          # is not established. curl_paste compared with 22.04's curl (#813); the filter stays until
-          # ubuntu-latest's curl is seen to pass.
-          - { os: ubuntu-latest, filter: "not (package(ide-http) & test(=a_converted_command_sends_what_curl_sends))" }
-          # Three runners keep the projected Windows critical path below the single macOS job.
-          # slice balances measured test time better than per-binary count (533 -> 497 test-seconds).
-          # Why filter: ide-host's relay:: tests time out on these runners (#200); the relay only
-          # runs inside Linux dev containers (ide-remote container_tunnel.rs), never on Windows.
-          # A test that also fails in upstream's own Windows CI goes in this filter only until a rebase
-          # brings upstream's fix (#252). dotnet_tests_cli: the test DLL is still locked (0x80070020) in
-          # upstream's own Windows CI too (l0ng-ai/openidea runs 48441520764, 48439159419; #947).
-          # python_yappi a_coroutines_time_includes_its_awaits: yappi counts one call of the two
-          # gathered coroutines on Windows, also in upstream's CI (runs 48695660330, 48723586389; #966).
-          - {
-              os: windows-latest,
-              partition: "1/3",
-              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it)) & not (package(ide-profiler) & test(=a_coroutines_time_includes_its_awaits))",
-            }
-          - {
-              os: windows-latest,
-              partition: "2/3",
-              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it)) & not (package(ide-profiler) & test(=a_coroutines_time_includes_its_awaits))",
-            }
-          - {
-              os: windows-latest,
-              partition: "3/3",
-              filter: "not (package(ide-host) & test(/^relay::/)) & not (package(ide-run) & test(=dotnet_tests_cli::lists_each_test_project_of_a_solution_without_running_it)) & not (package(ide-profiler) & test(=a_coroutines_time_includes_its_awaits))",
-            }
+        include: ${{ fromJSON(needs.scope.outputs.tests) }}
     # FORK_MACOS_RUNNER (a JSON label list) sends the macOS job to the self-hosted MacBook Pro runner
     # while it is at home; the Mac mini's router sets it (FORK.md Merge gate). A rerun reads it again.
+    # Hosted slices stay hosted: the scope job sliced macOS because the variable was unset.
     # Never for a PR from another repo (upstream ci.yml's guard): the runner has the MacBook Pro user's own rights.
-    runs-on: ${{ matrix.os == 'macos-latest' && vars.FORK_MACOS_RUNNER && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORK_MACOS_RUNNER) || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && !matrix.partition && vars.FORK_MACOS_RUNNER && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORK_MACOS_RUNNER) || matrix.os }}
     # actions:write lets the develop run delete the target caches its save supersedes.
     permissions:
       contents: read
@@ -265,8 +322,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/develop' && runner.environment == 'github-hosted' }}
           cache-on-failure: true
       # Whole target/, workspace crates included, rolled forward by every develop run: a PR
-      # rebuilds only the crates it changed (plus their dependents). The three Windows partitions
-      # build the same thing, so only 1/3 saves.
+      # rebuilds only the crates it changed (plus their dependents). The slices of an OS
+      # build the same thing, so only the first saves.
       - uses: ./.github/actions/target-cache
         with:
           mode: restore
@@ -316,7 +373,7 @@ jobs:
         shell: bash
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
       - name: Clippy (macOS)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && (!matrix.partition || startsWith(matrix.partition, '1/'))
         shell: bash
         run: cargo clippy --workspace --all-targets --message-format=json -- -D warnings | node .github/actions/target-cache/artifacts.mjs record "$RUNNER_TEMP/target-artifacts.jsonl"
       # Test fixtures write LF files; keep Git from converting them on checkout.
@@ -421,12 +478,12 @@ jobs:
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
         run: node .github/scripts/nextest-flaky.mjs target/nextest/default/junit.xml
       # nextest skips doctests; ide-command's are its compile-fail tests (upstream's ci.yml).
-      - if: runner.os == 'Linux'
+      - if: runner.os == 'Linux' && (!matrix.partition || startsWith(matrix.partition, '1/'))
         run: cargo test --doc -p ide-command
       # The remote backend's Docker Compose service (upstream's ci.yml since v0.1.51).
       # Keep workspace feature unification to reuse the preceding test build.
       - name: Remote backend with Docker Compose
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && (!matrix.partition || startsWith(matrix.partition, '1/'))
         run: |
           docker pull busybox:latest
           cargo nextest run --workspace --run-ignored only \
@@ -443,7 +500,7 @@ jobs:
       # everything the develop run of the same commit would and can stand in for it before a release.
       # Not on the self-hosted runner, which saves no cache: there the rebase run skips this step.
       - name: Measure live target artifacts
-        if: (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/heads/rebase/')) && runner.environment == 'github-hosted' && !cancelled() && (!matrix.partition || matrix.partition == '1/3')
+        if: (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/heads/rebase/')) && runner.environment == 'github-hosted' && !cancelled() && (!matrix.partition || startsWith(matrix.partition, '1/'))
         id: artifacts
         shell: bash
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
@@ -451,7 +508,7 @@ jobs:
           cargo test --workspace --no-run --locked --offline --message-format=json | node .github/actions/target-cache/artifacts.mjs record "$RUNNER_TEMP/target-artifacts.jsonl"
           node .github/actions/target-cache/artifacts.mjs report target "$RUNNER_TEMP/target-artifacts.jsonl"
       # Not from the self-hosted runner: its target/ holds other absolute paths and would replace hosted macOS's cache.
-      - if: github.ref == 'refs/heads/develop' && runner.environment == 'github-hosted' && steps.artifacts.outcome == 'success' && !cancelled() && (!matrix.partition || matrix.partition == '1/3')
+      - if: github.ref == 'refs/heads/develop' && runner.environment == 'github-hosted' && steps.artifacts.outcome == 'success' && !cancelled() && (!matrix.partition || startsWith(matrix.partition, '1/'))
         uses: ./.github/actions/target-cache
         with:
           mode: save
@@ -459,7 +516,8 @@ jobs:
           artifacts: ${{ runner.temp }}/target-artifacts.jsonl
           workdir: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
           token: ${{ github.token }}
-      # nextest ran export_bindings, which rewrites src/bindings.ts and the command snapshot.
+      # nextest ran export_bindings, which rewrites src/bindings.ts and the command snapshot. In every Linux
+      # slice: only the one whose share holds that test sees a change.
       - name: Bindings and command snapshot are up to date
         if: runner.os == 'Linux'
         run: git diff --exit-code src/bindings.ts src-tauri/tests/commands.snap
@@ -484,7 +542,7 @@ jobs:
   server:
     name: Remote server (linux musl)
     needs: scope
-    if: needs.scope.outputs.rust == 'true'
+    if: needs.scope.outputs.rust == 'true' && needs.scope.outputs.linux == 'true'
     timeout-minutes: 40
     runs-on: ubuntu-22.04
     steps:
@@ -508,7 +566,7 @@ jobs:
   plugins:
     name: Plugins (SDK, fixtures)
     needs: scope
-    if: needs.scope.outputs.rust == 'true'
+    if: needs.scope.outputs.rust == 'true' && needs.scope.outputs.linux == 'true'
     timeout-minutes: 30
     runs-on: ubuntu-22.04
     env:
@@ -543,7 +601,7 @@ jobs:
   deny:
     name: Cargo deny
     needs: scope
-    if: needs.scope.outputs.rust == 'true'
+    if: needs.scope.outputs.rust == 'true' && needs.scope.outputs.linux == 'true'
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
@@ -555,7 +613,7 @@ jobs:
   frontend-static:
     name: Frontend static checks
     needs: scope
-    if: needs.scope.outputs.web == 'true'
+    if: needs.scope.outputs.web == 'true' && needs.scope.outputs.frontend == 'true'
     timeout-minutes: 30
     runs-on: ubuntu-22.04
     steps:
@@ -576,7 +634,7 @@ jobs:
   catalog:
     name: Text catalog
     needs: scope
-    if: needs.scope.outputs.rust == 'true' && needs.scope.outputs.web != 'true'
+    if: needs.scope.outputs.rust == 'true' && needs.scope.outputs.web != 'true' && needs.scope.outputs.frontend == 'true'
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
@@ -591,7 +649,7 @@ jobs:
   frontend-test:
     name: Frontend tests (${{ matrix.shard }}/3)
     needs: scope
-    if: needs.scope.outputs.web == 'true'
+    if: needs.scope.outputs.web == 'true' && needs.scope.outputs.frontend == 'true'
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -618,17 +676,17 @@ jobs:
       - run: pnpm test --shard=${{ matrix.shard }}/3 -t "^(?!drops a server color on a style literal of a Vue file the parser hasn.t reached yet$)"
 
   e2e:
-    name: E2E (${{ matrix.shard }}/5)
+    name: E2E (${{ matrix.shard }}/8)
     needs: scope
-    if: needs.scope.outputs.web == 'true'
+    if: needs.scope.outputs.web == 'true' && needs.scope.outputs.e2e == 'true' && !needs.scope.outputs.e2e-tested-in
     # Green shards take about 30 min; three were cancelled at a 30-minute limit (#916).
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # Five shards: a slow runner exceeded 30 min; side-by-side runs with 2/3/4 workers
-        # showed no reliable speedup from more workers, and 4 broke tests (#697).
-        shard: [1, 2, 3, 4, 5]
+        # More runners, not workers: side-by-side runs with 2/3/4 workers showed no reliable speedup and
+        # 4 broke tests (#697). Five shards ran 27-37 min of tests each (12-19..21); eight split the same tests.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: ubuntu-24.04
     # Keep the tag in step with @playwright/test (same as ci.yml).
     container: mcr.microsoft.com/playwright:v1.64.1-noble
@@ -640,7 +698,7 @@ jobs:
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       # Why grep-invert (#813): two fork-environment tests. On every shard because Playwright filters before sharding.
-      - run: pnpm e2e --shard=${{ matrix.shard }}/5 --grep-invert "keymapLayout\.spec\.ts Keymap fits a narrow Settings pane and keeps shortcut editing reachable|mainToolbarLayout\.spec\.ts the main toolbar compresses long labels before a short branch name"
+      - run: pnpm e2e --shard=${{ matrix.shard }}/8 --grep-invert "keymapLayout\.spec\.ts Keymap fits a narrow Settings pane and keeps shortcut editing reachable|mainToolbarLayout\.spec\.ts the main toolbar compresses long labels before a short branch name"
         env:
           HOME: /root
       - uses: actions/upload-artifact@v6
@@ -654,9 +712,10 @@ jobs:
   # the macOS Rust tests and E2E. `test` is not in needs, since its macOS leg would hold this job for
   # an hour; the script reads the other legs and the macOS clippy step from the API. This job is there
   # to show the jobs below all finished: a run that has only started lists few jobs, all of them green.
+  # Skipped when a dispatch left job groups out, so fork-ci-evidence.sh never takes that run.
   release-gate:
     name: Fork CI release gate
-    if: ${{ always() && !startsWith(github.event.head_commit.message, 'auto-rebase lock') }}
+    if: ${{ always() && !startsWith(github.event.head_commit.message, 'auto-rebase lock') && needs.scope.outputs.partial != 'true' }}
     needs: [scope, upstream-ci, precheck, clippy, server, plugins, deny, frontend-static, catalog, frontend-test]
     runs-on: ubuntu-latest
     steps:
