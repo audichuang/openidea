@@ -1254,9 +1254,8 @@ pub fn paste_preview_remapped(
         files,
         commits: Vec::new(),
         suggestion_folder: suggestion.as_ref().and_then(|s| match &s.base {
-            RestoreBase::Add { prefix } => Some(prefix.clone()),
             RestoreBase::Replace { to, .. } => Some(to.clone()),
-            RestoreBase::Strip { .. } => None,
+            _ => None,
         }),
         suggestion: suggestion.map(|s| s.label),
         adjusted: adjust_paths,
@@ -2196,6 +2195,25 @@ mod tests {
             "{:?}",
             preview.files
         );
+    }
+
+    /// A repository deeper than the folder scan reaches is still found through the project's repositories.
+    #[test]
+    fn a_namesake_repository_below_the_scan_depth_is_offered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let w = base.join("W");
+        let deep = repo(&w.join("x1/x2/x3/x4/repo-1"));
+        let text = "// file: aaa/ccc/repo-1/src/a.txt\na\n// file: aaa/ccc/repo-1/b.txt\nb\n";
+
+        let preview = paste_preview_into(&w, None, &[], text, false, &[], &Settings::default()).unwrap();
+        assert_eq!(preview.suggestion, None, "the scan stops above it");
+        let preview =
+            paste_preview_into(&w, None, &[], text, true, std::slice::from_ref(&deep), &Settings::default()).unwrap();
+        assert_eq!(preview.suggestion_folder.as_deref(), Some("x1/x2/x3/x4/repo-1"));
+        let mut targets = targets_of(&preview);
+        targets.sort();
+        assert_eq!(targets, vec![slash(&deep.join("b.txt")), slash(&deep.join("src/a.txt"))], "{:?}", preview.files);
     }
 
     #[test]

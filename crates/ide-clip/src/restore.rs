@@ -654,10 +654,51 @@ pub fn suggest_folder_match(
     if common.is_empty() {
         return None;
     }
+    // Paths whose first folder exists here are already anchored on this project.
+    if probe.is_dir(&join_path(primary_root, common[0])) {
+        return None;
+    }
     let windows = primary_root.as_bytes().get(1) == Some(&b':') || primary_root.starts_with("\\\\");
     let same = |a: &str, b: &str| if windows { a.eq_ignore_ascii_case(b) } else { a == b };
+    let root_name = base_name_of(primary_root);
+    // None: no namesake at any depth; Some(None): one that must not be guessed (several, or the same place).
+    let find = |dirs: &[String]| -> Option<Option<RestoreBaseSuggestion>> {
+        for k in (0..common.len()).rev() {
+            let from = common[..=k].join("/");
+            let mut hits: Vec<&str> = dirs
+                .iter()
+                .map(String::as_str)
+                .filter(|d| !d.is_empty() && same(&base_name_of(d), common[k]))
+                .collect();
+            if same(&root_name, common[k]) {
+                hits.push("");
+            }
+            hits.sort_unstable();
+            hits.dedup();
+            match hits.as_slice() {
+                [] => continue,
+                [to] if *to != from => {
+                    let to = (*to).to_owned();
+                    let label = if to.is_empty() {
+                        format!("remove the leading \"{from}/\"")
+                    } else {
+                        format!("\"{to}/\" instead of \"{from}/\"")
+                    };
+                    let n = rels.len();
+                    let base = RestoreBase::Replace { from, to };
+                    return Some(Some(RestoreBaseSuggestion { base, label, matched: n, total: n }));
+                }
+                _ => return Some(None),
+            }
+        }
+        None
+    };
 
+    // A repository wins over plain folders, and spares the scan.
     let mut dirs: Vec<String> = repos.iter().map(|r| r.replace('\\', "/").trim_matches('/').to_owned()).collect();
+    if let Some(found) = find(&dirs) {
+        return found;
+    }
     let mut level = vec![String::new()];
     for _ in 0..MATCH_SCAN_DEPTH {
         let mut next = Vec::new();
@@ -676,42 +717,7 @@ pub fn suggest_folder_match(
         }
         level = next;
     }
-
-    let root_name = base_name_of(primary_root);
-    for k in (0..common.len()).rev() {
-        let from = common[..=k].join("/");
-        if probe.is_dir(&join_path(primary_root, &from)) {
-            return None;
-        }
-        let mut hits: Vec<&str> =
-            dirs.iter().map(String::as_str).filter(|d| !d.is_empty() && same(&base_name_of(d), common[k])).collect();
-        if same(&root_name, common[k]) {
-            hits.push("");
-        }
-        hits.sort_unstable();
-        hits.dedup();
-        match hits.as_slice() {
-            [] => continue,
-            [to] if *to == from => return None,
-            [to] => {
-                let to = (*to).to_owned();
-                let label = if to.is_empty() {
-                    format!("remove the leading \"{from}/\"")
-                } else {
-                    format!("\"{to}/\" instead of \"{from}/\"")
-                };
-                let n = rels.len();
-                return Some(RestoreBaseSuggestion {
-                    base: RestoreBase::Replace { from, to },
-                    label,
-                    matched: n,
-                    total: n,
-                });
-            }
-            _ => return None,
-        }
-    }
-    None
+    find(&dirs).flatten()
 }
 
 pub fn suggest_restore_base(
@@ -1377,10 +1383,13 @@ mod tests {
         let paths = ["aaa/ccc/repo-1/src/a.rs", "aaa/ccc/repo-1/README.md"];
         let none = probe(&[], &[]);
         assert_eq!(folder_match("/w", &paths, &none, &["b/repo-1", "c/repo-1"]), None, "two namesakes");
+        assert_eq!(folder_match("/w", &paths, &probe(&["/w/aaa"], &[]), &["b/repo-1"]), None, "already lands");
+        // A new folder under this project's own tree is not someone else's `tests/`.
+        let own = probe(&["/w/src"], &[]);
         assert_eq!(
-            folder_match("/w", &paths, &probe(&["/w/aaa/ccc/repo-1"], &[]), &["b/repo-1"]),
+            folder_match("/w", &["src/new/tests/a.rs", "src/new/tests/b.rs"], &own, &["tests"]),
             None,
-            "already lands"
+            "own tree"
         );
         assert_eq!(folder_match("/w", &["aaa/x.rs", "README.md"], &none, &["b/aaa"]), None, "no shared folder");
         assert_eq!(folder_match("/w", &paths, &none, &["b/other"]), None, "no namesake");
