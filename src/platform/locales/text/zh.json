@@ -15221,6 +15221,8 @@
   "Untick matches": "取消勾选匹配项",
   "Untick all": "全部取消勾选",
   "Reset ticks": "恢复默认勾选",
+  "Expand all": "全部展开",
+  "Collapse all": "全部折叠",
   "Largest first": "大的在前",
   "Nothing matches the filter.": "没有符合筛选的项目。",
   "cache": "缓存",

@@ -299,6 +299,8 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
     () => (filtering && view === "tree" ? (filterExpanded ?? new Set(openFolders(shown))) : expanded),
     [filtering, view, filterExpanded, shown, expanded],
   );
+  /** The tree reads one of two expansion sets: the filter's own while filtering. */
+  const setOpened = (keys: string[]) => (filtering ? setFilterExpanded : setExpanded)(new Set(keys));
   const showFiles = (node: ClipScanNode) => {
     setFolder(node.path);
     setView("files");
@@ -501,6 +503,16 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
             >
               {tx("Only matches")}
             </Button>
+          )}
+          {view === "tree" && (
+            <>
+              <Button variant="ghost" size="small" disabled={!roots} onClick={() => setOpened(openFolders(shown))}>
+                {tx("Expand all")}
+              </Button>
+              <Button variant="ghost" size="small" disabled={!roots} onClick={() => setOpened([])}>
+                {tx("Collapse all")}
+              </Button>
+            </>
           )}
           {view === "tree" && (
             <Checkbox className={styles.pickSort} checked={bySize} onChange={setBySize} label={tx("Largest first")} />

@@ -9759,6 +9759,8 @@
   "Untick matches": "取消勾選符合項",
   "Untick all": "全部取消勾選",
   "Reset ticks": "還原預設勾選",
+  "Expand all": "全部展開",
+  "Collapse all": "全部摺疊",
   "Largest first": "大的在前",
   "Nothing matches the filter.": "沒有符合篩選的項目。",
   "cache": "快取",
