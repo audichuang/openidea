@@ -245,7 +245,7 @@ osascript -e "tell application \"System Events\" to tell (first process whose un
 
 「這一輪怎麼處理」寫「上游 PR 候選」之前，讀程式得來的 finding 先照 `openidea-upstream-pr` 技能「Is a fork fix worth sending?」查路徑在 NB 走不走得到、歸因的上游 PR 之前預設是不是一樣；查不到就寫「待驗證：缺 …」。
 
-**防護核對**：首次推 NT 前逐項查 FORK.md 等上游修好就移除的防護／開關及各自的 fork 追蹤 issue，沒衝突也查。OB..NB 帶進修正就在純 NB 重跑防護自己的每個情境（fork 測試或 issue 步驟）；資料遺失防護的上游測試只能補證（#1089）。全部已修才在這次 rebase 拿掉防護與 FORK.md 條目，照第 1 步第 3 點處理測試，列 MANUAL；仍會重現或無法驗證就保留並在票上寫明。CI filter 另走第 7 步。
+**防護核對**：首次推 NT 前逐項查 FORK.md 等上游修好就移除的防護／開關及各自的 fork 追蹤 issue，沒衝突也查。觸發條件以 FORK.md 該條寫的為準（多半是「第一個含修正的上游 release」）：NB 讓那個條件第一次成立就核對，修正早已在 OB 也一樣（develop 之前停在上游 main 時，OB..NB 不會帶進它，#1175）；FORK.md 沒寫條件的，OB..NB 帶進修正就核對。核對是在純 NB 重跑防護自己的每個情境（fork 測試或 issue 步驟）；要在純上游 app 實機重現的視窗防護這一輪不核對（只有第 3c 步能開 app，而且開的是 NT）：保留，在票上寫明，並開 fork issue 交給 rebase 後的一般 PR 在實機重現後拿掉（v0.1.61 的 #1189）；資料遺失防護的上游測試只能補證（#1089）。全部已修才在這次 rebase 拿掉防護與 FORK.md 條目，照第 1 步第 3 點處理測試，列 MANUAL；仍會重現或無法驗證就保留並在票上寫明。CI filter 另走第 7 步。
 
 **盤點**：其餘與 CI 同時做。`git log --no-merges --format='%h %s' vNEW..HEAD` 的每個 commit（重組後的主題 commit，加上這一輪的解衝突與修正 commit）依它裡面的功能列成 `| commit | 功能 | 分類 | 理由 |`，一個主題 commit 可以有好幾列，理由寫 `檔案` 或 `檔案:行`。分類是：上游已有同等修正可丟／真 bug 可送上游／效能可送上游／使用者客製不送（ClipCode、設定同步、Share Project 暫存提示、更新程式鏈、macOS 視窗 Tab，以及 FORK.md 標為 the user's call 的）／待驗證／試過不送／UI 或行為取捨要開 issue 問。安全類只寫「安全類，見使用者決定」。「上游已有可丟」要對照到上游的 commit 或 `檔案:行`，除上述防護外不據此刪除。功能多時依範圍平行派 Sonnet 子代理，各自只讀、不跑 cargo。
 
