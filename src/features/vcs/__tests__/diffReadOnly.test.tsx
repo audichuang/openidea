@@ -61,10 +61,14 @@ beforeEach(() => {
   });
 });
 
-describe("DiffEditor readOnly preview", () => {
+// The first diff a test file renders takes 0.5–0.8 s on a CI runner, past waitFor's default 1 s on a busy
+// one (#1218). The test timeout stays above the wait, so a miss still prints the DOM.
+const loaded = { timeout: 10_000 };
+
+describe("DiffEditor readOnly preview", { timeout: 15_000 }, () => {
   it("control: a normal working-copy diff offers hunk inclusion, Revert and Stage", async () => {
     const { container } = render(<DiffEditor input={inputOf()} />);
-    await waitFor(() => expect(container.querySelector(".cm-include-hunk")).not.toBeNull());
+    await waitFor(() => expect(container.querySelector(".cm-include-hunk")).not.toBeNull(), loaded);
     expect(screen.getByRole("button", { name: "Revert Change" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Stage Change (git add hunk)" })).toBeTruthy();
   });
@@ -72,7 +76,7 @@ describe("DiffEditor readOnly preview", () => {
   it("renders no inclusion checkbox, Revert, Stage or arrows, and leaves useCommit alone", async () => {
     const before = useCommit.getState();
     const { container } = render(<DiffEditor input={inputOf({ readOnly: true })} />);
-    await waitFor(() => expect(container.querySelectorAll(".cm-editor").length).toBeGreaterThan(0));
+    await waitFor(() => expect(container.querySelectorAll(".cm-editor").length).toBeGreaterThan(0), loaded);
     await screen.findByRole("button", { name: "Refresh" });
     await new Promise((r) => setTimeout(r, 50));
     expect(container.querySelector(".cm-include-hunk")).toBeNull();
