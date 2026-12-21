@@ -95,10 +95,11 @@ while IFS=$'\t' read -r id event branch status conclusion attempt created; do
     pending=$(awk -F'\t' '$2 == "-" { printf "%s%s", sep, $1; sep = ", " }' <<< "$req")
     skipped=$(awk -F'\t' '$2 == "skipped" && $1 !~ /^Text catalog/ { printf "%s%s", sep, $1; sep = ", " }' <<< "$req")
     gate=$(awk -F'\t' '$1 == "Fork CI release gate" { print $2 }' <<< "$req")
-    # Every Windows shard: the n of "k/n" in their names.
-    legs=$(awk -F'\t' '$1 ~ /^Rust tests \(ubuntu/ { u = 1 } $1 == "Clippy (macOS) step" { m = 1 }
+    # Every Linux and Windows slice: the n of "k/n" in their names.
+    legs=$(awk -F'\t' '$1 == "Clippy (macOS) step" { m = 1 }
+      $1 ~ /^Rust tests \(ubuntu/ { u++; if (match($1, /\/[0-9]+\)$/)) un = substr($1, RSTART + 1, RLENGTH - 2) }
       $1 ~ /^Rust tests \(windows/ { w++; if (match($1, /\/[0-9]+\)$/)) n = substr($1, RSTART + 1, RLENGTH - 2) }
-      END { print u + m + (w > 0 && (n == "" || w == n)) }' <<< "$req")
+      END { print (u > 0 && (un == "" || u == un)) + m + (w > 0 && (n == "" || w == n)) }' <<< "$req")
     why=""
     if [ "$ok_branch" != true ]; then why="$event on $branch"
     elif [ -n "$odd" ]; then why=$odd
@@ -106,7 +107,7 @@ while IFS=$'\t' read -r id event branch status conclusion attempt created; do
     elif [ -n "$pending" ]; then why="still running: $pending"
     elif [ "$gate" != success ]; then why="Fork CI release gate: ${gate:-missing}"
     elif [ -n "$skipped" ]; then why="skipped: $skipped"
-    elif [ "$legs" != 3 ]; then why="a Rust tests leg is missing (Linux, a Windows shard or the macOS clippy step)"
+    elif [ "$legs" != 3 ]; then why="a Rust tests leg is missing (a Linux or Windows slice or the macOS clippy step)"
     fi
     if [ -z "$why" ]; then
       note="evidence${opt_red:+ (not required: $opt_red)}"; [ -n "$evidence" ] || evidence=$id
@@ -114,7 +115,10 @@ while IFS=$'\t' read -r id event branch status conclusion attempt created; do
       # ISO 8601 UTC strings compare as text.
       done_at=$(awk -F'\t' '$3 != "-" && $3 > m { m = $3 } END { print m }' <<< "$req")
       if [ -n "$done_at" ] && { [ -z "$evidence_done" ] || [[ "$done_at" < "$evidence_done" ]]; }; then evidence_done=$done_at; fi
-    elif [ "$attempt" -gt 1 ] && { [ "$status" != completed ] || [ "$conclusion" != success ]; }; then
+    # A finished rerun of a dispatch that left job groups out (its release gate skipped) whose required jobs that
+    # ran all succeeded only reran what it left optional: no evidence, and no failure to hide either.
+    elif [ "$attempt" -gt 1 ] && { [ "$status" != completed ] || [ "$conclusion" != success ]; } &&
+      ! { [ "$event" = workflow_dispatch ] && [ "$status" = completed ] && [ "$gate" = skipped ] && [ -z "$odd" ] && [ -z "$pending" ]; }; then
       note="counter-evidence, attempt $attempt after a failure, $why"
     else
       note="not evidence, $why"

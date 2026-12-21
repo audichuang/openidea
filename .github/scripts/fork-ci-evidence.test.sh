@@ -180,6 +180,45 @@ check "macOS clippy step never ran in any attempt" 1
 reset; run 1 push rebase/v1 completed cancelled 1; green_but "Rust tests (macos-latest)=cancelled"; MAC_CLIPPY="" jobs 1 1 "${GB[@]}"
 check "macOS job got no runner (says did not run)" 1
 
+# Sliced legs: Linux in three slices like Windows, E2E in eight shards.
+SLICED=(); for j in "${GREEN[@]}"; do case "$j" in "Rust tests (ubuntu"* | "Rust tests (macos"* | "E2E ("*) ;; *) SLICED+=("$j") ;; esac; done
+SLICED+=("Rust tests (ubuntu-latest 1/3)=success" "Rust tests (ubuntu-latest 2/3)=success" "Rust tests (ubuntu-latest 3/3)=success"
+  "Rust tests (macos-latest)=success")
+for k in 1 2 3 4 5 6 7 8; do SLICED+=("E2E ($k/8)=success"); done
+sliced_but() { local j; GB=(); for j in "${SLICED[@]}"; do [ "${j%%=*}" = "${1%%=*}" ] || GB+=("$j"); done; GB+=("$1"); }
+reset; run 1 push develop completed success 1; jobs 1 1 "${SLICED[@]}"
+check "sliced full green run" 0
+reset; run 1 push develop completed success 1; GB=(); for j in "${SLICED[@]}"; do [ "${j%%=*}" = "Rust tests (ubuntu-latest 2/3)" ] || GB+=("$j"); done; jobs 1 1 "${GB[@]}"
+check "one Linux slice not listed" 1
+# A dispatch that leaves job groups out skips the release gate (A2): never evidence, even on develop.
+reset; run 1 workflow_dispatch develop completed success 1
+jobs 1 1 "Scope=success" "Upstream ci.yml unchanged=success" "Auto-rebase precheck scenarios=success" "Rust tests (macos-latest)=success" \
+  'Clippy (${{ matrix.os }})=skipped' "Remote server (linux musl)=skipped" "Plugins (SDK, fixtures)=skipped" "Cargo deny=skipped" \
+  "Frontend static checks=skipped" "Text catalog=skipped" 'Frontend tests (${{ matrix.shard }}/3)=skipped' 'E2E (${{ matrix.shard }}/8)=skipped' \
+  "Fork CI release gate=skipped" "Fork CI passed=success"
+check "macOS-only dispatch on develop" 1
+reset; run 1 workflow_dispatch develop completed success 1; GB=(); for j in "${SLICED[@]}"; do case "$j" in "E2E ("* | "Fork CI release gate="*) ;; *) GB+=("$j") ;; esac; done
+jobs 1 1 "${GB[@]}" 'E2E (${{ matrix.shard }}/8)=skipped' "Fork CI release gate=skipped"
+check "dispatch with only E2E left out, on develop" 1
+# A finished rerun of a narrowed dispatch whose only red is optional does not veto a full green run.
+reset; run 1 push develop completed success 1 2026-12-07T05:10:00Z; JOB_DONE=2026-12-07T07:27:00Z jobs 1 1 "${SLICED[@]}"
+run 2 workflow_dispatch develop completed failure 2 2026-12-07T06:00:00Z; GB=(); for j in "${SLICED[@]}"; do case "$j" in "E2E ("* | "Fork CI release gate="* | "Rust tests (macos-latest)="*) ;; *) GB+=("$j") ;; esac; done
+jobs 2 2 "${GB[@]}" "Rust tests (macos-latest)=failure" "Fork CI release gate=skipped"
+check "finished narrowed rerun red only on the macOS tests" 0
+reset; run 1 push develop completed success 1 2026-12-07T05:10:00Z; JOB_DONE=2026-12-07T07:27:00Z jobs 1 1 "${SLICED[@]}"
+run 2 workflow_dispatch develop in_progress "" 2 2026-12-07T06:00:00Z; jobs 2 2 "${GB[@]}" "Rust tests (macos-latest)=" "Fork CI release gate=skipped"
+check "narrowed rerun still running" 1
+reset; run 1 push develop completed success 1 2026-12-07T05:10:00Z; JOB_DONE=2026-12-07T07:27:00Z jobs 1 1 "${SLICED[@]}"
+run 2 workflow_dispatch develop completed failure 2 2026-12-07T06:00:00Z; sliced_but "Fork CI release gate=skipped"; GB0=("${GB[@]}"); GB=(); for j in "${GB0[@]}"; do [ "${j%%=*}" = "Cargo deny" ] || GB+=("$j"); done; jobs 2 2 "${GB[@]}" "Cargo deny=failure"
+check "narrowed rerun with a red required job" 1
+reset; run 1 push develop completed success 1 2026-12-07T05:10:00Z; JOB_DONE=2026-12-07T07:27:00Z jobs 1 1 "${SLICED[@]}"
+run 2 workflow_dispatch ci/x completed cancelled 2 2026-12-07T06:00:00Z; sliced_but "Fork CI release gate=skipped"; GB0=("${GB[@]}")
+SLICED_SAVE=("${SLICED[@]}"); SLICED=("${GB0[@]}")
+sliced_but "Rust tests (ubuntu-latest 2/3)=failure"; jobs 2 1 "${GB[@]}"
+sliced_but "Rust tests (ubuntu-latest 2/3)=cancelled"; jobs 2 2 "${GB[@]}"
+SLICED=("${SLICED_SAVE[@]}")
+check "narrowed rerun of a red Linux slice cancelled" 1
+
 reset
 check "no run at all" 1
 
