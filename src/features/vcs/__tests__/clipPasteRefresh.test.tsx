@@ -28,6 +28,7 @@ const preview = (id: number): ClipPastePreview => ({
   files: [file("a.ts", "create", 0)],
   commits: [],
   suggestion: null,
+  suggestionFolder: null,
   adjusted: false,
 });
 
@@ -57,6 +58,7 @@ const commitsPreview = (id: number): ClipPastePreview => ({
     },
   ],
   suggestion: null,
+  suggestionFolder: null,
   adjusted: false,
 });
 
@@ -76,6 +78,38 @@ const restored: ClipPasteResult = {
   unchanged: 0,
   corruptNonText: [],
 };
+
+describe("Paste and Restore under a suggested folder", () => {
+  beforeEach(() => vi.stubGlobal("__TAURI_INTERNALS__", {}));
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("starts Move All To from the folder the suggestion put the paste in", async () => {
+    const suggested = (adjusted: boolean): ClipPastePreview => ({
+      ...preview(adjusted ? 8 : 7),
+      suggestion: '"bbb/ddd/repo-1/" instead of "aaa/ccc/repo-1/"',
+      suggestionFolder: "bbb/ddd/repo-1",
+      adjusted,
+    });
+    const again = vi.spyOn(commands, "clipPastePreview").mockResolvedValue({ status: "ok", data: suggested(true) });
+    render(
+      <PastePreviewDialog
+        text="payload"
+        target={{ dest: "/p", repo: null }}
+        initial={suggested(false)}
+        onClose={() => {}}
+      />,
+    );
+
+    expect(screen.getByText("/p")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: /bbb\/ddd\/repo-1/ }));
+    await waitFor(() => expect(again).toHaveBeenCalledTimes(1));
+    expect(again.mock.calls[0]![3]).toBe(true);
+    await waitFor(() => expect(screen.getByText("/p/bbb/ddd/repo-1")).toBeTruthy());
+  });
+});
 
 describe("Paste and Restore after a target changed on disk", () => {
   beforeEach(() => {

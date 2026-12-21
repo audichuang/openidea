@@ -532,6 +532,7 @@ describe("paste preview rows", () => {
         files,
         commits: [],
         suggestion: null,
+        suggestionFolder: null,
         adjusted: false,
       };
       render(<PastePreviewDialog text="" target={{ dest: "/p", repo: null }} initial={preview} onClose={() => {}} />);
@@ -559,6 +560,7 @@ describe("paste preview rows", () => {
         files: [corrupt],
         commits: [],
         suggestion: null,
+        suggestionFolder: null,
         adjusted: false,
       };
       render(<PastePreviewDialog text="" target={{ dest: "/p", repo: null }} initial={preview} onClose={() => {}} />);
@@ -587,6 +589,7 @@ describe("paste preview rows", () => {
         files: [corrupt],
         commits: [],
         suggestion: null,
+        suggestionFolder: null,
         adjusted: false,
       };
       render(<PastePreviewDialog text="" target={{ dest: "/p", repo: null }} initial={preview} onClose={() => {}} />);
@@ -605,6 +608,7 @@ describe("paste preview rows", () => {
         files: [nt("create", false)],
         commits: [],
         suggestion: null,
+        suggestionFolder: null,
         adjusted: false,
       };
       render(<PastePreviewDialog text="" target={{ dest: "/p", repo: null }} initial={preview} onClose={() => {}} />);

@@ -8486,6 +8486,8 @@ export type ClipPastePreview = {
 	commits: ClipReplayCommit[],
 	/**  A restore base the files would better land under (`adjustPaths`). */
 	suggestion: string | null,
+	/**  The folder, relative to the destination, the suggestion puts the paste in: Move All To starts from it. */
+	suggestionFolder: string | null,
 	adjusted: boolean,
 };
 

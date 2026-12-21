@@ -468,7 +468,8 @@ export function PastePreviewDialog({
     if (!next) return false;
     setPreview(next);
     setRemaps(nextRemaps);
-    if (nextRemaps.size === 0) setBase("");
+    // An adjusted paste already sits in the suggestion's folder: Move All To moves it from there.
+    if (nextRemaps.size === 0) setBase(next.adjusted ? (next.suggestionFolder ?? "") : "");
     setSelectedKey(initialSelection(next.files));
     // After a refused Restore only creates still checked at the same target stay checked; the rest is chosen again.
     const checks = kept
