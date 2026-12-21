@@ -21,6 +21,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 
 const { installWindowGroups } = await import("./windowGroups");
+const { startupProjectDecided } = await import("./forkStartupProject");
 const {
   provideStartupLaunch,
   markStartupLaunchedProject,
@@ -52,10 +53,24 @@ describe("project window order", () => {
 });
 
 describe("installWindowGroups", () => {
+  it("waits for this window's startup project before restoring", async () => {
+    const dispose = installWindowGroups();
+    try {
+      // Welcome may still be reopening the last project: restoring now would reopen it elsewhere.
+      await new Promise((r) => setTimeout(r, 0));
+      expect(windowGroupRestore).not.toHaveBeenCalled();
+      startupProjectDecided();
+      await vi.waitFor(() => expect(windowGroupRestore).toHaveBeenCalledOnce());
+    } finally {
+      dispose();
+    }
+  });
+
   it("restores the last session's windows once, when the project came from the session restore", async () => {
     useProject.setState({ project: { root: "/p/last" } as never });
     const dispose = installWindowGroups();
     try {
+      startupProjectDecided();
       await startupLaunchHandled();
       await new Promise((r) => setTimeout(r, 0));
       expect(windowGroupRestore).toHaveBeenCalledOnce();
@@ -73,6 +88,7 @@ describe("installWindowGroups", () => {
     );
     const dispose = installWindowGroups();
     try {
+      startupProjectDecided();
       await startupLaunchHandled();
       await new Promise((r) => setTimeout(r, 0));
       expect(windowGroupRestore).not.toHaveBeenCalled();
@@ -81,13 +97,13 @@ describe("installWindowGroups", () => {
     }
   });
 
-  it("still restores once when a project opens later without an explicit launch", async () => {
+  // fork: restores while the window stays on welcome, once its startup project is known (FORK.md,
+  // window groups, the user's call 2026-12-13), not when a project opens later as upstream does.
+  it("restores them at startup also when the window stays on welcome", async () => {
     const dispose = installWindowGroups();
     try {
+      startupProjectDecided();
       await startupLaunchHandled();
-      await new Promise((r) => setTimeout(r, 0));
-      expect(windowGroupRestore).not.toHaveBeenCalled();
-      useProject.setState({ project: { root: "/p/opened" } as never });
       await new Promise((r) => setTimeout(r, 0));
       expect(windowGroupRestore).toHaveBeenCalledOnce();
     } finally {
