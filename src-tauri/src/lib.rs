@@ -477,10 +477,10 @@ pub fn run() {
             }
             logging::flush_before_exit();
             // Cleanup must finish before update/restart replaces this process.
+            // A downloaded Windows update installs here, after the cleanup above, on any exit.
+            #[cfg(windows)]
+            fork_update_install::install_staged(restart);
             if restart {
-                // A downloaded Windows update installs here, after the cleanup above.
-                #[cfg(windows)]
-                fork_update_install::install_staged();
                 #[cfg(target_os = "macos")]
                 relaunch::restart(&app.env());
                 #[cfg(not(target_os = "macos"))]
