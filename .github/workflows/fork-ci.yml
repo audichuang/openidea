@@ -29,7 +29,8 @@ on:
     - cron: "5 0 * * 1"
 
 concurrency:
-  group: fork-ci-${{ github.ref }}
+  # A dispatch that leaves job groups out queues apart: it must never replace a full run of its branch.
+  group: fork-ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && (!inputs.macos || !inputs.linux || !inputs.windows || !inputs.frontend || !inputs.e2e) && '-partial' || '' }}
   # Why not develop: a develop run saves the caches every PR restores; cancelling it wastes them.
   # PRs and rebase/** heads cancel their superseded run.
   cancel-in-progress: ${{ github.ref != 'refs/heads/develop' }}
@@ -105,7 +106,8 @@ jobs:
       - id: jobs
         env:
           INPUTS: ${{ toJSON(inputs) }}
-          MACOS_RUNNER: ${{ vars.FORK_MACOS_RUNNER }}
+          # Same guard as the test job's runs-on: another repo's PR never gets the self-hosted runner.
+          MACOS_RUNNER: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.FORK_MACOS_RUNNER || '' }}
           # One entry per OS; slices > 1 splits it with nextest --partition slice:k/n.
           # macOS: clippy and every test in one job on the self-hosted MacBook Pro (one job at a time, cold
           # every time, so slicing there would only queue cold builds); 2 hosted slices otherwise, where a job

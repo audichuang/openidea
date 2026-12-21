@@ -26,9 +26,12 @@ for head in $heads; do
     # Every shard k/n listed and green, n read from their names.
     awk -F'\t' '$2 ~ /^E2E \(/ { s++; if ($3 != "success") bad = 1; if (match($2, /\/[0-9]+\)$/)) n = substr($2, RSTART + 1, RLENGTH - 2) }
       END { exit !(s > 0 && !bad && n != "" && s == n) }' <<< "$jobs" || continue
-    scope=$(awk -F'\t' '$2 == "Scope" { print $1 }' <<< "$jobs")
-    [ -n "$scope" ] || continue
-    notes=$(gh api "repos/$repo/check-runs/$scope/annotations" --jq '.[].message')
+    # A rerun carries Scope over under a new job id without its annotations: read every attempt's.
+    notes=""
+    for ((a = 1; a <= attempt; a++)); do
+      scope=$(gh api "repos/$repo/actions/runs/$id/attempts/$a/jobs?per_page=100" --jq '.jobs[] | select(.name == "Scope") | .id')
+      [ -z "$scope" ] || notes+=$(gh api "repos/$repo/check-runs/$scope/annotations" --jq '.[].message')$'\n'
+    done
     if grep -qx "tree=$tree base=$before" <<< "$notes"; then
       echo "$id"; exit 0
     fi

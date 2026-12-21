@@ -61,8 +61,12 @@ setup success "tree=$tree base=$before"; check "before is all zeros" 1 000000000
 setup success "tree=$tree base=$before"; echo '{"workflow_runs": [{"id": 7, "run_attempt": 2}]}' > "$t/runs.json"
 jq '.jobs |= map(if .name == "E2E (2/5)" then .conclusion = "failure" else . end)' "$t/jobs-7-1.json" > "$t/jobs-7-2.json"
 check "latest attempt has a red shard" 1
-setup success "tree=$tree base=$before"; mv "$t/jobs-7-1.json" "$t/jobs-7-2.json"; echo '{"workflow_runs": [{"id": 8, "run_attempt": 1}, {"id": 7, "run_attempt": 2}]}' > "$t/runs.json"
+setup success "tree=$tree base=$before"; cp "$t/jobs-7-1.json" "$t/jobs-7-2.json"; echo '{"workflow_runs": [{"id": 8, "run_attempt": 1}, {"id": 7, "run_attempt": 2}]}' > "$t/runs.json"
 echo '{"jobs": [{"id": 80, "name": "Scope", "conclusion": "success"}]}' > "$t/jobs-8-1.json"
 check "an older run of the head passed (rerun green)" 0
+# A rerun's carried-over Scope has a new id and no annotations; the first attempt's still proves the tree.
+setup success "tree=$tree base=$before"; echo '{"workflow_runs": [{"id": 7, "run_attempt": 2}]}' > "$t/runs.json"
+jq '.jobs |= map(if .name == "Scope" then .id = 71 else . end)' "$t/jobs-7-1.json" > "$t/jobs-7-2.json"; echo '[]' > "$t/annotations-71.json"
+check "rerun carried Scope over without its annotations" 0
 [ "$failed" = 0 ] && echo "fork-ci-same-tree: all cases pass"
 exit "$failed"

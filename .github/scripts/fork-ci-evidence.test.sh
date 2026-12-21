@@ -204,6 +204,17 @@ check "macOS-only dispatch on develop" 1
 reset; run 1 workflow_dispatch develop completed success 1; GB=(); for j in "${SLICED[@]}"; do case "$j" in "E2E ("* | "Fork CI release gate="*) ;; *) GB+=("$j") ;; esac; done
 jobs 1 1 "${GB[@]}" 'E2E (${{ matrix.shard }}/8)=skipped' "Fork CI release gate=skipped"
 check "dispatch with only E2E left out, on develop" 1
+# A finished rerun of a narrowed dispatch whose only red is optional does not veto a full green run.
+reset; run 1 push develop completed success 1 2026-12-07T05:10:00Z; JOB_DONE=2026-12-07T07:27:00Z jobs 1 1 "${SLICED[@]}"
+run 2 workflow_dispatch develop completed failure 2 2026-12-07T06:00:00Z; GB=(); for j in "${SLICED[@]}"; do case "$j" in "E2E ("* | "Fork CI release gate="* | "Rust tests (macos-latest 2/2)="*) ;; *) GB+=("$j") ;; esac; done
+jobs 2 2 "${GB[@]}" "Rust tests (macos-latest 2/2)=failure" "Fork CI release gate=skipped"
+check "finished narrowed rerun red only on a macOS slice" 0
+reset; run 1 push develop completed success 1 2026-12-07T05:10:00Z; JOB_DONE=2026-12-07T07:27:00Z jobs 1 1 "${SLICED[@]}"
+run 2 workflow_dispatch develop in_progress "" 2 2026-12-07T06:00:00Z; jobs 2 2 "${GB[@]}" "Rust tests (macos-latest 2/2)=" "Fork CI release gate=skipped"
+check "narrowed rerun still running" 1
+reset; run 1 push develop completed success 1 2026-12-07T05:10:00Z; JOB_DONE=2026-12-07T07:27:00Z jobs 1 1 "${SLICED[@]}"
+run 2 workflow_dispatch develop completed failure 2 2026-12-07T06:00:00Z; sliced_but "Cargo deny=failure"; jobs 2 2 "${GB[@]}" "Fork CI release gate=skipped"
+check "narrowed rerun with a red required job" 1
 
 reset
 check "no run at all" 1
