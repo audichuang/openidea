@@ -116,9 +116,10 @@ while IFS=$'\t' read -r id event branch status conclusion attempt created; do
       # ISO 8601 UTC strings compare as text.
       done_at=$(awk -F'\t' '$3 != "-" && $3 > m { m = $3 } END { print m }' <<< "$req")
       if [ -n "$done_at" ] && { [ -z "$evidence_done" ] || [[ "$done_at" < "$evidence_done" ]]; }; then evidence_done=$done_at; fi
-    # A finished rerun of a dispatch that left job groups out (its release gate skipped) with no red required job
-    # only reran what it left optional: no evidence, and no failure to hide either.
-    elif [ "$attempt" -gt 1 ] && { [ "$status" != completed ] || [ "$conclusion" != success ]; } && ! { [ "$status" = completed ] && [ "$gate" = skipped ]; }; then
+    # A finished rerun of a dispatch that left job groups out (its release gate skipped) whose required jobs that
+    # ran all succeeded only reran what it left optional: no evidence, and no failure to hide either.
+    elif [ "$attempt" -gt 1 ] && { [ "$status" != completed ] || [ "$conclusion" != success ]; } &&
+      ! { [ "$event" = workflow_dispatch ] && [ "$status" = completed ] && [ "$gate" = skipped ] && [ -z "$odd" ] && [ -z "$pending" ]; }; then
       note="counter-evidence, attempt $attempt after a failure, $why"
     else
       note="not evidence, $why"

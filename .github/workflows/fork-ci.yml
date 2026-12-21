@@ -10,7 +10,8 @@ on:
     branches: [develop]
     types: [opened, synchronize, reopened]
   # A dispatch can leave job groups out (all on by default), e.g. only macOS for an upstream PR's
-  # ci/<name> branch. A run that leaves any out skips "Fork CI release gate", so it is no release evidence.
+  # ci/<name> branch. A run that leaves any out skips "Fork CI release gate", so it is no release evidence,
+  # and is refused on develop and rebase/**: in their concurrency group it could replace the full run there.
   workflow_dispatch:
     inputs:
       macos: { description: "Rust tests on macOS (with macOS clippy)", type: boolean, default: true }
@@ -29,8 +30,7 @@ on:
     - cron: "5 0 * * 1"
 
 concurrency:
-  # A dispatch that leaves job groups out queues apart: it must never replace a full run of its branch.
-  group: fork-ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && (!inputs.macos || !inputs.linux || !inputs.windows || !inputs.frontend || !inputs.e2e) && '-partial' || '' }}
+  group: fork-ci-${{ github.ref }}
   # Why not develop: a develop run saves the caches every PR restores; cancelling it wastes them.
   # PRs and rebase/** heads cancel their superseded run.
   cancel-in-progress: ${{ github.ref != 'refs/heads/develop' }}
@@ -136,6 +136,11 @@ jobs:
         run: |
           on=$(jq -c '(. // {}) as $i | {macos: ($i.macos != false), linux: ($i.linux != false), windows: ($i.windows != false),
             frontend: ($i.frontend != false), e2e: ($i.e2e != false)}' <<< "$INPUTS")
+          if jq -e 'any(.[]; . == false)' <<< "$on" >/dev/null; then
+            case "$GITHUB_REF" in refs/heads/develop | refs/heads/rebase/*)
+              echo "::error::leave job groups out only on other branches: a run here must check everything"; exit 1 ;;
+            esac
+          fi
           {
             jq -r 'to_entries[] | "\(.key)=\(.value)"' <<< "$on"
             echo "partial=$(jq 'any(.[]; . == false)' <<< "$on")"

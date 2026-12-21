@@ -215,6 +215,10 @@ check "narrowed rerun still running" 1
 reset; run 1 push develop completed success 1 2026-12-07T05:10:00Z; JOB_DONE=2026-12-07T07:27:00Z jobs 1 1 "${SLICED[@]}"
 run 2 workflow_dispatch develop completed failure 2 2026-12-07T06:00:00Z; sliced_but "Cargo deny=failure"; jobs 2 2 "${GB[@]}" "Fork CI release gate=skipped"
 check "narrowed rerun with a red required job" 1
+reset; run 1 push develop completed success 1 2026-12-07T05:10:00Z; JOB_DONE=2026-12-07T07:27:00Z jobs 1 1 "${SLICED[@]}"
+run 2 workflow_dispatch ci/x completed cancelled 2 2026-12-07T06:00:00Z; sliced_but "Rust tests (ubuntu-latest 2/3)=failure"; jobs 2 1 "${GB[@]}" "Fork CI release gate=skipped"
+sliced_but "Rust tests (ubuntu-latest 2/3)=cancelled"; jobs 2 2 "${GB[@]}" "Fork CI release gate=skipped"
+check "narrowed rerun of a red Linux slice cancelled" 1
 
 reset
 check "no run at all" 1
