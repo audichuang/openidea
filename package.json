@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "vite",
     "dev:phone": "VITE_OPENIDEA_PHONE=1 vite --config vite.phone.config.ts --port 1430 --strictPort",
-    "build": "node --max-old-space-size=4096 node_modules/typescript/bin/tsc --noEmit && vite build && node scripts/check-webkit.ts",
+    "build": "node --max-old-space-size=6144 node_modules/typescript/bin/tsc --noEmit && vite build && node scripts/check-webkit.ts",
     "build:phone": "VITE_OPENIDEA_PHONE=1 vite build --config vite.phone.config.ts --outDir dist-phone",
     "preview": "vite preview",
     "tauri": "node scripts/tauri.ts",
@@ -45,7 +45,7 @@
     "dogfood:all": "node scripts/dogfood.ts all"
   },
   "simple-git-hooks": {
-    "pre-commit": "pnpm lint-staged"
+    "pre-commit": "PATH=\"$HOME/.cargo/bin:$PWD/node_modules/.bin:$PATH\"; [ -x \"$PWD/node_modules/.bin/lint-staged\" ] || { echo \"[pre-commit] no node_modules in $PWD: run pnpm install --frozen-lockfile --ignore-scripts, then commit again (do not use --no-verify)\" >&2; exit 1; }; lint-staged"
   },
   "lint-staged": {
     "*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}": "oxlint --fix --no-error-on-unmatched-pattern",
