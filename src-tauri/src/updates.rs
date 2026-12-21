@@ -443,7 +443,7 @@ pub(crate) async fn download_update(
     mut on_version: impl FnMut(&str),
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> IdeResult<DownloadedUpdate> {
-    let updater = updater(app, source)?.ok_or_else(|| IdeError::unavailable("updates are not configured"))?;
+    let updater = updater(app, source).await?.ok_or_else(|| IdeError::unavailable("updates are not configured"))?;
     let update = cancellable(token, async {
         updater.check().await.map_err(|error| IdeError::unavailable(ide_http::client::describe(&error)))
     })
@@ -461,7 +461,8 @@ pub(crate) async fn download_update(
     if let Err(error) = cleanup_stale_cache_files(&path).await {
         tracing::warn!(%error, "cannot clean obsolete update downloads");
     }
-    let client = ide_http::client::shared()?;
+    // fork: the download takes the proxy route its check took (Windows PAC / WPAD).
+    let client = crate::fork_updater::download_client(&update)?;
     for attempt in 0..3 {
         let outcome =
             cancellable(token, download::fetch(&client, update.download_url.as_str(), &path, &mut progress)).await?;
@@ -671,7 +672,8 @@ async fn run_detached_install(app: AppHandle, id: u64, source: UpdateSource, req
                 if installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) {
                     return install_rpm(&bytes);
                 }
-                update.install(bytes).map_err(|e| {
+                // fork: Windows installs at the end of the restart's quit flow.
+                crate::fork_update_install::install(&update, bytes).map_err(|e| {
                     tracing::error!(target = %update.target, error = %e, "update install failed");
                     IdeError::internal(e.to_string())
                 })
