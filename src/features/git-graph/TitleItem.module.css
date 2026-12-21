@@ -4,10 +4,12 @@
   border-radius: 6px;
 }
 
-/* Upstream's toolbar gaps (l0ng-ai/openidea#7829) leave no room for this extra button this narrow;
-   Git Graph stays reachable from Search Everywhere. */
-@media (max-width: 480px) {
-  .titleButton {
+/* Upstream sizes its toolbar labels for its own items (l0ng-ai/openidea#7829): at 868px this button and
+   its gap (40px) capped every label at 27px, clipping a 29px branch name, and below about 720px its
+   squeezed wrapper let it paint over the run widget (#813). Hide the wrapper, not the button: a
+   non-empty wrapper keeps its 10px gap. Git Graph stays reachable from Search Everywhere. */
+@media (max-width: 900px) {
+  :global([data-title-item]):has(> .titleButton) {
     display: none;
   }
 }
