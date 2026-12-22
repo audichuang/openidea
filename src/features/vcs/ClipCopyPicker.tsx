@@ -2,8 +2,8 @@
  * ClipCode copy picker: before a folder (or several paths) is copied, the tree of what the copy would take,
  * with folder sizes and an estimated token total; caches and ignored paths start unticked.
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { ClipCopySource, ClipScanNode } from "@/bindings";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { ClipCopySource, ClipScanNode, RequestId } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { call, commands, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
 import { Button, Checkbox, Dialog, ProgressBar, SearchField, SegmentedControl, Tree } from "@/ui";
@@ -144,21 +144,40 @@ export function openCommitPicker(
 }
 
 const NO_PATHS: string[] = [];
+/** Up to this many files a copy of commits opens with every folder open; more would hide the overview. */
+const OPEN_ALL = 50;
 const filesSource = (paths: string[]): ClipCopySource => ({ kind: "files", paths });
 
 function CompressionPreview({ paths, sourceOf }: { paths: string[]; sourceOf: (paths: string[]) => ClipCopySource }) {
   const [running, setRunning] = useState(false);
   const [dense, setDense] = useState(false);
   const [estimate, setEstimate] = useState<{ paths: string[]; text: string }>();
+  const pending = useRef<{ request: RequestId; stop: AbortController } | null>(null);
+  // Closing the picker stops an estimate: its Git processes and encoder would slow the copy down.
+  useEffect(
+    () => () => {
+      if (!pending.current) return;
+      pending.current.stop.abort();
+      void commands.cancelRequest(pending.current.request).catch(() => {});
+    },
+    [],
+  );
   const measure = async () => {
     setRunning(true);
+    const request = nextRequestId();
+    const stop = new AbortController();
+    pending.current = { request, stop };
     try {
-      const result = await call(commands.clipCopy(nextRequestId(), sourceOf(paths), "include"));
-      const text = result.files ? await compressionSummary(result.text, dense) : tx("Nothing to copy");
+      const result = await call(commands.clipCopy(request, sourceOf(paths), "include"));
+      if (stop.signal.aborted) return;
+      const text = result.files
+        ? await compressionSummary(result.text, dense, { signal: stop.signal })
+        : tx("Nothing to copy");
       setEstimate({ paths, text });
     } catch {
       setEstimate({ paths, text: tx("Compression estimate unavailable") });
     } finally {
+      pending.current = null;
       setRunning(false);
     }
   };
@@ -212,7 +231,9 @@ function CopyPickerDialog({
   const [folder, setFolder] = useState<string | null>(null);
   const [view, setView] = useState<View>("tree");
   const [bySize, setBySize] = useState(false);
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(scanned ? openFolders([scanned]) : paths));
+  const [expanded, setExpanded] = useState<Set<string>>(
+    () => new Set(scanned ? (scanned.files <= OPEN_ALL ? openFolders([scanned]) : [scanned.path]) : paths),
+  );
 
   useEffect(() => {
     if (scanned) return;

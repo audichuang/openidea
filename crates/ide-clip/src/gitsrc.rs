@@ -123,8 +123,24 @@ thread_local! {
     static VERSION_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// `git` as `PATH` finds it. By bare name, macOS tries to start a process in every `PATH` folder before the
+/// right one: with an app's 56 folders that was two thirds of a small copy.
+fn git_program() -> PathBuf {
+    #[cfg(unix)]
+    if let Some(path) = std::env::var_os("PATH") {
+        use std::os::unix::fs::PermissionsExt;
+        let runnable = |p: &PathBuf| {
+            p.is_absolute() && std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        };
+        if let Some(found) = std::env::split_paths(&path).map(|dir| dir.join("git")).find(runnable) {
+            return found;
+        }
+    }
+    PathBuf::from("git")
+}
+
 fn git_command() -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(git_program());
     // Byte-stable output, and never block on a credential prompt.
     // CREATE_NO_WINDOW is set by the runner (command-group owns the flags).
     cmd.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0");

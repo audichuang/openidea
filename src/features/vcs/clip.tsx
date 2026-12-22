@@ -148,7 +148,7 @@ async function preparing<T>(title: string, start: (request: RequestId) => Promis
 const AUTO_KANZI_MAX = 8 * 1024 * 1024;
 let latestCopy = 0;
 async function reportCompression(text: string, id: number) {
-  const body = await compressionSummary(text, false, AUTO_KANZI_MAX);
+  const body = await compressionSummary(text, false, { kanziMax: AUTO_KANZI_MAX });
   if (id !== latestCopy) return;
   notifications().notify({
     group: "clipcode",

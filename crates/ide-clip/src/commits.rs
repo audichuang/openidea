@@ -516,7 +516,9 @@ pub fn changed_blobs(
     let mut add = |raw: &[u8]| -> Result<(), CommitError> {
         let mut records = RawZ::new(raw);
         while let Some(e) = records.next_entry()? {
-            let blob = (e.status != b'D' && !is_special_mode(&e.new_mode)).then_some(e.new_oid);
+            // A name that is not UTF-8 is named in the payload without its content.
+            let carried = e.status != b'D' && !is_special_mode(&e.new_mode) && std::str::from_utf8(&e.path).is_ok();
+            let blob = carried.then_some(e.new_oid);
             found.push((lossy(&e.path), blob));
         }
         Ok(())

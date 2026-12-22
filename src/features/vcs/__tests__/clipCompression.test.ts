@@ -29,7 +29,7 @@ it("leaves the slow encoder out above the caller's limit", async () => {
     data: [4194304, 1572864, 2097152],
   });
   vi.mocked(kanziSize).mockClear();
-  expect(await compressionSummary("large", false, 1024 * 1024)).toContain("Brotli");
+  expect(await compressionSummary("large", false, { kanziMax: 1024 * 1024 })).toContain("Brotli");
   expect(kanziSize).not.toHaveBeenCalled();
 });
 

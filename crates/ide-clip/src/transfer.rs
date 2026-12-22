@@ -1993,6 +1993,17 @@ fn finish_reader<T>(blobs: &mut BlobReader, outcome: Result<T, TransferError>) -
     }
 }
 
+impl ExportSelection {
+    /// The items a copy of this selection takes: those its filter rules let through.
+    pub fn into_filtered_items(mut self, settings: &Settings) -> Vec<ExportItem> {
+        let primary = self.primary_root.clone().or_else(|| self.roots.first().cloned());
+        let anchor = anchor_resolver(&self);
+        let items = std::mem::take(&mut self.items);
+        let passes = |i: &ExportItem| item_passes_filters(&self, settings, primary.as_ref(), anchor.as_ref(), i);
+        items.into_iter().filter(passes).collect()
+    }
+}
+
 /// Whether the copy's filter rules let `item` through.
 fn item_passes_filters(
     selection: &ExportSelection,

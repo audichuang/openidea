@@ -12,13 +12,13 @@ js() { node "$B" "$PORT" "${LABEL:-project-1}" "$1" 2>/dev/null | tail -1; }
 js "
 window.__clipTime = null;
 (async () => {
-  const { call, commands } = await import('/src/platform/ipc.ts');
+  const { call, commands, nextRequestId } = await import('/src/platform/ipc.ts');
   const source = { kind: 'files', paths: $PATHS };
   const sha = async (t) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))).slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('');
   const t0 = performance.now();
-  const ex = await call(commands.clipCopy(source, 'exclude'));
+  const ex = await call(commands.clipCopy(nextRequestId(), source, 'exclude'));
   const t1 = performance.now();
-  const inc = await call(commands.clipCopy(source, 'include'));
+  const inc = await call(commands.clipCopy(nextRequestId(), source, 'include'));
   const t2 = performance.now();
   window.__clipTime = { files: ex.files, incFiles: inc.files, nonText: ex.nonText.count,
     exclude: (t1 - t0) / 1000, include: (t2 - t1) / 1000,

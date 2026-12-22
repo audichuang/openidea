@@ -38,6 +38,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -70,6 +71,19 @@ it("copies nothing when the picker is cancelled", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(await done).toBe(false);
   expect(copied).not.toHaveBeenCalled();
+});
+
+it("stops a compression estimate when the picker closes", async () => {
+  // The estimate is offered in the desktop app only.
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  vi.mocked(commands.clipCopy).mockReturnValue(new Promise(() => {}));
+  const cancel = vi.spyOn(commands, "cancelRequest").mockResolvedValue(null as never);
+  scan(two());
+  const done = copyCommitsPicked(source);
+  fireEvent.click(await screen.findByRole("button", { name: "Estimate compression" }));
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await done;
+  expect(cancel).toHaveBeenCalledWith(vi.mocked(commands.clipCopy).mock.calls[0]![0]);
 });
 
 it("copies one file at once, and opens nothing for a refused selection", async () => {
