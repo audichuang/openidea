@@ -1,7 +1,7 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::gitrun::RunOptions;
-use crate::gitsrc::{self, Git, GitSource};
+use crate::gitsrc::{self, ChangedPathEntry, Git, GitSource};
 use crate::transfer::{CanonicalRootId, ExportItem, SourceKind, TransferError};
 
 /// Changes discovered in a Git repository for transfer planning.
@@ -42,6 +42,31 @@ fn strip_offset(path: &str, offset: &Path) -> Option<String> {
     }
 }
 
+/// Where `root` sits below the repository top level.
+fn root_offset(root: &CanonicalRootId, git: &Git) -> Result<PathBuf, TransferError> {
+    let unknown = || TransferError::UnknownRoot(root.path().to_path_buf());
+    let git_root = dunce::canonicalize(git.root()).map_err(|_| unknown())?;
+    let root_path = dunce::canonicalize(root.path()).map_err(|_| unknown())?;
+    root_path.strip_prefix(&git_root).map(Path::to_path_buf).map_err(|_| unknown())
+}
+
+/// [`changed_items`] of each commit in `revs`, in order, read in one batch.
+pub fn changed_items_of_commits(
+    root: &CanonicalRootId,
+    git: &Git,
+    revs: &[String],
+    opts: &RunOptions,
+) -> Result<Vec<ChangedItems>, TransferError> {
+    let offset = root_offset(root, git)?;
+    if let Some(listed) = gitsrc::list_commits_changes(git, revs, opts)? {
+        return Ok(listed
+            .into_iter()
+            .map(|(rev, changes, non_utf8)| to_items(root, &offset, SourceKind::Commit { rev }, changes, non_utf8))
+            .collect());
+    }
+    revs.iter().map(|rev| changed_items(root, git, &GitSource::Commit(rev.clone()), opts)).collect()
+}
+
 /// Lists changed files in `gitsrc` order, converting them to transfer [`ExportItem`]s.
 pub fn changed_items(
     root: &CanonicalRootId,
@@ -49,15 +74,8 @@ pub fn changed_items(
     source: &GitSource,
     opts: &RunOptions,
 ) -> Result<ChangedItems, TransferError> {
-    let git_root =
-        dunce::canonicalize(git.root()).map_err(|_| TransferError::UnknownRoot(root.path().to_path_buf()))?;
-    let root_path =
-        dunce::canonicalize(root.path()).map_err(|_| TransferError::UnknownRoot(root.path().to_path_buf()))?;
-    let offset =
-        root_path.strip_prefix(&git_root).map_err(|_| TransferError::UnknownRoot(root.path().to_path_buf()))?;
-
+    let offset = root_offset(root, git)?;
     let (changes, non_utf8_paths) = gitsrc::list_changes_named_with(git, source, opts)?;
-    let skipped_non_utf8 = non_utf8_paths.len();
     let kind = match source {
         GitSource::Working => SourceKind::Working,
         GitSource::Staged => SourceKind::Staged,
@@ -71,7 +89,17 @@ pub fn changed_items(
             SourceKind::Range { base, tip }
         }
     };
+    Ok(to_items(root, &offset, kind, changes, non_utf8_paths))
+}
 
+fn to_items(
+    root: &CanonicalRootId,
+    offset: &Path,
+    kind: SourceKind,
+    changes: Vec<ChangedPathEntry>,
+    non_utf8_paths: Vec<String>,
+) -> ChangedItems {
+    let skipped_non_utf8 = non_utf8_paths.len();
     let mut items = Vec::new();
     let mut gitlinks = Vec::new();
     let mut out_of_scope = Vec::new();
@@ -95,5 +123,5 @@ pub fn changed_items(
         }
     }
 
-    Ok(ChangedItems { items, skipped_non_utf8, non_utf8_paths, gitlinks, out_of_scope, renamed_from })
+    ChangedItems { items, skipped_non_utf8, non_utf8_paths, gitlinks, out_of_scope, renamed_from }
 }

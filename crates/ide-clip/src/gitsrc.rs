@@ -937,7 +937,12 @@ pub fn list_changes_named_with(
     opts: &RunOptions,
 ) -> Result<(Vec<ChangedPathEntry>, Vec<String>), GitError> {
     let (changes, skipped) = collect_changes(git, source, opts)?;
-    let entries = changes
+    already_cancelled(opts, "list changes")?;
+    Ok((path_entries(changes), skipped))
+}
+
+fn path_entries(changes: Vec<Change>) -> Vec<ChangedPathEntry> {
+    changes
         .into_iter()
         .map(|c| ChangedPathEntry {
             path: c.path,
@@ -945,9 +950,34 @@ pub fn list_changes_named_with(
             gitlink: c.gitlink,
             renamed_from: c.renamed_from,
         })
-        .collect();
+        .collect()
+}
+
+/// A commit's full id, its changes and the lossy names of its non-UTF-8 paths.
+pub(crate) type CommitChanges = (String, Vec<ChangedPathEntry>, Vec<String>);
+
+/// [`list_changes_named_with`] of [`GitSource::Commit`] for each of `revs`, read in one batch.
+/// `None` when the batch cannot answer; ask per commit then.
+pub(crate) fn list_commits_changes(
+    git: &Git,
+    revs: &[String],
+    opts: &RunOptions,
+) -> Result<Option<Vec<CommitChanges>>, GitError> {
     already_cancelled(opts, "list changes")?;
-    Ok((entries, skipped))
+    let mut listed = Vec::with_capacity(revs.len());
+    let complete = crate::commit_batch::for_each_parent_diffs(git, revs, opts, |sha, diffs| {
+        let (mut changes, mut skipped) = (Vec::new(), Vec::new());
+        for raw in diffs {
+            union_into(&mut changes, parse_raw_z(raw)?, &mut skipped);
+        }
+        listed.push((sha.to_string(), path_entries(changes), skipped));
+        Ok(())
+    })?;
+    if !complete {
+        return Ok(None);
+    }
+    already_cancelled(opts, "list changes")?;
+    Ok(Some(listed))
 }
 
 /// Changed paths for the browser, including files whose content cannot be

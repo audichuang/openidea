@@ -14,9 +14,9 @@ use ide_clip::restore::{
 };
 use ide_clip::settings::{NonTextMode, Settings};
 use ide_clip::transfer::{
-    self, CLIPBOARD_PAYLOAD_MAX, CanonicalRootId, CommitReplayPreview, ExportItem, ExportSelection, ImportMapping,
-    SKIPPED_PATHS_SHOWN, TransferError, TransferImportPlan, WalkRefusals, changed_items, copy_selection_detailed,
-    selection_from_paths_or_refused,
+    self, CLIPBOARD_PAYLOAD_MAX, CanonicalRootId, ChangedItems, CommitReplayPreview, ExportItem, ExportSelection,
+    ImportMapping, SKIPPED_PATHS_SHOWN, TransferError, TransferImportPlan, WalkRefusals, changed_items,
+    changed_items_of_commits, copy_selection_detailed, selection_from_paths_or_refused,
 };
 use ide_command::command;
 use ide_core::{IdeError, IdeResult};
@@ -270,36 +270,30 @@ struct GitItems {
 
 /// The labelled changes of `source` in each repository of `paths` (or `repo`), narrowed to `paths`.
 fn git_items(repos: &[(PathBuf, Vec<PathBuf>)], source: impl Fn() -> GitSource) -> IdeResult<GitItems> {
-    let (found, _) = git_items_with_renames(repos, source)?;
-    Ok(found)
-}
-
-/// [`git_items`], plus the source paths of the renames (repo-relative, unfiltered by `paths`).
-fn git_items_with_renames(
-    repos: &[(PathBuf, Vec<PathBuf>)],
-    source: impl Fn() -> GitSource,
-) -> IdeResult<(GitItems, Vec<String>)> {
     let opts = RunOptions::default();
-    let mut items = Vec::new();
-    let mut renamed_from = Vec::new();
-    let mut non_utf8 = Vec::new();
+    let mut found = GitItems { items: Vec::new(), non_utf8: Vec::new() };
     for (root, paths) in repos {
         let git = Git::open(root).map_err(err)?;
         let id = CanonicalRootId::new(git.root()).map_err(err)?;
         let changed = changed_items(&id, &git, &source(), &opts).map_err(err)?;
-        renamed_from.extend(changed.renamed_from);
-        let wanted = rel_set(git.root(), paths);
-        let selected = |rel: &str| {
-            // "" is the repository itself (its root was selected).
-            paths.is_empty()
-                || wanted.contains("")
-                || wanted.iter().any(|w| rel == w || rel.starts_with(&format!("{w}/")))
-        };
-        non_utf8
-            .extend(changed.non_utf8_paths.into_iter().filter(|p| selected(p)).map(|p| (id.path().to_path_buf(), p)));
-        items.extend(changed.items.into_iter().filter(|i| selected(&i.relative_path)));
+        let narrowed = narrow(&id, changed, &rel_set(git.root(), paths), paths.is_empty());
+        found.items.extend(narrowed.items);
+        found.non_utf8.extend(narrowed.non_utf8);
     }
-    Ok((GitItems { items, non_utf8 }, renamed_from))
+    Ok(found)
+}
+
+/// The part of `changed` inside the `wanted` paths (repo-relative), or all of it.
+fn narrow(id: &CanonicalRootId, changed: ChangedItems, wanted: &BTreeSet<String>, all: bool) -> GitItems {
+    let selected = |rel: &str| {
+        // "" is the repository itself (its root was selected).
+        all || wanted.contains("") || wanted.iter().any(|w| rel == w || rel.starts_with(&format!("{w}/")))
+    };
+    let non_utf8 = changed.non_utf8_paths.into_iter().filter(|p| selected(p));
+    GitItems {
+        non_utf8: non_utf8.map(|p| (id.path().to_path_buf(), p)).collect(),
+        items: changed.items.into_iter().filter(|i| selected(&i.relative_path)).collect(),
+    }
 }
 
 /// A Git copy (changes, a commit, a range, a commit list) of `found`. A changed path whose name a header cannot
@@ -767,10 +761,14 @@ pub fn copy_in_with(
             let mut picked = GitItems { items: Vec::new(), non_utf8: Vec::new() };
             // Paths a newer selected commit renamed away: they no longer exist there.
             let mut renamed_away: HashSet<String> = HashSet::new();
+            let mut taken: HashSet<String> = HashSet::new();
+            let git = Git::open(&root).map_err(err)?;
+            let id = CanonicalRootId::new(git.root()).map_err(err)?;
+            let wanted = rel_set(git.root(), &paths);
             // Newest first: a path keeps the item of the newest selected commit touching it.
-            for rev in &revs {
-                let (found, renamed_from) =
-                    git_items_with_renames(&[(root.clone(), paths.clone())], || GitSource::Commit(rev.clone()))?;
+            for mut changed in changed_items_of_commits(&id, &git, &revs, &opts).map_err(err)? {
+                let renamed_from = std::mem::take(&mut changed.renamed_from);
+                let found = narrow(&id, changed, &wanted, no_filter);
                 for name in found.non_utf8 {
                     if !picked.non_utf8.contains(&name) {
                         picked.non_utf8.push(name);
@@ -780,7 +778,7 @@ pub fn copy_in_with(
                     if renamed_away.contains(&item.relative_path) {
                         continue;
                     }
-                    if !picked.items.iter().any(|i| i.relative_path == item.relative_path) {
+                    if taken.insert(item.relative_path.clone()) {
                         picked.items.push(item);
                     }
                 }
