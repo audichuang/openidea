@@ -71,6 +71,7 @@ describe("Git Log commit actions", () => {
       "vcs.log.copyCommitMessage",
       "clip.copyCommitFiles",
       "clip.copyCommits",
+      "clip.copyCommitsLog",
       "vcs.log.createPatch",
       "vcs.log.cherryPick",
       "-",
@@ -204,6 +205,7 @@ describe("Git Log commit actions", () => {
       // The fork's ClipCode copies follow Copy Revision (c3389966e).
       "clip.copyCommitFiles",
       "clip.copyCommits",
+      "clip.copyCommitsLog",
       "vcs.log.createPatch",
       "vcs.log.cherryPick",
       "-",
@@ -237,6 +239,7 @@ describe("Git Log commit actions", () => {
       "vcs.log.copyCommitMessage",
       "clip.copyCommitFiles",
       "clip.copyCommits",
+      "clip.copyCommitsLog",
       "vcs.log.createPatch",
       "vcs.log.cherryPick",
       "vcs.log.compareVersions",

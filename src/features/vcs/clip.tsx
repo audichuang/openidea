@@ -30,7 +30,8 @@ import { logOptions } from "./logOptions";
 import { useGitLog } from "./logStore";
 import { commitRepo } from "./multiRoot";
 import { commitsArg } from "./historyActions";
-import { saveAll } from "./ops";
+import { runOp, saveAll } from "./ops";
+import { loadLogDetails } from "./logDetails";
 import { refreshNow, useVcs } from "./store";
 import { compressionSummary } from "./clipCompression";
 import { ClipPastePane } from "./ClipPastePane";
@@ -270,6 +271,33 @@ export function commitFilesSource(cs: readonly Commit[], paths: string[] = []): 
 export function commitsSource(cs: readonly Commit[]): ClipCopySource | null {
   if (!cs.length) return null;
   return { kind: "commits", repo: repoOf(cs[0]!), tip: cs[0]!.id, selected: cs.map((c) => c.id) };
+}
+
+/**
+ * Copy Log and Diff: the selection (newest first) as `git log -p`-style text, oldest first, each
+ * commit against its first parent. Plain text for reading, not a ClipCode payload: the header must
+ * not start with "From <sha> ", which paste takes for a branch series.
+ */
+export async function copyCommitsLog(cs: readonly Commit[]) {
+  if (!cs.length) return;
+  await runOp(
+    tx("Copy log and diff"),
+    async () => {
+      const blocks = await Promise.all(
+        [...cs].reverse().map(async (c) => {
+          const [message, diff] = await Promise.all([
+            c.messageTruncated ? loadLogDetails(c).then((d) => d.message) : c.message,
+            call(commands.vcsCreatePatch(repoOf(c), { from: "commits", commits: [c.id], reverse: false }, null)),
+          ]);
+          const date = c.timeMs == null ? "" : new Date(c.timeMs).toISOString();
+          const body = message.trimEnd().replace(/^(?=.)/gm, "    ");
+          return `commit ${c.id}\nAuthor: ${c.author} <${c.email}>\nDate:   ${date}\n\n${body}\n\n${diff}`;
+        }),
+      );
+      await copyText(blocks.join("\n"));
+    },
+    { success: "Log and diff copied to the clipboard", refresh: false },
+  );
 }
 
 /** The Git Log changes browser's files (their commit selection given), as Copy Full Source. */
@@ -948,6 +976,15 @@ export function registerClipActions(): () => void {
         const source = commitsSource(commitsArg(arg));
         if (source) void copyClip(source);
       },
+    },
+    {
+      id: "clip.copyCommitsLog",
+      title: "Copy Log and Diff",
+      category: "Git",
+      icon: "copy",
+      description: "Copy the selected commits' messages and diffs as text",
+      when: VCS,
+      run: ({ arg }) => void copyCommitsLog(commitsArg(arg)),
     },
     {
       id: "clip.copyBranchSeries",

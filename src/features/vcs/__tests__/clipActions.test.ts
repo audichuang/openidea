@@ -34,6 +34,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       clipCopy: (source: unknown) => ({ source }),
+      vcsCreatePatch: (repo: unknown, patch: { commits: string[] }) => ({ repo, patchOf: patch.commits }),
       clipPastePreview: (...preview: unknown[]) => ({ preview }),
       fsEntryKind: (entryKind: string) => ({ entryKind }),
     },
@@ -43,7 +44,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { menuGroupItems } from "@/workbench/contributions";
-import { copyClip, registerClipActions } from "../clip";
+import { copyClip, copyCommitsLog, registerClipActions } from "../clip";
 import { useVcs } from "../store";
 
 it("keeps file actions available when Git is disabled, even with a repository still selected", () => {
@@ -58,6 +59,7 @@ it("keeps file actions available when Git is disabled, even with a repository st
       "clip.copyCommitFiles",
       "clip.copyLogChanges",
       "clip.copyCommits",
+      "clip.copyCommitsLog",
       "clip.copyBranchSeries",
       "clip.copyBranchSeriesFull",
     ]) {
@@ -65,6 +67,22 @@ it("keeps file actions available when Git is disabled, even with a repository st
     }
   } finally {
     unregister();
+  }
+});
+
+it("copies the selected commits oldest first as log headers, messages and diffs", async () => {
+  vi.clearAllMocks();
+  call.mockImplementation(async (p: { patchOf: string[] }) => `diff of ${p.patchOf.join()}\n`);
+  const commit = (id: string, message: string) =>
+    ({ id, author: "Ann", email: "ann@example.com", timeMs: 0, message, messageTruncated: false, repo: "/r" }) as never;
+  await copyCommitsLog([commit("b2", "second"), commit("a1", "first\n\nbody\n")]);
+  {
+    expect(copyText.mock.calls[0]![0]).toBe(
+      "commit a1\nAuthor: Ann <ann@example.com>\nDate:   1970-01-01T00:00:00.000Z\n\n    first\n\n    body\n\ndiff of a1\n" +
+        "\ncommit b2\nAuthor: Ann <ann@example.com>\nDate:   1970-01-01T00:00:00.000Z\n\n    second\n\ndiff of b2\n",
+    );
+    // Paste takes text starting "From <sha> " for a branch series.
+    expect(copyText.mock.calls[0]![0].startsWith("From ")).toBe(false);
   }
 });
 

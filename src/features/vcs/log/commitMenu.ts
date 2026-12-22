@@ -107,6 +107,7 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     { kind: "action", action: "vcs.log.copyCommitMessage", arg: many ? selection : c },
     { kind: "action", action: "clip.copyCommitFiles", arg: many ? selection : c },
     { kind: "action", action: "clip.copyCommits", arg: many ? selection : c },
+    { kind: "action", action: "clip.copyCommitsLog", arg: many ? selection : c },
     { kind: "action", action: "vcs.log.createPatch", arg: many ? selection : c, icon: "patch" },
     {
       kind: "action",
