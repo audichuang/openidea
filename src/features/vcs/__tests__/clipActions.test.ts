@@ -34,7 +34,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       clipCopy: (source: unknown) => ({ source }),
-      vcsCreatePatch: (repo: unknown, patch: { commits: string[] }) => ({ repo, patchOf: patch.commits }),
+      clipCopyCommitsLog: (...log: unknown[]) => ({ log }),
       clipPastePreview: (...preview: unknown[]) => ({ preview }),
       fsEntryKind: (entryKind: string) => ({ entryKind }),
     },
@@ -70,20 +70,12 @@ it("keeps file actions available when Git is disabled, even with a repository st
   }
 });
 
-it("copies the selected commits oldest first as log headers, messages and diffs", async () => {
+it("copies the selected commits oldest first, one git show per repository", async () => {
   vi.clearAllMocks();
-  call.mockImplementation(async (p: { patchOf: string[] }) => `diff of ${p.patchOf.join()}\n`);
-  const commit = (id: string, message: string) =>
-    ({ id, author: "Ann", email: "ann@example.com", timeMs: 0, message, messageTruncated: false, repo: "/r" }) as never;
-  await copyCommitsLog([commit("b2", "second"), commit("a1", "first\n\nbody\n")]);
-  {
-    expect(copyText.mock.calls[0]![0]).toBe(
-      "commit a1\nAuthor: Ann <ann@example.com>\nDate:   1970-01-01T00:00:00.000Z\n\n    first\n\n    body\n\ndiff of a1\n" +
-        "\ncommit b2\nAuthor: Ann <ann@example.com>\nDate:   1970-01-01T00:00:00.000Z\n\n    second\n\ndiff of b2\n",
-    );
-    // Paste takes text starting "From <sha> " for a branch series.
-    expect(copyText.mock.calls[0]![0].startsWith("From ")).toBe(false);
-  }
+  call.mockImplementation(async (p: { log: [string, string[]] }) => `show ${p.log[0]} ${p.log[1].join()}\n`);
+  const commit = (id: string, repo: string) => ({ id, repo }) as never;
+  await copyCommitsLog([commit("c3", "/r"), commit("x1", "/other"), commit("a1", "/r")]);
+  expect(copyText.mock.calls[0]![0]).toBe("show /r a1,c3\n\nshow /other x1\n");
 });
 
 describe("ClipCode: Copy to Clipboard without an argument", () => {
