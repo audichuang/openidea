@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::blob::{BlobRead, BlobReader, DeletedContent};
+use crate::commit_batch;
 use crate::commits::{self, CommitError, CommitExport, CommitNonTextOptions, CommitsPayload};
 use crate::filter;
 use crate::format::{self, BorrowedPayloadOptions, ChangeType, ParsedEntry, PayloadFile};
@@ -43,7 +44,7 @@ mod changes;
 mod select;
 
 pub use crate::commits::ReplayPreviewUnavailable;
-pub use changes::{ChangedItems, changed_items};
+pub use changes::{ChangedItems, changed_items, changed_items_of_commits};
 pub use select::{
     CopyOutcome, CopyReport, FolderExpansion, PathSelection, RefusedPaths, WalkRefusals, copy_selection,
     copy_selection_detailed, expand_folder_items, expand_folder_items_in_input_order, is_dir_symlink,
@@ -2183,6 +2184,17 @@ fn plan_export_once(
     // Frozen commit -> its parents, where deleted files are read.
     // Resolved before any cat-file session so this thread does not nest Git.
     let mut parents: HashMap<String, Vec<String>> = HashMap::new();
+    let mut resolved: HashMap<&CanonicalRootId, HashMap<String, String>> = HashMap::new();
+    for (root, git) in &gits {
+        let revs = selection.items.iter().filter(|item| &item.root == root).filter_map(|item| match &item.source {
+            SourceKind::Commit { rev } => Some(rev.as_str()),
+            _ => None,
+        });
+        let known = commit_batch::resolve_commits(git, revs, opts)?;
+        let oids: Vec<String> = known.values().cloned().collect::<HashSet<_>>().into_iter().collect();
+        parents.extend(commit_batch::parents(git, &oids, opts)?);
+        resolved.insert(root, known);
+    }
     for item in &selection.items {
         match &item.source {
             SourceKind::Commit { rev } => {
@@ -2191,8 +2203,13 @@ fn plan_export_once(
                     let git = gits
                         .get(&item.root)
                         .ok_or_else(|| TransferError::UnknownRoot(item.root.path().to_path_buf()))?;
-                    let oid = git.resolve_commit_with(rev, opts)?;
-                    parents.insert(oid.clone(), git.parents_with(&oid, opts)?);
+                    let oid = match resolved.get(&item.root).and_then(|known| known.get(rev)) {
+                        Some(oid) => oid.clone(),
+                        None => git.resolve_commit_with(rev, opts)?,
+                    };
+                    if !parents.contains_key(&oid) {
+                        parents.insert(oid.clone(), git.parents_with(&oid, opts)?);
+                    }
                     e.insert(oid);
                 }
             }
@@ -3406,7 +3423,8 @@ pub fn plan_commit_export_exact_with_non_text(
 /// First-parent chain of `selected` ending at `tip`, oldest first.
 ///
 /// Each selected entry is resolved with `opts` and is not resolved again on
-/// the parent walk. A repeated `tip` string is resolved once. The retained
+/// the parent walk. Full ids are resolved and walked in one batch each; what
+/// a batch cannot answer is asked per commit. A repeated `tip` string is resolved once. The retained
 /// OID set is not reserved to `selected.len()`.
 fn select_exact_chain(
     git: &Git,
@@ -3426,11 +3444,17 @@ fn select_exact_chain(
         }
     }
 
+    let known = commit_batch::resolve_commits(git, selected.iter().map(String::as_str).chain([tip]), opts)?;
     let mut wanted = HashSet::new();
     let mut resolved_tip: Option<String> = None;
     for sha in selected {
         cancelled_err(opts, "select-commits")?;
-        let oid = if sha == tip {
+        let oid = if let Some(oid) = known.get(sha) {
+            if sha == tip {
+                resolved_tip = Some(oid.clone());
+            }
+            oid.clone()
+        } else if sha == tip {
             if let Some(oid) = resolved_tip.clone() {
                 oid
             } else {
@@ -3466,13 +3490,24 @@ fn select_exact_chain(
         });
     }
 
+    // One more than selected: a gap is reported with the parent of the commit it stops at.
+    let parents = match wanted.len() {
+        1 => HashMap::new(),
+        count => commit_batch::chain_parents(git, &tip_oid, count + 1, opts)?,
+    };
+    let first_parent = |oid: &str| -> Result<Option<String>, GitError> {
+        match parents.get(oid) {
+            Some(found) => Ok(found.first().cloned()),
+            None => Ok(git.parents_with(oid, opts)?.into_iter().next()),
+        }
+    };
     let mut chain = Vec::new();
     let mut cursor = tip_oid.clone();
     loop {
         cancelled_err(opts, "select-commits")?;
         if !wanted.remove(&cursor) {
             cancelled_err(opts, "select-commits")?;
-            let parent = git.parents_with(&cursor, opts)?.into_iter().next();
+            let parent = first_parent(&cursor)?;
             return Err(TransferError::DiscontinuousCommits {
                 base: wanted.iter().next().cloned().unwrap_or_default(),
                 tip: tip_oid,
@@ -3485,7 +3520,7 @@ fn select_exact_chain(
             break;
         }
         cancelled_err(opts, "select-commits")?;
-        match git.parents_with(&cursor, opts)?.into_iter().next() {
+        match first_parent(&cursor)? {
             Some(parent) => cursor = parent,
             None => {
                 return Err(TransferError::DiscontinuousCommits {

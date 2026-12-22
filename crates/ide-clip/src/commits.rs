@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::blob::{BlobRead, BlobReader, NotText};
+use crate::commit_batch::{self, CommitBatch};
 use crate::fsutil::{flush_to_disk, must_not_overwrite, write_bytes_file, write_text_file};
 use crate::gitrun::{CancelToken, Overflow, RunOptions};
 use crate::gitsrc::{Git, GitError, RawZ};
@@ -412,9 +413,22 @@ fn export_commits_counted(
     }
     let mut commits = Vec::new();
     let mut current_wire_len = empty_wire_len;
-    for sha in shas {
+    for chunk in shas.chunks(commit_batch::BATCH) {
         refuse_if_cancelled(opts, "commits")?;
-        export_one(git, sha, opts, limit, &mut commits, &mut current_wire_len, non_text)?;
+        let Some(batch) = CommitBatch::read(git, chunk, opts)? else {
+            for sha in chunk {
+                refuse_if_cancelled(opts, "commits")?;
+                export_one(git, sha, opts, limit, &mut commits, &mut current_wire_len, non_text)?;
+            }
+            continue;
+        };
+        // One blob reader for the batch: every other Git process of it has ended.
+        let mut blobs = BlobReader::new(opts);
+        for i in 0..chunk.len() {
+            admit_meta(batch.meta(i), opts, limit, &mut commits, &mut current_wire_len)?;
+            admit_diff(git, batch.diff(i), opts, limit, &mut commits, &mut current_wire_len, &mut blobs, non_text)?;
+        }
+        blobs.close()?;
     }
     refuse_if_cancelled(opts, "commits")?;
     Ok((CommitsPayload { commits }, current_wire_len))
@@ -431,7 +445,33 @@ fn export_one(
 ) -> Result<(), CommitError> {
     refuse_if_cancelled(opts, "export commit")?;
     let out = read_commit_meta_stdout(git, sha, opts, limit, *current_wire_len)?;
-    let (author_name, author_email, author_date, message) = parse_commit_meta_borrowed(&out)?;
+    admit_meta(&out, opts, limit, commits, current_wire_len)?;
+    let parent = parent_or_empty(git, sha, opts)?;
+
+    // One diff buffer, capped by this call's stdout limit. Records are
+    // admitted as they are parsed; blob bodies are not queued ahead.
+    refuse_if_cancelled(opts, "diff-tree")?;
+    let raw =
+        git_bytes(git, &["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-commit-id", "-M", &parent, sha], opts)?;
+    #[cfg(test)]
+    trigger_post_diff_cancel_hook_if_active();
+
+    let mut blobs = BlobReader::new(opts);
+    admit_diff(git, &raw, opts, limit, commits, current_wire_len, &mut blobs, non_text)?;
+    blobs.close()?;
+    refuse_if_cancelled(opts, "export commit")?;
+    Ok(())
+}
+
+/// Opens the record of one commit, when its metadata still fits.
+fn admit_meta(
+    out: &[u8],
+    opts: &RunOptions,
+    limit: Option<usize>,
+    commits: &mut Vec<CommitRecord>,
+    current_wire_len: &mut usize,
+) -> Result<(), CommitError> {
+    let (author_name, author_email, author_date, message) = parse_commit_meta_borrowed(out)?;
     let meta_view = CommitRecordMetaView {
         message: &message,
         author_name: &author_name,
@@ -448,7 +488,6 @@ fn export_one(
         }
     }
     refuse_if_cancelled(opts, "export commit")?;
-    let parent = parent_or_empty(git, sha, opts)?;
     commits.push(CommitRecord {
         message: message.into_owned(),
         author_name: author_name.into_owned(),
@@ -457,44 +496,28 @@ fn export_one(
         files: Vec::new(),
     });
     *current_wire_len = projected_len;
+    Ok(())
+}
 
-    // One diff buffer, capped by this call's stdout limit. Records are
-    // admitted as they are parsed; blob bodies are not queued ahead.
-    refuse_if_cancelled(opts, "diff-tree")?;
-    let raw =
-        git_bytes(git, &["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-commit-id", "-M", &parent, sha], opts)?;
-    #[cfg(test)]
-    trigger_post_diff_cancel_hook_if_active();
-
-    let mut records = RawZ::new(&raw);
-    let mut blobs = BlobReader::new(opts);
-    let mut failed: Option<CommitError> = None;
-    while let Some(entry) = records.next_entry().transpose() {
+/// Adds the files of one commit's `--raw -z` diff to the last record. The caller closes `blobs`
+/// on success (cleanup errors surface); on failure it drops it, which kills and reaps the tree
+/// before the slot is released.
+#[allow(clippy::too_many_arguments)]
+fn admit_diff(
+    git: &Git,
+    raw: &[u8],
+    opts: &RunOptions,
+    limit: Option<usize>,
+    commits: &mut [CommitRecord],
+    current_wire_len: &mut usize,
+    blobs: &mut BlobReader,
+    non_text: &mut NonTextState,
+) -> Result<(), CommitError> {
+    let mut records = RawZ::new(raw);
+    while let Some(entry) = records.next_entry()? {
         refuse_if_cancelled(opts, "diff-tree scan")?;
-        match entry {
-            Ok(entry) => {
-                if let Err(err) = admit_entry(git, opts, limit, commits, current_wire_len, &mut blobs, entry, non_text)
-                {
-                    failed = Some(err);
-                    break;
-                }
-            }
-            Err(err) => {
-                failed = Some(err.into());
-                break;
-            }
-        }
+        admit_entry(git, opts, limit, commits, current_wire_len, blobs, entry, non_text)?;
     }
-    // Success closes the session (cleanup errors surface). Failure drops
-    // it, which kills and reaps the tree before the slot is released.
-    match failed {
-        None => blobs.close()?,
-        Some(err) => {
-            drop(blobs);
-            return Err(err);
-        }
-    }
-    refuse_if_cancelled(opts, "export commit")?;
     Ok(())
 }
 

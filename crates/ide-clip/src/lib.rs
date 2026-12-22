@@ -5,6 +5,7 @@
 pub mod blob;
 pub mod browser;
 pub mod clip;
+mod commit_batch;
 pub mod commits;
 pub mod copy;
 pub mod filter;
