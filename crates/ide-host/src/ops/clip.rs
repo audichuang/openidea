@@ -1486,6 +1486,42 @@ pub fn copy_branch_series(repo: &Path, branch: &str, base: Option<&str>, full: b
     Ok(ClipBranchSeries { text, commits, base: Some(mb) })
 }
 
+/// The commits `revs`, in that order, as `git show` prints them for reading: decorated header,
+/// `Merge:` line, message and diff, a merge's diff being `--cc` (what the merge itself changed).
+/// The options pin the output against the user's Git config.
+pub fn copy_commits_log(repo: &Path, revs: &[String]) -> IdeResult<String> {
+    let hex = |r: &String| (4..=64).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_hexdigit());
+    if revs.is_empty() || !revs.iter().all(hex) {
+        return Err(IdeError::invalid("invalid revision"));
+    }
+    git_out(
+        repo,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "-c",
+            "i18n.logOutputEncoding=UTF-8",
+            "-c",
+            "log.showSignature=false",
+            "show",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--format=medium",
+            "--date=default",
+            "--decorate=short",
+            "--no-notes",
+            "--cc",
+            "-M",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--stdin",
+        ],
+        // Stdin, not arguments: a long selection would pass Windows' command-line limit.
+        Some(&revs.join("\n")),
+    )
+}
+
 /// Whether `text` is a `git format-patch` mbox (a branch series).
 pub fn is_branch_series(text: &str) -> bool {
     text.strip_prefix("From ")
@@ -1909,6 +1945,14 @@ pub async fn clip_copy_branch_series(
     blocking(move || copy_branch_series(&repo, &branch, base.as_deref(), full)).await
 }
 
+/// Copy Log and Diff: `revs` (in the order to print) as `git show` text.
+#[command(trust = trusted)]
+pub async fn clip_copy_commits_log(host: &Host, window: &str, repo: PathBuf, revs: Vec<String>) -> IdeResult<String> {
+    host.project(window)?;
+    host.ensure_git_enabled(window)?;
+    blocking(move || copy_commits_log(&repo, &revs)).await
+}
+
 /// Paste Branch Commits: restores an mbox as the new branch `name` (`git am --3way`).
 #[command(trust = trusted)]
 pub async fn clip_paste_branch_series(
@@ -1934,6 +1978,7 @@ ide_command::domain!(
     clip_copy,
     clip_copy_scan,
     clip_copy_branch_series,
+    clip_copy_commits_log,
     clip_paste_apply,
     clip_paste_branch_series,
     clip_paste_preview,
@@ -3330,6 +3375,49 @@ mod tests {
         fs::write(b.join("x.txt"), "appeared meanwhile\n").unwrap();
         assert!(paste_apply(ClipPasteApply { id: preview.id, ..Default::default() }).is_err());
         assert_eq!(fs::read_to_string(b.join("x.txt")).unwrap(), "appeared meanwhile\n");
+    }
+
+    #[test]
+    fn commits_log_reads_as_git_show_with_merges_as_combined_diffs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = repo(&tmp.path().join("a"));
+        let commit = |name: &str, text: &str, message: &str| {
+            fs::write(a.join(name), text).unwrap();
+            git(&a, &["add", "-A"]);
+            git(&a, &["commit", "-q", "-m", message]);
+            git(&a, &["rev-parse", "HEAD"])
+        };
+        git(&a, &["checkout", "-q", "-b", "topic"]);
+        let topic = commit("中文 檔.txt", "t\n", "topic file");
+        git(&a, &["checkout", "-q", "main"]);
+        git(&a, &["merge", "-q", "--no-ff", "-m", "clean merge", "topic"]);
+        let clean = git(&a, &["rev-parse", "HEAD"]);
+        git(&a, &["checkout", "-q", "-b", "other"]);
+        commit("o.txt", "o\n", "other file");
+        git(&a, &["checkout", "-q", "main"]);
+        git(&a, &["merge", "-q", "--no-ff", "--no-commit", "other"]);
+        // Differs from both parents, like a conflict resolved by hand.
+        let hand = commit("o.txt", "by hand\n", "merge with an edit");
+
+        let text = copy_commits_log(&a, &[topic.clone(), clean.clone(), hand.clone()]).unwrap();
+        let block = |sha: &str| {
+            let from = text.find(&format!("commit {sha}")).unwrap();
+            let rest = &text[from + 7..];
+            &text[from..from + 7 + rest.find("\ncommit ").unwrap_or(rest.len())]
+        };
+        assert!(text.starts_with(&format!("commit {topic}")), "{text}");
+        assert!(block(&topic).contains("+++ b/中文 檔.txt"), "{text}");
+        assert!(block(&clean).contains("\nMerge: "), "{text}");
+        assert!(!block(&clean).contains("diff --"), "{text}");
+        assert!(block(&hand).contains("(HEAD -> main)"), "{text}");
+        assert!(block(&hand).contains("diff --cc o.txt"), "{text}");
+        assert!(block(&hand).contains("++by hand"), "{text}");
+        assert!(!is_branch_series(&text));
+
+        for bad in ["HEAD", "--all", ""] {
+            assert!(copy_commits_log(&a, &[bad.to_string()]).is_err(), "{bad}");
+        }
+        assert!(copy_commits_log(&a, &[]).is_err());
     }
 
     #[test]

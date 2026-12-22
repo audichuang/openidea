@@ -31,7 +31,6 @@ import { useGitLog } from "./logStore";
 import { commitRepo } from "./multiRoot";
 import { commitsArg } from "./historyActions";
 import { runOp, saveAll } from "./ops";
-import { loadLogDetails } from "./logDetails";
 import { refreshNow, useVcs } from "./store";
 import { compressionSummary } from "./clipCompression";
 import { ClipPastePane } from "./ClipPastePane";
@@ -274,27 +273,26 @@ export function commitsSource(cs: readonly Commit[]): ClipCopySource | null {
 }
 
 /**
- * Copy Log and Diff: the selection (newest first) as `git log -p`-style text, oldest first, each
- * commit against its first parent. Plain text for reading, not a ClipCode payload: the header must
- * not start with "From <sha> ", which paste takes for a branch series.
+ * Copy Log and Diff: the selection (newest first) as `git show` text, oldest first, so a merge reads
+ * as git prints it (`Merge:` line, combined diff). Plain text for reading, not a ClipCode payload.
  */
 export async function copyCommitsLog(cs: readonly Commit[]) {
   if (!cs.length) return;
   await runOp(
     tx("Copy log and diff"),
     async () => {
-      const blocks = await Promise.all(
-        [...cs].reverse().map(async (c) => {
-          const [message, diff] = await Promise.all([
-            c.messageTruncated ? loadLogDetails(c).then((d) => d.message) : c.message,
-            call(commands.vcsCreatePatch(repoOf(c), { from: "commits", commits: [c.id], reverse: false }, null)),
-          ]);
-          const date = c.timeMs == null ? "" : new Date(c.timeMs).toISOString();
-          const body = message.trimEnd().replace(/^(?=.)/gm, "    ");
-          return `commit ${c.id}\nAuthor: ${c.author} <${c.email}>\nDate:   ${date}\n\n${body}\n\n${diff}`;
-        }),
+      const oldestFirst = [...cs].reverse();
+      const texts = await Promise.all(
+        [...new Set(oldestFirst.map(repoOf))].map((repo) =>
+          call(
+            commands.clipCopyCommitsLog(
+              repo,
+              oldestFirst.filter((c) => repoOf(c) === repo).map((c) => c.id),
+            ),
+          ),
+        ),
       );
-      await copyText(blocks.join("\n"));
+      await copyText(texts.join("\n"));
     },
     { success: "Log and diff copied to the clipboard", refresh: false },
   );

@@ -655,6 +655,8 @@ export const commands = {
 	clipCopy: (source: ClipCopySource, nonText: ClipNonTextMode) => typedError<ClipCopyResult, IdeError>(__TAURI_INVOKE("clip_copy", { source, nonText })),
 	/**  ClipCode for VS Code's Copy Branch Commits: `branch` since its fork point (or `full` history) as an mbox. */
 	clipCopyBranchSeries: (repo: string, branch: string, base: string | null, full: boolean) => typedError<ClipBranchSeries, IdeError>(__TAURI_INVOKE("clip_copy_branch_series", { repo, branch, base, full })),
+	/**  Copy Log and Diff: `revs` (in the order to print) as `git show` text. */
+	clipCopyCommitsLog: (repo: string, revs: string[]) => typedError<string, IdeError>(__TAURI_INVOKE("clip_copy_commits_log", { repo, revs })),
 	/**  The copy picker's tree for `paths` ([`copy_scan`]); cancellable through `request`. */
 	clipCopyScan: (request: RequestId, paths: string[], honorIgnore: boolean) => typedError<ClipScanNode[], IdeError>(__TAURI_INVOKE("clip_copy_scan", { request, paths, honorIgnore })),
 	/**  Writes the preview `apply.id` as confirmed. */
