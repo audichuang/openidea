@@ -23,6 +23,16 @@ it("never presents an expansion as negative savings", async () => {
   expect(measure).toHaveBeenCalledWith("noise", true);
 });
 
+it("leaves the slow encoder out above the caller's limit", async () => {
+  vi.spyOn(commands, "clipboardCompressionSizes").mockResolvedValue({
+    status: "ok",
+    data: [4194304, 1572864, 2097152],
+  });
+  vi.mocked(kanziSize).mockClear();
+  expect(await compressionSummary("large", false, 1024 * 1024)).toContain("Brotli");
+  expect(kanziSize).not.toHaveBeenCalled();
+});
+
 it("chooses the smaller long-text stream and counts padding", async () => {
   vi.spyOn(commands, "clipboardCompressionSizes").mockResolvedValue({ status: "ok", data: [1863669, 104939, 139920] });
   vi.mocked(kanziSize).mockResolvedValueOnce(39288);

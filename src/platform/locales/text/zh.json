@@ -9116,6 +9116,7 @@
   "Read-only: the table has no primary key to identify rows.": "只读：该表没有可用于标识行的主键。",
   "Read-only: the table schema could not be identified in the result database.": "只读：无法确定结果所在数据库中的表架构。",
   "Reading .NET projects": "正在读取 .NET 项目",
+  "Reading the files of the commits…": "正在读取提交的文件…",
   "Reading Unity project…": "正在读取 Unity 项目…",
   "Reading endpoints…": "正在读取端点…",
   "Reading speed": "朗读速度",

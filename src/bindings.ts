@@ -652,13 +652,15 @@ export const commands = {
 	 *  The clipboard text for `source` (file or commit payload); the UI writes it. `non_text`
 	 *  `Exclude` still reports the non-text files found, for the dialog that asks before `Include`.
 	 */
-	clipCopy: (source: ClipCopySource, nonText: ClipNonTextMode) => typedError<ClipCopyResult, IdeError>(__TAURI_INVOKE("clip_copy", { source, nonText })),
+	clipCopy: (request: RequestId, source: ClipCopySource, nonText: ClipNonTextMode) => typedError<ClipCopyResult, IdeError>(__TAURI_INVOKE("clip_copy", { request, source, nonText })),
 	/**  ClipCode for VS Code's Copy Branch Commits: `branch` since its fork point (or `full` history) as an mbox. */
 	clipCopyBranchSeries: (repo: string, branch: string, base: string | null, full: boolean) => typedError<ClipBranchSeries, IdeError>(__TAURI_INVOKE("clip_copy_branch_series", { repo, branch, base, full })),
 	/**  Copy Log and Diff: `revs` (in the order to print) as `git show` text. */
 	clipCopyCommitsLog: (repo: string, revs: string[]) => typedError<string, IdeError>(__TAURI_INVOKE("clip_copy_commits_log", { repo, revs })),
 	/**  The copy picker's tree for `paths` ([`copy_scan`]); cancellable through `request`. */
 	clipCopyScan: (request: RequestId, paths: string[], honorIgnore: boolean) => typedError<ClipScanNode[], IdeError>(__TAURI_INVOKE("clip_copy_scan", { request, paths, honorIgnore })),
+	/**  The copy picker's tree for a copy of commits ([`copy_scan_commits`]). */
+	clipCopyScanCommits: (request: RequestId, source: ClipCopySource) => typedError<ClipScanNode, IdeError>(__TAURI_INVOKE("clip_copy_scan_commits", { request, source })),
 	/**  Writes the preview `apply.id` as confirmed. */
 	clipPasteApply: (apply: ClipPasteApply) => typedError<ClipPasteResult, IdeError>(__TAURI_INVOKE("clip_paste_apply", { apply })),
 	/**  Paste Branch Commits: restores an mbox as the new branch `name` (`git am --3way`). */
@@ -8356,8 +8358,11 @@ repoRelative?: boolean } |
  *  the newest listed commit that touches it (`[DELETED]` when deleted there).
  */
 { kind: "commitList"; repo: string; revs: string[]; paths: string[] } | 
-/**  Commits for replay: `selected` must be one first-parent chain ending at `tip`. */
-{ kind: "commits"; repo: string; tip: string; selected: string[] } | 
+/**
+ *  Commits for replay: `selected` must be one first-parent chain ending at `tip`.
+ *  `paths` narrows them to those files; a commit that keeps none is left out.
+ */
+{ kind: "commits"; repo: string; tip: string; selected: string[]; paths?: string[] } | 
 /**  The first-parent commits of `base`..`tip`, for replay (a pull request's commits). */
 { kind: "commitRange"; repo: string; base: string; tip: string };
 

@@ -476,7 +476,7 @@ fn inflight_cancel_during_head_ref_is_not_a_plan() {
     let repo = TestRepo::new("head-ref-cancel");
     repo.write("a.txt", "hello\n");
     let selection = selection(&repo, vec![file_item(&repo, "a.txt", SourceKind::File)]);
-    assert_inflight_git_cancel("symbolic-ref", selection);
+    assert_inflight_git_cancel("--symbolic-full-name", selection);
 }
 
 #[test]
@@ -701,23 +701,17 @@ fn err_ref(err: &TransferError) -> TransferError {
     }
 }
 
+/// One process answers for HEAD's commit, its ref and the index, after the repository was found.
 fn assert_index_git_after_head(log: &str) {
-    let lines: Vec<&str> = log.lines().collect();
-    let head = lines.iter().position(|line| {
-        let args: Vec<&str> = line.split('\t').collect();
-        args.contains(&"symbolic-ref")
-    });
-    let index = lines.iter().position(|line| {
-        let args: Vec<&str> = line.split('\t').collect();
-        args.contains(&"--git-path")
-    });
-    let head = head.unwrap_or_else(|| panic!("no symbolic-ref; log:\n{log}"));
-    let index = index.unwrap_or_else(|| panic!("no index git; log:\n{log}"));
-    assert!(head < index, "index git ran before HEAD ref; log:\n{log}");
-    assert!(
-        lines[..head].iter().any(|line| line.split('\t').any(|arg| arg == "rev-parse")),
-        "no rev-parse before HEAD ref; log:\n{log}"
-    );
+    let lines: Vec<Vec<&str>> = log.lines().map(|line| line.split('\t').collect()).collect();
+    let at = lines
+        .iter()
+        .position(|args| {
+            let of = |arg| args.iter().position(|a| *a == arg);
+            matches!((of("HEAD^{commit}"), of("--git-path")), (Some(head), Some(index)) if head < index)
+        })
+        .unwrap_or_else(|| panic!("no git asking for HEAD and the index; log:\n{log}"));
+    assert!(lines[..at].iter().any(|args| args.contains(&"rev-parse")), "no rev-parse before HEAD; log:\n{log}");
 }
 
 fn repo_fingerprint(repo: &TestRepo) -> (String, String, Vec<u8>, Vec<u8>) {

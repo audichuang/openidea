@@ -3,7 +3,7 @@
  * with folder sizes and an estimated token total; caches and ignored paths start unticked.
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { ClipScanNode } from "@/bindings";
+import type { ClipCopySource, ClipScanNode } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { call, commands, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
 import { Button, Checkbox, Dialog, ProgressBar, SearchField, SegmentedControl, Tree } from "@/ui";
@@ -124,14 +124,36 @@ export async function openCopyPicker(paths: string[]): Promise<CopyPick | null> 
   });
 }
 
-function CompressionPreview({ paths }: { paths: string[] }) {
+/**
+ * The picker over an already scanned tree of a copy of commits, everything ticked and its folders open.
+ * `sourceOf` is the copy of the ticked paths; `null` when the user cancels.
+ */
+export function openCommitPicker(
+  tree: ClipScanNode,
+  sourceOf: (paths: string[]) => ClipCopySource,
+): Promise<ClipCopySource | null> {
+  return new Promise((resolve) => {
+    const onDone = (pick: CopyPick | null) => {
+      close();
+      resolve(pick && sourceOf(pick.paths));
+    };
+    const close = openDialog(() => (
+      <CopyPickerDialog paths={NO_PATHS} scanned={tree} sourceOf={sourceOf} onDone={onDone} />
+    ));
+  });
+}
+
+const NO_PATHS: string[] = [];
+const filesSource = (paths: string[]): ClipCopySource => ({ kind: "files", paths });
+
+function CompressionPreview({ paths, sourceOf }: { paths: string[]; sourceOf: (paths: string[]) => ClipCopySource }) {
   const [running, setRunning] = useState(false);
   const [dense, setDense] = useState(false);
   const [estimate, setEstimate] = useState<{ paths: string[]; text: string }>();
   const measure = async () => {
     setRunning(true);
     try {
-      const result = await call(commands.clipCopy({ kind: "files", paths }, "include"));
+      const result = await call(commands.clipCopy(nextRequestId(), sourceOf(paths), "include"));
       const text = result.files ? await compressionSummary(result.text, dense) : tx("Nothing to copy");
       setEstimate({ paths, text });
     } catch {
@@ -170,18 +192,30 @@ function CompressionPreview({ paths }: { paths: string[] }) {
   );
 }
 
-function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: CopyPick | null) => void }) {
-  const [roots, setRoots] = useState<ClipScanNode[] | null>(null);
-  const [checked, setChecked] = useState<Set<string>>(new Set());
+function CopyPickerDialog({
+  paths,
+  scanned,
+  sourceOf = filesSource,
+  onDone,
+}: {
+  paths: string[];
+  /** The tree to show instead of scanning `paths` on disk. */
+  scanned?: ClipScanNode;
+  sourceOf?: (paths: string[]) => ClipCopySource;
+  onDone: (pick: CopyPick | null) => void;
+}) {
+  const [roots, setRoots] = useState<ClipScanNode[] | null>(() => (scanned ? [scanned] : null));
+  const [checked, setChecked] = useState<Set<string>>(() => (scanned ? defaultChecked([scanned]) : new Set()));
   const [opening, setOpening] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
   const [minimum, setMinimum] = useState("0");
   const [folder, setFolder] = useState<string | null>(null);
   const [view, setView] = useState<View>("tree");
   const [bySize, setBySize] = useState(false);
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(paths));
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(scanned ? openFolders([scanned]) : paths));
 
   useEffect(() => {
+    if (scanned) return;
     const request = nextRequestId();
     let live = true;
     call(commands.clipCopyScan(request, paths, true))
@@ -211,7 +245,7 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
       live = false;
       void commands.cancelRequest(request).catch(() => {});
     };
-  }, [paths, onDone]);
+  }, [paths, scanned, onDone]);
 
   /** Inspecting an excluded folder must not tick it. Only expand an existing tick. */
   const open = (node: ClipScanNode, inspectOnly = false) => {
@@ -596,7 +630,7 @@ function CopyPickerDialog({ paths, onDone }: { paths: string[]; onDone: (pick: C
             </div>
           )}
         </div>
-        {isTauri() && <CompressionPreview paths={chosen} />}
+        {isTauri() && <CompressionPreview paths={chosen} sourceOf={sourceOf} />}
       </div>
     </Dialog>
   );

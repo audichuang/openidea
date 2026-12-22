@@ -13,11 +13,13 @@ import type {
   ClipPastePreview,
   ClipPasteRemap,
   ClipPasteResult,
+  ClipScanNode,
   Commit,
+  RequestId,
 } from "@/bindings";
 import { readClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
-import { call, commands, IpcError, isTauri } from "@/platform/ipc";
+import { call, commands, IpcError, isTauri, nextRequestId } from "@/platform/ipc";
 import { loadSettings, useProject } from "@/platform/project";
 import { workflowSettings, type ClipCodeSettingsValid } from "@/platform/workflowSettings";
 import { registerActions, type Action } from "@/platform/actions";
@@ -35,7 +37,7 @@ import { refreshNow, useVcs } from "./store";
 import { compressionSummary } from "./clipCompression";
 import { ClipPastePane } from "./ClipPastePane";
 import { CheckMark } from "./ClipCheckMark";
-import { openCopyPicker, type ConfirmedPick } from "./ClipCopyPicker";
+import { openCommitPicker, openCopyPicker, type ConfirmedPick } from "./ClipCopyPicker";
 import { askDestination } from "./ClipDestinationDialog";
 import {
   askNonText,
@@ -107,7 +109,9 @@ function notifyCopied(r: ClipCopyResult, included = false) {
 }
 
 // A dismissed preview must not open later or replace the user's clipboard.
-async function preparing<T>(title: string, work: Promise<T>): Promise<T | null> {
+async function preparing<T>(title: string, start: (request: RequestId) => Promise<T>): Promise<T | null> {
+  const request = nextRequestId();
+  const work = start(request);
   let discarded = false;
   let close: (() => void) | undefined;
   const timer = setTimeout(() => {
@@ -118,6 +122,8 @@ async function preparing<T>(title: string, work: Promise<T>): Promise<T | null> 
         width={420}
         onClose={() => {
           discarded = true;
+          // Its Git processes would hold up the next copy.
+          void commands.cancelRequest(request).catch(() => {});
           dismiss();
         }}
         buttons={[{ label: "Discard result", role: "cancel" }]}
@@ -138,9 +144,11 @@ async function preparing<T>(title: string, work: Promise<T>): Promise<T | null> 
   }
 }
 
+/** Kanzi takes about 0.7 s of CPU per MB and up to 1 GB of memory: after a larger copy only Brotli is measured. */
+const AUTO_KANZI_MAX = 8 * 1024 * 1024;
 let latestCopy = 0;
 async function reportCompression(text: string, id: number) {
-  const body = await compressionSummary(text, false);
+  const body = await compressionSummary(text, false, AUTO_KANZI_MAX);
   if (id !== latestCopy) return;
   notifications().notify({
     group: "clipcode",
@@ -151,6 +159,37 @@ async function reportCompression(text: string, id: number) {
   });
 }
 
+function notifyCopyFailed(e: unknown) {
+  // A commit with no net file changes is not a failure (IntelliJ: information, clipboard untouched).
+  if (e instanceof IpcError && e.data?.type === "noNetChanges") {
+    notifications().notify({ group: "clipcode", level: "info", title: e.message });
+    return;
+  }
+  notifications().notify({ group: "clipcode", level: "warning", title: "ClipCode copy failed", body: String(e) });
+}
+
+/** What was picked cannot change before it is copied: commits are immutable. */
+const PICKED_FROM_COMMITS: ConfirmedPick = { files: Infinity, largest: Infinity };
+
+/** Copies commits after the user picks among the files they touch; one file copies at once. */
+export async function copyCommitsPicked(source: ClipCopySource & { paths?: string[] }): Promise<boolean> {
+  let tree: ClipScanNode | null;
+  try {
+    tree = await preparing(tx("Reading the files of the commits…"), (request) =>
+      call(commands.clipCopyScanCommits(request, source)),
+    );
+  } catch (e) {
+    notifyCopyFailed(e);
+    return false;
+  }
+  if (!tree) return false;
+  if (tree.files <= 1) return copyClip(source);
+  const root = tree.path;
+  // Everything ticked is the copy without a filter.
+  const picked = await openCommitPicker(tree, (paths) => ({ ...source, paths: paths[0] === root ? [] : paths }));
+  return picked ? copyClip(picked, PICKED_FROM_COMMITS) : false;
+}
+
 /**
  * Builds the payload for `source` and puts it on the clipboard, reporting what was copied. `confirmed`: what
  * the copy picker showed when Copy was pressed; a copy within it skips the large-copy confirm.
@@ -158,22 +197,21 @@ async function reportCompression(text: string, id: number) {
 export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick | null = null): Promise<boolean> {
   let result: ClipCopyResult;
   try {
-    const prepared = await preparing(tx("Preparing clipboard text…"), call(commands.clipCopy(source, "exclude")));
+    const prepared = await preparing(tx("Preparing clipboard text…"), (request) =>
+      call(commands.clipCopy(request, source, "exclude")),
+    );
     if (!prepared) return false;
     result = prepared;
   } catch (e) {
-    // A commit with no net file changes is not a failure (IntelliJ: information, clipboard untouched).
-    if (e instanceof IpcError && e.data?.type === "noNetChanges") {
-      notifications().notify({ group: "clipcode", level: "info", title: e.message });
-      return false;
-    }
-    notifications().notify({ group: "clipcode", level: "warning", title: "ClipCode copy failed", body: String(e) });
+    notifyCopyFailed(e);
     return false;
   }
   const first = result;
   const chosen = await resolveNonText(result, askNonText, async () => {
     try {
-      return await preparing(tx("Including non-text files…"), call(commands.clipCopy(source, "include")));
+      return await preparing(tx("Including non-text files…"), (request) =>
+        call(commands.clipCopy(request, source, "include")),
+      );
     } catch (e) {
       notifications().notify({ group: "clipcode", level: "warning", title: "ClipCode copy failed", body: String(e) });
       return null;
@@ -334,7 +372,7 @@ export async function pasteClip(target: PasteTarget = pasteTarget()) {
   // Save dirty editors first: the preview snapshots the targets' freshness, and the blur autosave
   // when the dialog takes focus would otherwise change them and fail Restore's revalidation.
   await saveAll();
-  const preview = await preparing(tx("Preparing paste preview…"), loadPreview(text, target, false, []));
+  const preview = await preparing(tx("Preparing paste preview…"), () => loadPreview(text, target, false, []));
   if (!preview) return;
   openDialog((close) => <PastePreviewDialog text={text} target={target} initial={preview} onClose={close} />);
 }
@@ -947,7 +985,7 @@ export function registerClipActions(): () => void {
       hidden: true,
       run: ({ arg }) => {
         const source = commitFilesSource(commitsArg(arg));
-        if (source) void copyClip(source);
+        if (source) void copyCommitsPicked(source);
       },
     },
     {
@@ -972,7 +1010,7 @@ export function registerClipActions(): () => void {
       when: VCS,
       run: ({ arg }) => {
         const source = commitsSource(commitsArg(arg));
-        if (source) void copyClip(source);
+        if (source) void copyCommitsPicked(source);
       },
     },
     {

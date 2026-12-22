@@ -5,6 +5,7 @@
 //! replay writes the files then commits ONLY those paths, so anything the
 //! user had staged stays out of the new commits.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -309,7 +310,7 @@ fn lossy(bytes: &[u8]) -> String {
 /// Both share one reader. This wrapper does not apply the strict cap.
 pub fn copy_commits(git: &Git, shas: &[String]) -> Result<CommitsPayload, CommitError> {
     let mut non_text = NonTextState::default();
-    let (payload, _) = export_commits_counted(git, shas, &RunOptions::default(), None, &mut non_text)?;
+    let (payload, _) = export_commits_counted(git, shas, &RunOptions::default(), None, None, &mut non_text)?;
     Ok(payload)
 }
 
@@ -368,8 +369,22 @@ pub fn copy_commits_with_non_text(
     max_serialized_bytes: usize,
     non_text: CommitNonTextOptions,
 ) -> Result<CommitExport, CommitError> {
+    copy_commits_of_paths(git, shas, None, opts, max_serialized_bytes, non_text)
+}
+
+/// [`copy_commits_with_non_text`] with only the files of `only` (repository-relative files or folders).
+/// A commit left without any of its files is left out: replayed, it would be an empty commit.
+pub fn copy_commits_of_paths(
+    git: &Git,
+    shas: &[String],
+    only: Option<&BTreeSet<String>>,
+    opts: &RunOptions,
+    max_serialized_bytes: usize,
+    non_text: CommitNonTextOptions,
+) -> Result<CommitExport, CommitError> {
     let mut state = NonTextState { options: non_text, ..Default::default() };
-    let (payload, total_wire_len) = export_commits_counted(git, shas, opts, Some(max_serialized_bytes), &mut state)?;
+    let (payload, total_wire_len) =
+        export_commits_counted(git, shas, opts, Some(max_serialized_bytes), only, &mut state)?;
     let text = to_clipboard_text_bounded(&payload, total_wire_len, max_serialized_bytes, opts.cancel.as_ref())?;
     debug_assert_eq!(text.len(), total_wire_len);
     let mut summary = state.summary;
@@ -402,6 +417,7 @@ fn export_commits_counted(
     shas: &[String],
     opts: &RunOptions,
     limit: Option<usize>,
+    only: Option<&BTreeSet<String>>,
     non_text: &mut NonTextState,
 ) -> Result<(CommitsPayload, usize), CommitError> {
     refuse_if_cancelled(opts, "commits")?;
@@ -418,15 +434,27 @@ fn export_commits_counted(
         let Some(batch) = CommitBatch::read(git, chunk, opts)? else {
             for sha in chunk {
                 refuse_if_cancelled(opts, "commits")?;
-                export_one(git, sha, opts, limit, &mut commits, &mut current_wire_len, non_text)?;
+                export_one(git, sha, opts, limit, only, &mut commits, &mut current_wire_len, non_text)?;
             }
             continue;
         };
         // One blob reader for the batch: every other Git process of it has ended.
         let mut blobs = BlobReader::new(opts);
         for i in 0..chunk.len() {
+            let before = current_wire_len;
             admit_meta(batch.meta(i), opts, limit, &mut commits, &mut current_wire_len)?;
-            admit_diff(git, batch.diff(i), opts, limit, &mut commits, &mut current_wire_len, &mut blobs, non_text)?;
+            admit_diff(
+                git,
+                batch.diff(i),
+                opts,
+                limit,
+                only,
+                &mut commits,
+                &mut current_wire_len,
+                &mut blobs,
+                non_text,
+            )?;
+            drop_emptied(batch.diff(i), &mut commits, &mut current_wire_len, before);
         }
         blobs.close()?;
     }
@@ -434,33 +462,72 @@ fn export_commits_counted(
     Ok((CommitsPayload { commits }, current_wire_len))
 }
 
+/// Takes back the last commit when it changed files and `only` kept none of them.
+fn drop_emptied(raw: &[u8], commits: &mut Vec<CommitRecord>, current_wire_len: &mut usize, before: usize) {
+    if !raw.is_empty() && commits.last().is_some_and(|c| c.files.is_empty()) {
+        commits.pop();
+        *current_wire_len = before;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn export_one(
     git: &Git,
     sha: &str,
     opts: &RunOptions,
     limit: Option<usize>,
+    only: Option<&BTreeSet<String>>,
     commits: &mut Vec<CommitRecord>,
     current_wire_len: &mut usize,
     non_text: &mut NonTextState,
 ) -> Result<(), CommitError> {
     refuse_if_cancelled(opts, "export commit")?;
-    let out = read_commit_meta_stdout(git, sha, opts, limit, *current_wire_len)?;
+    let before = *current_wire_len;
+    let out = read_commit_meta_stdout(git, sha, opts, limit, before)?;
     admit_meta(&out, opts, limit, commits, current_wire_len)?;
-    let parent = parent_or_empty(git, sha, opts)?;
-
     // One diff buffer, capped by this call's stdout limit. Records are
     // admitted as they are parsed; blob bodies are not queued ahead.
-    refuse_if_cancelled(opts, "diff-tree")?;
-    let raw =
-        git_bytes(git, &["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-commit-id", "-M", &parent, sha], opts)?;
+    let raw = first_parent_diff(git, sha, opts)?;
     #[cfg(test)]
     trigger_post_diff_cancel_hook_if_active();
 
     let mut blobs = BlobReader::new(opts);
-    admit_diff(git, &raw, opts, limit, commits, current_wire_len, &mut blobs, non_text)?;
+    admit_diff(git, &raw, opts, limit, only, commits, current_wire_len, &mut blobs, non_text)?;
     blobs.close()?;
+    drop_emptied(&raw, commits, current_wire_len, before);
     refuse_if_cancelled(opts, "export commit")?;
     Ok(())
+}
+
+fn first_parent_diff(git: &Git, sha: &str, opts: &RunOptions) -> Result<Vec<u8>, CommitError> {
+    let parent = parent_or_empty(git, sha, opts)?;
+    refuse_if_cancelled(opts, "diff-tree")?;
+    git_bytes(git, &["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-commit-id", "-M", &parent, sha], opts)
+}
+
+/// Every file each of `shas` changed against its first parent (lossy path), with the blob a copy
+/// would read: none for a deletion, a symlink or a submodule.
+pub fn changed_blobs(
+    git: &Git,
+    shas: &[String],
+    opts: &RunOptions,
+) -> Result<Vec<(String, Option<String>)>, CommitError> {
+    let mut found = Vec::new();
+    let mut add = |raw: &[u8]| -> Result<(), CommitError> {
+        let mut records = RawZ::new(raw);
+        while let Some(e) = records.next_entry()? {
+            let blob = (e.status != b'D' && !is_special_mode(&e.new_mode)).then_some(e.new_oid);
+            found.push((lossy(&e.path), blob));
+        }
+        Ok(())
+    };
+    for chunk in shas.chunks(commit_batch::BATCH) {
+        match CommitBatch::read(git, chunk, opts)? {
+            Some(batch) => (0..chunk.len()).try_for_each(|i| add(batch.diff(i)))?,
+            None => chunk.iter().try_for_each(|sha| add(&first_parent_diff(git, sha, opts)?))?,
+        }
+    }
+    Ok(found)
 }
 
 /// Opens the record of one commit, when its metadata still fits.
@@ -508,6 +575,7 @@ fn admit_diff(
     raw: &[u8],
     opts: &RunOptions,
     limit: Option<usize>,
+    only: Option<&BTreeSet<String>>,
     commits: &mut [CommitRecord],
     current_wire_len: &mut usize,
     blobs: &mut BlobReader,
@@ -516,6 +584,9 @@ fn admit_diff(
     let mut records = RawZ::new(raw);
     while let Some(entry) = records.next_entry()? {
         refuse_if_cancelled(opts, "diff-tree scan")?;
+        if only.is_some_and(|only| !crate::paths::is_under(only, &lossy(&entry.path))) {
+            continue;
+        }
         admit_entry(git, opts, limit, commits, current_wire_len, blobs, entry, non_text)?;
     }
     Ok(())
@@ -1055,7 +1126,7 @@ pub fn copy_summary(payload: &CommitsPayload, text: &str) -> CommitCopySummary {
     CommitCopySummary {
         commit_count: payload.commits.len(),
         file_count: files.clone().count(),
-        chars: text.encode_utf16().count(),
+        chars: crate::stats::utf16_len(text),
         not_copied_count: files.filter(|f| f.not_copied.is_some()).count(),
     }
 }

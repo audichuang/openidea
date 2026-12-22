@@ -23,7 +23,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   return {
     ...real,
     call: (p: unknown) => call(p),
-    commands: { ...real.commands, clipCopy: (source: unknown, nonText: string) => ({ source, nonText }) },
+    commands: {
+      ...real.commands,
+      clipCopy: (_request: number, source: unknown, nonText: string) => ({ source, nonText }),
+    },
   };
 });
 vi.mock("../dialogs", async (importOriginal) => {

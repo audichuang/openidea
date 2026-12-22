@@ -15,6 +15,12 @@ pub struct PayloadStats {
     pub tokens: usize,
 }
 
+/// UTF-16 code units of `text`, counted on its bytes (much faster than `encode_utf16` on a large
+/// payload): one per character, two when it is spelled in four bytes.
+pub fn utf16_len(text: &str) -> usize {
+    text.as_bytes().iter().map(|&b| usize::from(b & 0xC0 != 0x80) + usize::from(b >= 0xF0)).sum()
+}
+
 pub fn payload_stats(text: &str) -> PayloadStats {
     let mut words = 0;
     let mut punctuation = 0;
@@ -40,7 +46,7 @@ pub fn payload_stats(text: &str) -> PayloadStats {
         }
     }
     PayloadStats {
-        chars: text.encode_utf16().count(),
+        chars: utf16_len(text),
         lines: if text.is_empty() { 0 } else { newlines + 1 },
         words,
         tokens: words + punctuation,
@@ -87,6 +93,8 @@ mod tests {
         assert_eq!(payload_stats("abc").chars, 3);
         assert_eq!(payload_stats("\u{4E2D}\u{6587}").chars, 2);
         assert_eq!(payload_stats("\u{1F44D}").chars, 2); // astral char = 2 units
+        let all: String = (0..=0x10FFFF).step_by(7).filter_map(char::from_u32).collect();
+        assert_eq!(utf16_len(&all), all.encode_utf16().count());
     }
 
     #[test]

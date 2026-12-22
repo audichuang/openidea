@@ -33,7 +33,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     call: (p: unknown) => call(p),
     commands: {
       ...real.commands,
-      clipCopy: (source: unknown) => ({ source }),
+      clipCopy: (_request: number, source: unknown) => ({ source }),
       clipCopyCommitsLog: (...log: unknown[]) => ({ log }),
       clipPastePreview: (...preview: unknown[]) => ({ preview }),
       fsEntryKind: (entryKind: string) => ({ entryKind }),

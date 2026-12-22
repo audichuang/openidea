@@ -65,6 +65,7 @@ fn commits(repo: &Path, tip: &str, selected: &[&str]) -> ClipCopySource {
         repo: repo.to_path_buf(),
         tip: tip.to_string(),
         selected: selected.iter().map(|s| s.to_string()).collect(),
+        paths: vec![],
     }
 }
 

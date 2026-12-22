@@ -3,9 +3,10 @@ import { call, commands } from "@/platform/ipc";
 import { kanziSize } from "./clipKanzi";
 import { formatBytes } from "./clipNonText";
 
-export async function compressionSummary(text: string, dense: boolean): Promise<string> {
+/** `kanziMax`: the largest text, in bytes, also measured with the slow Kanzi encoder. */
+export async function compressionSummary(text: string, dense: boolean, kanziMax = Infinity): Promise<string> {
   const [raw, packed, sent] = await call(commands.clipboardCompressionSizes(text, dense));
-  if (raw > 1536 * 1024) {
+  if (raw > 1536 * 1024 && raw <= kanziMax) {
     // The desktop webview can refuse to start a worker. Keep the measured Brotli result.
     const candidate = await kanziSize(text).catch(() => null);
     if (candidate && candidate < packed && Math.ceil(candidate / 3) * 4 < raw) {
