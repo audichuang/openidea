@@ -274,7 +274,7 @@ export function commitsSource(cs: readonly Commit[]): ClipCopySource | null {
 
 /**
  * Copy Log and Diff: the selection (newest first) as `git show` text, oldest first, so a merge reads
- * as git prints it (`Merge:` line, combined diff). Plain text for reading, not a ClipCode payload.
+ * as git prints it (its parents, a combined diff). Plain text for reading, not a ClipCode payload.
  */
 export async function copyCommitsLog(cs: readonly Commit[]) {
   if (!cs.length) return;

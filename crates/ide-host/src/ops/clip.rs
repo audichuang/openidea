@@ -1486,9 +1486,10 @@ pub fn copy_branch_series(repo: &Path, branch: &str, base: Option<&str>, full: b
     Ok(ClipBranchSeries { text, commits, base: Some(mb) })
 }
 
-/// The commits `revs`, in that order, as `git show` prints them for reading: decorated header,
-/// `Merge:` line, message and diff, a merge's diff being `--cc` (what the merge itself changed).
-/// The options pin the output against the user's Git config.
+/// The commits `revs`, in that order, as `git show` text for reading. The header is Git's own plus a
+/// `Parents:` line on every commit, so a reader can tell which commit follows which when branches
+/// interleave; a merge's diff is `--cc` (what the merge itself changed). The options pin the output
+/// against the user's Git config.
 pub fn copy_commits_log(repo: &Path, revs: &[String]) -> IdeResult<String> {
     let hex = |r: &String| (4..=64).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_hexdigit());
     if revs.is_empty() || !revs.iter().all(hex) {
@@ -1507,7 +1508,7 @@ pub fn copy_commits_log(repo: &Path, revs: &[String]) -> IdeResult<String> {
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
-            "--format=medium",
+            "--format=format:commit %H%d%nParents:% p%nAuthor: %an <%ae>%nDate:   %ad%n%n%w(0,4,4)%B",
             "--date=default",
             "--decorate=short",
             "--no-notes",
@@ -3407,7 +3408,9 @@ mod tests {
         };
         assert!(text.starts_with(&format!("commit {topic}")), "{text}");
         assert!(block(&topic).contains("+++ b/中文 檔.txt"), "{text}");
-        assert!(block(&clean).contains("\nMerge: "), "{text}");
+        let parents = |sha: &str| block(sha).lines().nth(1).unwrap().split_whitespace().count() - 1;
+        assert!(block(&topic).lines().nth(1).unwrap().starts_with("Parents: "), "{text}");
+        assert_eq!((parents(&topic), parents(&clean), parents(&hand)), (1, 2, 2), "{text}");
         assert!(!block(&clean).contains("diff --"), "{text}");
         assert!(block(&hand).contains("(HEAD -> main)"), "{text}");
         assert!(block(&hand).contains("diff --cc o.txt"), "{text}");
