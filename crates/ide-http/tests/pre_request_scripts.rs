@@ -356,6 +356,13 @@ fn headers_are_the_same_objects_and_the_first_duplicate_wins() {
 }
 
 #[test]
+fn jobs_queued_behind_one_that_throws_still_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "< {%\nqueueMicrotask(() => { throw new Error(\"boom\"); });\nqueueMicrotask(() => request.variables.set(\"late\", \"1\"));\n%}\nGET https://example.test/?l={{late}}\n";
+    assert_eq!(prepare_in(dir.path(), text, 0).unwrap().url, "https://example.test/?l=1");
+}
+
+#[test]
 fn client_exit_holds_even_when_the_script_catches_it() {
     let dir = tempfile::tempdir().unwrap();
     for after in ["request.variables.set(\"late\", \"1\");", "while (true) {}", "throw new Error(\"after\");"] {
