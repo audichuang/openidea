@@ -173,7 +173,7 @@ S=/private/tmp/oi-verify/$(basename "$(git rev-parse --show-toplevel)"); mkdir -
 PATH="$HOME/.cargo/bin:$PATH" CARGO_PROFILE_DEV_DEBUG=0 pnpm dev:app > "$S/dev.log" 2>&1   # run_in_background
 ```
 
-Shell state does not carry over between Bash calls: start every call that uses `$S` (fixture scripts in `features/` included) with the same `S=…` line. Copy a `fixtures/` project (go-app, rust-app, ts-app, kotlin-gradle, polyglot) into `$S` before editing it; never commit the `.openidea/` state it creates.
+Shell state does not carry over between Bash calls: start every call that uses `$S` (fixture scripts in `features/` included) with the same `S=…` line. Copy a `fixtures/` project (go-app, rust-app, ts-app, kotlin-gradle, polyglot) into `$S` before editing it; never commit the `.openidea/` state it creates. A feature that reads commits (log, copy, the diff of a commit) is tested on `scripts/merge-shapes-repo.sh "$S/repo"`, not on a linear history: it has clean, conflict, octopus, back-merge and unrelated-history merges, and a first version checked on one merge copied text nobody could follow (#1239, redone in #1243).
 
 - The agent shell lacks `~/.cargo/bin`; without it the build dies at `cargo metadata`.
 - `S` is under `/private/tmp`, not `/tmp`: the app resolves the project root to the real path, and path checks such as tabs following a rename compare literally. A file opened once through `/tmp/…` kept a stale tab after a rename and was misread as a bug in the change (2026-12-01).
@@ -228,6 +228,7 @@ Put proof (anything a PR or a later session reads; it must survive reboots) in t
 - Cover every entry the feature map lists for the feature, and light and dark themes for anything colored.
 - Check side effects directly: files on disk, the fixture repo's `git` state, settings in the dev data dir.
 - PASS/FAIL per case with the screenshot path. A WebKit permission bubble or any dialog a user would also see is a FAIL.
+- Evidence comes from the final build: save each case's output (clipboard text, numbers) to a file when you run it, and after a change that rebuilds the feature rerun the cases and retake the screenshots. A report written afterwards had five passes with no saved output and a screenshot from the previous version (#1243).
 
 ## Cleanup
 
