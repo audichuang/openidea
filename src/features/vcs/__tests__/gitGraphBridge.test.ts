@@ -283,6 +283,7 @@ describe("git graph bridge", () => {
     for (const id of [
       "vcs.log.copyRevision",
       "clip.copyCommits",
+      "clip.copyCommitsLog",
       "vcs.log.cherryPick",
       "vcs.log.checkoutRevision",
       "vcs.log.compareWithLocal",
@@ -333,7 +334,13 @@ describe("git graph bridge", () => {
     const a = commit("a".repeat(40), ["b".repeat(40)]);
     const b = commit("b".repeat(40), ["c".repeat(40)]);
     const ids = actionIds(await bridge().commitMenu(a, [a, b]));
-    for (const id of ["vcs.log.cherryPick", "vcs.log.compareVersions", "vcs.log.squashCommits", "clip.copyCommits"])
+    for (const id of [
+      "vcs.log.cherryPick",
+      "vcs.log.compareVersions",
+      "vcs.log.squashCommits",
+      "clip.copyCommits",
+      "clip.copyCommitsLog",
+    ])
       expect(ids).toContain(id);
   });
 
