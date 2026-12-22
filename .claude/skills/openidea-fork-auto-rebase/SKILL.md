@@ -9,7 +9,7 @@ description: Unattended pipeline that rebases the OpenIDEA fork's develop onto t
 
 ## 範圍
 
-只做一件事：把 develop 搬到上游最新 release，閘門全過而且是 CLEAN 或 MECHANICAL 就移動 develop 並發版。MANUAL 的照樣盡力解完、跑完閘門，再做第 3b 步的自審：通過就同樣移動 develop 並發版，沒通過才留 PR 給使用者。使用者要的是「不是有衝突就問我」：判斷得了的自己判斷、自己找人審；照第 3b 步第 5 點把不擋的 finding 列進已知問題總表 #823；視窗 chrome 由第 3c 步在本機實機檢查。交回時只留使用者才能決定或才做得到的事。交人分兩級：技術判斷（解法對不對、finding 成不成立、該歸哪一類、advisor 也判斷不了的）由你和 Fable 裁定：用 Agent 工具派 `model: "fable"` 的審查者，給它 finding、證據與你的看法，照它的裁定做，Fable 也判斷不了才交人。Fable 只依證據判定 finding 成不成立、符不符合第 3b 步第 5 點各類的條件，不能豁免那些條件或保留路徑，也不能放行 fork 造成的紅、fork 造成的資料遺失；只有 FORK.md「Reserved for the user」的保留項（ClipCode 格式、更新鏈、削弱閘門的修正；視窗 chrome 只在第 3c 步沒過或做不了時）、FORK.md 標為 the user's call 的客製取捨、上游改壞的 fork 功能，以及第 2、3 步要交人的紅才找使用者。其中保留項的交人照樣留 needs-human、自己不核可，由主線派 Fable 預審過後核可發版，不等使用者（使用者 2026-12-21 的決定，FORK.md「Reserved for the user」）。慢沒關係；做不下去就停下來交人，不要為了發版硬修。
+只做一件事：把 develop 搬到上游最新 release，閘門全過而且是 CLEAN 或 MECHANICAL 就移動 develop 並發版。MANUAL 的照樣盡力解完、跑完閘門，再做第 3b 步的自審：通過就同樣移動 develop 並發版，沒通過才留 PR 給使用者。使用者要的是「不是有衝突就問我」：判斷得了的自己判斷、自己找人審；照第 3b 步第 5 點把不擋的 finding 列進已知問題總表 `docs/fork/known-issues.md`；視窗 chrome 由第 3c 步在本機實機檢查。交回時只留使用者才能決定或才做得到的事。交人分兩級：技術判斷（解法對不對、finding 成不成立、該歸哪一類、advisor 也判斷不了的）由你和 Fable 裁定：用 Agent 工具派 `model: "fable"` 的審查者，給它 finding、證據與你的看法，照它的裁定做，Fable 也判斷不了才交人。Fable 只依證據判定 finding 成不成立、符不符合第 3b 步第 5 點各類的條件，不能豁免那些條件或保留路徑，也不能放行 fork 造成的紅、fork 造成的資料遺失；只有 FORK.md「Reserved for the user」的保留項（ClipCode 格式、更新鏈、削弱閘門的修正；視窗 chrome 只在第 3c 步沒過或做不了時）、FORK.md 標為 the user's call 的客製取捨、上游改壞的 fork 功能，以及第 2、3 步要交人的紅才找使用者。其中保留項的交人照樣留 needs-human、自己不核可，由主線派 Fable 預審過後核可發版，不等使用者（使用者 2026-12-21 的決定，FORK.md「Reserved for the user」）。慢沒關係；做不下去就停下來交人，不要為了發版硬修。
 
 不處理，只列進第 7 步通知：這次沒碰到的既有問題、功能改進與重構、第 3c 步以外的實機 UI 測試。
 
@@ -299,7 +299,7 @@ develop 一移動（含已在 HEAD 不重推的情況）就列出這次 rebase �
    - 第一行：Release 用 `基於上游 vNEW（上一版基於 vOLD）`，main 基底照第 0 步。
    - 上游這次的重點：讀 `gh release view <tag> -R l0ng-ai/openidea --json body` 裡 vOLD 之後到 vNEW 的每一版，挑使用者看得到的改動，每項一行
    - fork 這次的改動：上一個已發布的 fork release（只有 tag、沒有 Release 的不算）的 tag 建立之後合併進 develop 的 PR（`gh pr list -R audichuang/openidea --base develop --state merged --search "merged:>=$(git for-each-ref --format='%(creatordate:iso-strict)' refs/tags/<它的 tag>)" --json number,title`；用 tag 時間不用發布時間：推 tag 到發布之間合併的 PR 會被漏掉），挑使用者看得到的，每項一行附 PR 編號；都沒有就寫「fork 功能無變更，只跟上上游」。重組後的 commit 標題是主題名，不代表這次改了什麼。
-   - 第 3b 步列進 #823 的問題（含上游自己的 bug），每個一行寫現象，附「#823」；沒有就不寫這段
+   - 第 3b 步列進已知問題總表（`docs/fork/known-issues.md`）的問題（含上游自己的 bug），每個一行寫現象；沒有就不寫這段
    - 這次 rebase 的模式與衝突一句話；第 3b 步放行的寫「MANUAL，自審通過」；PR 上有 HEAD 的 chrome-verified 留言的（含交人前那一輪留下的）接「視窗 chrome 已在 Mac mini 實測（瀏海螢幕未測）」，沒有的接「未實機測試」
 3. 推 tag 前，不論從哪條路徑進來（第 4 步移動、develop-moved 續跑、發版失敗改發 `fork/develop`、RELEASE），都重查要發的 sha：`git show fork/develop:.github/scripts/fork-ci-evidence.sh > "$MAIN/.rebase-review/fork-ci-evidence.sh" && bash "$MAIN/.rebase-review/fork-ci-evidence.sh" <sha>` 結束碼 0（第 3 步的發版閘門：同一個 SHA 有一個 develop 或 `rebase/**` 上的 Fork CI run，最新 attempt 必過的 job 全綠，而且這個 SHA 的任何 Fork CI run 都沒有紅的必過 job、沒有失敗後必過 job 還沒全綠的重跑，證據 run 的必過 job 跑完之後才開始的 run 紅了不算：同一份程式已經過了，後來的紅是 flake，develop 的由 `Alert on red develop` 開 issue 追（#862）；條件見腳本開頭，release workflow 推 tag 後也會自己再查）。develop push 的 run 還在跑不等它。只因為沒有全跑的 run 而被拒（例如只改 workflow 的 develop push，scope 跳過了大部分 job）：`gh workflow run fork-ci.yml -R audichuang/openidea --ref develop` 補一次完整 run，照第 3 步「發版閘門」的等法（`gh-wait run <id> -R audichuang/openidea -t 50` 後跑腳本）再查。有紅的就不推 tag、不發版，PR 有就留 needs-human 寫明，沒有就寫進第 7 步通知。要發的 sha 之後 develop 只多了純文件 commit（`fork-release.yml` 的 `paths-ignore` 清單）時，tag 仍打在要發的 sha：那些 push 不建候選，文件也不進 app（v0.1.56-fork.8 打在 #735 之前的候選會被取消時學到的）。
    為讓 PR 先取得 macOS runner 而取消 develop push CI 時，發版前先查同一 SHA 那一輪的 job。fork.5 的 run 46760303211 顯示 cancelled，但裡面必過的 job 已經有紅的（當時看的是 `Fork CI passed`，現在腳本看必過的 job 與 `Fork CI release gate`）；另開全綠的 run 仍會被這筆失敗擋下（它在全綠的 run 跑完之前就開始了，所以第 3 點「後來的紅不算」管不到它）。遇到這種情況，先排除第 3 步的冷編逾時，再對原 run 執行一次 `gh run rerun <id> -R audichuang/openidea --failed`，等它轉綠後再查 CI 證據。
@@ -376,7 +376,7 @@ app 下次啟動會提示更新，按更新即可
 
 閘門與 CI 的狀態照實寫：有「上游也紅」或排除不擋的項目時，不寫「都綠」「全過」，寫「N 個和上游一樣紅」（v0.1.47 的推播說閘門都綠，其實遠端 nextest 有 2 個和上游一樣的紅）。
 
-細節（衝突、這次列進 #823 的每個上游問題與影響、閘門與 CI、重跑過或上游也紅的 job、develop 有沒有移動、對 develop 開著的 PR、沒刪的 worktree、第 3d 步盤點檔的路徑與候選數量、第 3c 步證據的路徑）寫在 PR 留言與對話裡。前面各步說「列進通知」「寫進通知」的，也寫在這些細節裡，只有要使用者動手的才進 Bark。最後在對話裡印出 Bark 的內容，再列這些細節。
+細節（衝突、這次列進已知問題總表的每個上游問題與影響、閘門與 CI、重跑過或上游也紅的 job、develop 有沒有移動、對 develop 開著的 PR、沒刪的 worktree、第 3d 步盤點檔的路徑與候選數量、第 3c 步證據的路徑）寫在 PR 留言與對話裡。前面各步說「列進通知」「寫進通知」的，也寫在這些細節裡，只有要使用者動手的才進 Bark。最後在對話裡印出 Bark 的內容，再列這些細節。
 
 ## 限制
 
