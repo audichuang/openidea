@@ -229,6 +229,8 @@ describe("copyClip non-text decision", () => {
     expect(n.body).toBe("Commit 1 (rewrite legacy) not created: Existing file is not UTF-8; not overwritten");
     // Shown even when "1 commits created" was muted with Don't Show Again.
     expect(n.userInitiated).toBe(true);
+    // Don't Show Again on it would mute the success with the same title instead.
+    expect(n.suppressGroupAction).toBe(false);
   });
 
   it("Cancel writes nothing", async () => {

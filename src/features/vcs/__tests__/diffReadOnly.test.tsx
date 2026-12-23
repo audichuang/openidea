@@ -90,6 +90,7 @@ describe("DiffEditor readOnly preview", { timeout: 15_000 }, () => {
     const { container } = show();
     await waitFor(() => expect(container.querySelector(".cm-include-hunk")).not.toBeNull(), loaded);
     expect(await screen.findByRole("button", { name: "Revert Change" })).toBeTruthy();
+    expect(container.querySelector("[aria-label='Revert Change']")).not.toBeNull();
     const menu = await contextMenu(container);
     expect(menu.getByRole("menuitem", { name: "Stage Change (git add hunk)" })).toBeTruthy();
   });
@@ -104,8 +105,10 @@ describe("DiffEditor readOnly preview", { timeout: 15_000 }, () => {
     expect(menu.queryByRole("menuitem", { name: "Stage Change (git add hunk)" })).toBeNull();
     expect(container.querySelector(".cm-include-hunk")).toBeNull();
     expect(container.querySelector(".cm-include-gutter")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Revert Change" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Stage Change (git add hunk)" })).toBeNull();
+    // By label: the gutters stay aria-hidden here, so a role query would miss a button in them.
+    expect(container.querySelector("[aria-label='Revert Change']")).toBeNull();
+    expect(container.querySelector("[aria-label='Stage Change (git add hunk)']")).toBeNull();
+    expect(container.querySelector(".cm-diffArrow")).toBeNull();
     expect(screen.queryByRole("button", { name: /^Revert$/ })).toBeNull();
     expect(container.querySelector(".cm-content[contenteditable='true']")).toBeNull();
     expect(useCommit.getState()).toBe(before);

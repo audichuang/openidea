@@ -425,6 +425,7 @@ export function reportPaste(r: ClipPasteResult, commits: boolean) {
     level: failed ? "warning" : "info",
     // The title is the same as a full success's: muting that one must not drop the failures too.
     userInitiated: failed,
+    suppressGroupAction: failed ? false : undefined,
     title,
     body: lines.length ? lines.join("\n") : undefined,
   });
