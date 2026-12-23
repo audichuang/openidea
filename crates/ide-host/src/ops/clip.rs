@@ -446,9 +446,9 @@ fn below_roots(project: &Path, content_roots: &[PathBuf], p: &Path) -> PathBuf {
         .unwrap_or(p)
 }
 
-fn outside_root(p: &Path) -> PathBuf {
+fn outside_root(p: &Path, opts: &RunOptions) -> PathBuf {
     let at = if p.is_dir() && std::fs::read_dir(p).is_err() { p.parent().unwrap_or(p) } else { p };
-    repo_root(at, &RunOptions::default())
+    repo_root(at, opts)
         .unwrap_or_else(|_| if at.is_dir() { at.to_path_buf() } else { at.parent().unwrap_or(at).to_path_buf() })
 }
 
@@ -738,7 +738,7 @@ pub fn copy_in_cancellable(
                         skipped_paths.push(p.to_string_lossy().replace('\\', "/"));
                         continue;
                     }
-                    let dir = outside_root(p);
+                    let dir = outside_root(p, opts);
                     if !absolute.contains(&dir) {
                         absolute.push(dir.clone());
                     }
@@ -1723,23 +1723,36 @@ pub fn copy_scan_commits(
         let project_canon = dunce::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
         items.retain(|i| portable(&project_canon, i, false));
         if !items.is_empty() {
-            items = git_selection(project, content_roots, items)?.into_filtered_items(settings);
+            items = transfer::filtered_items(project, content_roots, items, settings).map_err(err)?;
         }
-        let mut parents = HashMap::new();
+        let is_deleted = |i: &ExportItem| i.change_type == Some(ide_clip::format::ChangeType::Deleted);
+        let mut deleting: Vec<String> = items
+            .iter()
+            .filter(|i| is_deleted(i))
+            .filter_map(|i| match &i.source {
+                transfer::SourceKind::Commit { rev } => Some(rev.clone()),
+                _ => None,
+            })
+            .collect();
+        deleting.sort();
+        deleting.dedup();
+        let parents = transfer::parents_of(&git, &deleting, opts).map_err(err)?;
         let mut files = Vec::with_capacity(items.len());
         for i in items {
             files.push(CopiedFile {
-                contents: contents_of(&git, &i, &mut parents, opts)?,
-                deleted: i.change_type == Some(ide_clip::format::ChangeType::Deleted),
+                contents: contents_of(&i, &parents),
+                deleted: is_deleted(&i),
                 path: i.relative_path,
             });
         }
         (git, files, settings.max_text_file_bytes())
     };
-    let measured = measure(&git, files, max_text, opts).map_err(err)?;
+    let mut measured = measure(&git, files, max_text, opts).map_err(err)?;
     let root = git.root();
     let name = root.file_name().map_or_else(|| root.to_string_lossy(), |n| n.to_string_lossy()).into_owned();
     let mut tree = ClipScanNode { path: root.to_path_buf(), name, dir: true, ..Default::default() };
+    // In path order the files of a folder follow each other: see `add_file`.
+    measured.sort_by(|a, b| a.path.split('/').cmp(b.path.split('/')));
     let both = files_and_folders(&measured);
     for file in &measured {
         add_file(&mut tree, file, 0, &both);
@@ -1761,28 +1774,18 @@ fn source_repo(source: &ClipCopySource) -> &Path {
 }
 
 /// Where a full source copy reads `item`: at its commit, or for a deleted file in the first parent that has it.
-fn contents_of(
-    git: &Git,
-    item: &ExportItem,
-    parents: &mut HashMap<String, Vec<String>>,
-    opts: &RunOptions,
-) -> IdeResult<Vec<Vec<String>>> {
+fn contents_of(item: &ExportItem, parents: &HashMap<String, Vec<String>>) -> Vec<Vec<String>> {
     let path = &item.relative_path;
     let deleted = item.change_type == Some(ide_clip::format::ChangeType::Deleted);
     let revs = match &item.source {
-        _ if item.gitlink => return Ok(Vec::new()),
-        transfer::SourceKind::Commit { rev } if deleted => {
-            if !parents.contains_key(rev) {
-                parents.insert(rev.clone(), git.parents_with(rev, opts).map_err(err)?);
-            }
-            parents[rev].clone()
-        }
+        _ if item.gitlink => return Vec::new(),
+        transfer::SourceKind::Commit { rev } if deleted => parents.get(rev).cloned().unwrap_or_default(),
         transfer::SourceKind::Commit { rev } => vec![rev.clone()],
         transfer::SourceKind::Range { base, .. } if deleted => vec![base.clone()],
         transfer::SourceKind::Range { tip, .. } => vec![tip.clone()],
-        _ => return Ok(Vec::new()),
+        _ => return Vec::new(),
     };
-    Ok(vec![revs.iter().map(|rev| format!("{rev}:{path}")).collect()])
+    vec![revs.iter().map(|rev| format!("{rev}:{path}")).collect()]
 }
 
 /// The paths of `files` that are also a folder of others.
@@ -1803,10 +1806,8 @@ fn add_file(folder: &mut ClipScanNode, file: &MeasuredFile, from: usize, both: &
     let name = &file.path[from..end];
     let clash = both.contains(&file.path[..end]);
     let leaf = clash || end == file.path.len();
-    // Files are told apart by path, so only a folder or a clash can be there already; the files arrive in
-    // path order, which puts it near the end.
-    let known =
-        if leaf && !clash { None } else { folder.children.iter().rposition(|c| c.dir != leaf && c.name == name) };
+    // The files arrive in path order, so an entry that is there already is the last child.
+    let known = folder.children.last().filter(|c| c.name == name).map(|_| folder.children.len() - 1);
     let at = known.unwrap_or_else(|| {
         let path = folder.path.join(name);
         folder.children.push(ClipScanNode { path, name: name.into(), dir: !leaf, ..Default::default() });
@@ -3715,6 +3716,33 @@ mod tests {
         picked_files(&tree, "", &mut out);
         assert!(!out.is_empty() && out.iter().all(|(_, size, _)| *size == 9.0), "{out:?}");
         assert!(out.iter().any(|(p, ..)| p == "f3"), "{out:?}");
+    }
+
+    /// The copy refuses a path that is now a link out of the repository; the picker must open to untick it.
+    #[cfg(unix)]
+    #[test]
+    fn the_commit_picker_opens_when_a_file_is_now_a_link_out_of_the_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = repo(&tmp.path().join("a"));
+        for f in ["one.txt", "two.txt"] {
+            fs::write(a.join(f), "x\n").unwrap();
+        }
+        git(&a, &["add", "."]);
+        git(&a, &["commit", "-q", "-m", "both"]);
+        fs::write(tmp.path().join("outside"), "o\n").unwrap();
+        fs::remove_file(a.join("two.txt")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("outside"), a.join("two.txt")).unwrap();
+        let settings = ide_clip::settings::normalize(&serde_json::json!({
+            "useFilters": true,
+            "useExcludeFilters": true,
+            "filterRules": [{ "type": "PATH", "action": "EXCLUDE", "value": "none", "enabled": true }],
+        }));
+        let rev = git(&a, &["rev-parse", "HEAD"]);
+        let source = |paths| ClipCopySource::CommitFiles { repo: a.clone(), rev: rev.clone(), paths };
+        let tree = copy_scan_commits(&a, &[], &source(vec![]), &settings, &RunOptions::default()).unwrap();
+        assert!(tree.children.iter().any(|c| c.name == "two.txt"));
+        let picked = copy(&a, source(vec![tree.path.join("one.txt")]), &settings).unwrap();
+        assert_eq!(picked.files, 1);
     }
 
     #[test]

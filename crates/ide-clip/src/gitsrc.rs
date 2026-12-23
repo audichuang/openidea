@@ -128,12 +128,16 @@ thread_local! {
 fn git_program() -> PathBuf {
     #[cfg(unix)]
     if let Some(path) = std::env::var_os("PATH") {
-        use std::os::unix::fs::PermissionsExt;
-        let runnable = |p: &PathBuf| {
-            p.is_absolute() && std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        };
-        if let Some(found) = std::env::split_paths(&path).map(|dir| dir.join("git")).find(runnable) {
-            return found;
+        use nix::unistd::{AccessFlags, access};
+        for dir in std::env::split_paths(&path) {
+            // A relative folder is looked up from the child's working directory: leave that to the system.
+            if !dir.is_absolute() {
+                break;
+            }
+            let git = dir.join("git");
+            if git.is_file() && access(&git, AccessFlags::X_OK).is_ok() {
+                return git;
+            }
         }
     }
     PathBuf::from("git")

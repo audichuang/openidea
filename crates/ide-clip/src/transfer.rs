@@ -1993,15 +1993,61 @@ fn finish_reader<T>(blobs: &mut BlobReader, outcome: Result<T, TransferError>) -
     }
 }
 
-impl ExportSelection {
-    /// The items a copy of this selection takes: those its filter rules let through.
-    pub fn into_filtered_items(mut self, settings: &Settings) -> Vec<ExportItem> {
-        let primary = self.primary_root.clone().or_else(|| self.roots.first().cloned());
-        let anchor = anchor_resolver(&self);
-        let items = std::mem::take(&mut self.items);
-        let passes = |i: &ExportItem| item_passes_filters(&self, settings, primary.as_ref(), anchor.as_ref(), i);
-        items.into_iter().filter(passes).collect()
+/// The `items` a copy anchored on `project` ([`ExportSelection::anchored`]) lets through its filter rules.
+/// Unlike planning the copy this checks nothing else, so one item it would refuse can still be left out.
+pub fn filtered_items(
+    project: &Path,
+    content_roots: &[PathBuf],
+    items: Vec<ExportItem>,
+    settings: &Settings,
+) -> Result<Vec<ExportItem>, TransferError> {
+    if !settings.use_filters {
+        return Ok(items);
     }
+    let anchor_root = CanonicalRootId::new(project)?;
+    let mut project_roots: Vec<CanonicalRootId> = Vec::new();
+    for id in content_roots.iter().filter_map(|r| CanonicalRootId::new(r).ok()) {
+        if id != anchor_root && !project_roots.contains(&id) {
+            project_roots.push(id);
+        }
+    }
+    let mut roots: Vec<CanonicalRootId> = Vec::new();
+    for item in &items {
+        if !roots.contains(&item.root) {
+            roots.push(item.root.clone());
+        }
+    }
+    let primary = roots.first().cloned();
+    let selection = ExportSelection {
+        roots,
+        primary_root: None,
+        items: Vec::new(),
+        source_root: None,
+        spelled_root: None,
+        filter_root: None,
+        absolute_roots: Vec::new(),
+        anchor_root: Some(anchor_root),
+        project_roots,
+        non_text: NonTextMode::Exclude,
+    };
+    let anchor = anchor_resolver(&selection);
+    let passes = |i: &ExportItem| item_passes_filters(&selection, settings, primary.as_ref(), anchor.as_ref(), i);
+    Ok(items.into_iter().filter(passes).collect())
+}
+
+/// The parents of each of `revs`, asked in one go.
+pub fn parents_of(
+    git: &Git,
+    revs: &[String],
+    opts: &RunOptions,
+) -> Result<HashMap<String, Vec<String>>, TransferError> {
+    let mut found = crate::commit_batch::parents(git, revs, opts)?;
+    for rev in revs {
+        if !found.contains_key(rev) {
+            found.insert(rev.clone(), git.parents_with(rev, opts)?);
+        }
+    }
+    Ok(found)
 }
 
 /// Whether the copy's filter rules let `item` through.
