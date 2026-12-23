@@ -472,6 +472,10 @@ fn find_header_path<'a>(line: &'a str, custom: Option<&HeaderPattern>) -> Option
     if let Some(path) = custom.and_then(|c| c.find(line)) {
         return Some(path);
     }
+    // Most lines of a copy have no colon: skip the regex for them.
+    if !line.contains(':') {
+        return None;
+    }
     let caps = GENERIC_FILE_HEADER.captures(line)?;
     let raw_path = caps.get(2)?.as_str();
     if caps.get(1).is_none() && !is_likely_bare_file_header_path(raw_path) {

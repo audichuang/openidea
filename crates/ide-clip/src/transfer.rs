@@ -1377,6 +1377,25 @@ fn capture_file_freshness(
     Ok(Some(FileFreshness { size, mtime, content_hash }))
 }
 
+type HeadAndIndex = (Option<String>, Option<String>, String);
+
+/// HEAD's commit, the ref it is on and the index path from one Git process: each copy checks them
+/// three times. `None` when that answer is not three plain lines (an unborn HEAD, a newline in the path).
+fn head_and_index(git: &Git, opts: &RunOptions) -> Result<Option<HeadAndIndex>, TransferError> {
+    const ARGS: [&str; 6] = ["rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD", "--git-path", "index"];
+    let out = match git.run_with(&ARGS, opts) {
+        Ok(out) => out,
+        Err(GitError::Failed { .. }) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let text = String::from_utf8_lossy(strict_git_stdout(&out, opts, "rev-parse HEAD")?);
+    let lines: Vec<&str> = text.lines().collect();
+    let [commit, head_ref, index] = lines[..] else { return Ok(None) };
+    // Detached: HEAD itself is the full name.
+    let head_ref = (head_ref != "HEAD").then(|| head_ref.to_string());
+    Ok(Some((Some(commit.to_string()), head_ref, index.to_string())))
+}
+
 fn capture_repo_freshness(root: &Path, opts: &RunOptions) -> Result<RepoFreshness, TransferError> {
     cancelled_err(opts, "plan-export")?;
     let git = match Git::open_with(root, opts) {
@@ -1387,26 +1406,26 @@ fn capture_repo_freshness(root: &Path, opts: &RunOptions) -> Result<RepoFreshnes
         Err(e) => return Err(TransferError::Git(e)),
     };
 
-    // Unborn and detached are answers; any other Git failure is an error.
-    let head_commit = git.head_with(opts)?;
-    let head_ref = git.head_ref_with(opts)?;
-
-    let index_hash = match git.run_with(&["rev-parse", "--git-path", "index"], opts) {
-        Ok(out) => {
+    let (head_commit, head_ref, git_path_str) = match head_and_index(&git, opts)? {
+        Some(found) => found,
+        None => {
+            // Unborn and detached are answers; any other Git failure is an error.
+            let head_commit = git.head_with(opts)?;
+            let head_ref = git.head_ref_with(opts)?;
+            let out = git.run_with(&["rev-parse", "--git-path", "index"], opts)?;
             let stdout = strict_git_stdout(&out, opts, "rev-parse --git-path index")?;
-            let git_path_str = String::from_utf8_lossy(stdout).trim().to_string();
-            let index_path = if Path::new(&git_path_str).is_absolute() {
-                PathBuf::from(git_path_str)
-            } else {
-                git.root().join(git_path_str)
-            };
-            if not_found_as_none(fs::metadata(&index_path))?.is_some() {
-                Some(hash_file(&index_path, opts)?)
-            } else {
-                None
-            }
+            (head_commit, head_ref, String::from_utf8_lossy(stdout).trim().to_string())
         }
-        Err(e) => return Err(TransferError::Git(e)),
+    };
+    let index_path = if Path::new(&git_path_str).is_absolute() {
+        PathBuf::from(git_path_str)
+    } else {
+        git.root().join(git_path_str)
+    };
+    let index_hash = if not_found_as_none(fs::metadata(&index_path))?.is_some() {
+        Some(hash_file(&index_path, opts)?)
+    } else {
+        None
     };
 
     Ok(RepoFreshness { head_commit, head_ref, index_hash })
@@ -1972,6 +1991,63 @@ fn finish_reader<T>(blobs: &mut BlobReader, outcome: Result<T, TransferError>) -
             if cleanup || outcome.is_ok() { Err(close_err) } else { outcome }
         }
     }
+}
+
+/// The `items` a copy anchored on `project` ([`ExportSelection::anchored`]) lets through its filter rules.
+/// Unlike planning the copy this checks nothing else, so one item it would refuse can still be left out.
+pub fn filtered_items(
+    project: &Path,
+    content_roots: &[PathBuf],
+    items: Vec<ExportItem>,
+    settings: &Settings,
+) -> Result<Vec<ExportItem>, TransferError> {
+    if !settings.use_filters {
+        return Ok(items);
+    }
+    let anchor_root = CanonicalRootId::new(project)?;
+    let mut project_roots: Vec<CanonicalRootId> = Vec::new();
+    for id in content_roots.iter().filter_map(|r| CanonicalRootId::new(r).ok()) {
+        if id != anchor_root && !project_roots.contains(&id) {
+            project_roots.push(id);
+        }
+    }
+    let mut roots: Vec<CanonicalRootId> = Vec::new();
+    for item in &items {
+        if !roots.contains(&item.root) {
+            roots.push(item.root.clone());
+        }
+    }
+    let primary = roots.first().cloned();
+    let selection = ExportSelection {
+        roots,
+        primary_root: None,
+        items: Vec::new(),
+        source_root: None,
+        spelled_root: None,
+        filter_root: None,
+        absolute_roots: Vec::new(),
+        anchor_root: Some(anchor_root),
+        project_roots,
+        non_text: NonTextMode::Exclude,
+    };
+    let anchor = anchor_resolver(&selection);
+    let passes = |i: &ExportItem| item_passes_filters(&selection, settings, primary.as_ref(), anchor.as_ref(), i);
+    Ok(items.into_iter().filter(passes).collect())
+}
+
+/// The parents of each of `revs`, asked in one go.
+pub fn parents_of(
+    git: &Git,
+    revs: &[String],
+    opts: &RunOptions,
+) -> Result<HashMap<String, Vec<String>>, TransferError> {
+    let mut found = crate::commit_batch::parents(git, revs, opts)?;
+    for rev in revs {
+        if !found.contains_key(rev) {
+            found.insert(rev.clone(), git.parents_with(rev, opts)?);
+        }
+    }
+    Ok(found)
 }
 
 /// Whether the copy's filter rules let `item` through.
@@ -3415,8 +3491,33 @@ pub fn plan_commit_export_exact_with_non_text(
     max_serialized_bytes: usize,
     non_text: CommitNonTextOptions,
 ) -> Result<CommitExport, TransferError> {
+    plan_commit_export_of_paths(git, tip, selected, None, opts, max_serialized_bytes, non_text)
+}
+
+/// The files the commits [`plan_commit_export_exact_with`] would copy carry; see [`commits::changed_blobs`].
+pub fn commit_blobs_exact(
+    git: &Git,
+    tip: &str,
+    selected: &[String],
+    opts: &RunOptions,
+) -> Result<Vec<(String, Option<String>)>, TransferError> {
+    let chain = select_exact_chain(git, tip, selected, opts, None)?;
+    commits::changed_blobs(git, &chain, opts).map_err(TransferError::Commit)
+}
+
+/// [`plan_commit_export_exact_with_non_text`] with only the files of `only`;
+/// see [`commits::copy_commits_of_paths`].
+pub fn plan_commit_export_of_paths(
+    git: &Git,
+    tip: &str,
+    selected: &[String],
+    only: Option<&BTreeSet<String>>,
+    opts: &RunOptions,
+    max_serialized_bytes: usize,
+    non_text: CommitNonTextOptions,
+) -> Result<CommitExport, TransferError> {
     let chain = select_exact_chain(git, tip, selected, opts, Some(max_serialized_bytes))?;
-    commits::copy_commits_with_non_text(git, &chain, opts, max_serialized_bytes, non_text)
+    commits::copy_commits_of_paths(git, &chain, only, opts, max_serialized_bytes, non_text)
         .map_err(TransferError::Commit)
 }
 

@@ -761,6 +761,7 @@ async fn clipcode_still_works_after_a_workspace_member_folder_is_deleted() {
     let copied = ops::clip::clip_copy(
         &host,
         "main",
+        ide_core::RequestId(1),
         ops::clip::ClipCopySource::Files { paths: vec![a.join("x.txt")] },
         ops::clip::ClipNonTextMode::Exclude,
     )

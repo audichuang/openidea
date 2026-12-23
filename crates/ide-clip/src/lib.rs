@@ -13,6 +13,7 @@ pub mod format;
 pub mod fsutil;
 pub mod gitrun;
 pub mod gitsrc;
+pub mod measure;
 pub mod nontext;
 pub mod paths;
 pub mod restore;

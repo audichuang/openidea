@@ -199,6 +199,7 @@ clip_copy                                    trusted            project_host bin
 clip_copy_branch_series                      trusted            project_host bindings async
 clip_copy_commits_log                        trusted            project_host bindings async
 clip_copy_scan                               trusted            project_host bindings async
+clip_copy_scan_commits                       trusted            project_host bindings async
 clip_paste_apply                             trusted            project_host bindings async
 clip_paste_branch_series                     trusted            project_host bindings async
 clip_paste_preview                           trusted            project_host bindings async

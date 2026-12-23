@@ -4776,6 +4776,7 @@
   "Read-only: the table has no primary key to identify rows.": "Read-only: the table has no primary key to identify rows.",
   "Read-only: the table schema could not be identified in the result database.": "Read-only: the table schema could not be identified in the result database.",
   "Reading .NET projects": "Reading .NET projects",
+  "Reading the files of the commits…": "Reading the files of the commits…",
   "Reading Unity project…": "Reading Unity project…",
   "Reading endpoints…": "Reading endpoints…",
   "Reading sys.path": "Reading sys.path",

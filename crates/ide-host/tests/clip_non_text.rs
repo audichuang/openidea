@@ -188,7 +188,7 @@ fn commits_carry_the_image_only_when_included() {
     git(&src, &["add", "-A"]);
     git(&src, &["commit", "-q", "-m", "add logo"]);
     let tip = git(&src, &["rev-parse", "HEAD"]);
-    let source = ClipCopySource::Commits { repo: src.clone(), tip: tip.clone(), selected: vec![tip] };
+    let source = ClipCopySource::Commits { repo: src.clone(), tip: tip.clone(), selected: vec![tip], paths: vec![] };
     let settings = Settings::default();
 
     let exclude = copy_with(&src, source.clone(), &settings, ClipNonTextMode::Exclude).unwrap();
@@ -226,7 +226,7 @@ fn corrupt_commit_entry_previews_as_corrupt_not_binary() {
     git(&src, &["add", "-A"]);
     git(&src, &["commit", "-q", "-m", "add logo"]);
     let tip = git(&src, &["rev-parse", "HEAD"]);
-    let source = ClipCopySource::Commits { repo: src.clone(), tip: tip.clone(), selected: vec![tip] };
+    let source = ClipCopySource::Commits { repo: src.clone(), tip: tip.clone(), selected: vec![tip], paths: vec![] };
     let settings = Settings::default();
     let include = copy_with(&src, source, &settings, ClipNonTextMode::Include).unwrap();
 
@@ -605,7 +605,8 @@ fn a_commit_refused_by_the_non_utf8_guard_is_not_created_and_named() {
     git(&src, &["add", "-A"]);
     git(&src, &["commit", "-q", "-m", "add b"]);
     let tip = git(&src, &["rev-parse", "HEAD"]);
-    let source = ClipCopySource::Commits { repo: src.clone(), tip: tip.clone(), selected: vec![first, tip] };
+    let source =
+        ClipCopySource::Commits { repo: src.clone(), tip: tip.clone(), selected: vec![first, tip], paths: vec![] };
     let settings = Settings::default();
     let copied = copy_with(&src, source, &settings, ClipNonTextMode::Include).unwrap();
 

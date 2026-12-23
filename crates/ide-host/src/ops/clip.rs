@@ -8,6 +8,7 @@ use ide_clip::commits::CommitNonTextOptions;
 use ide_clip::commits::{self, CommitsPayload, FilePlan, ReplaySkipReason};
 use ide_clip::gitrun::RunOptions;
 use ide_clip::gitsrc::{Git, GitSource};
+use ide_clip::measure::{CopiedFile, MeasuredFile, measure};
 use ide_clip::nontext::NonTextSummary;
 use ide_clip::restore::{
     FsProbe, RestoreBase, RestoreSelection, SkipReason, suggest_folder_match, suggest_restore_base,
@@ -22,7 +23,7 @@ use ide_command::command;
 use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -77,7 +78,15 @@ pub enum ClipCopySource {
     /// the newest listed commit that touches it (`[DELETED]` when deleted there).
     CommitList { repo: PathBuf, revs: Vec<String>, paths: Vec<PathBuf> },
     /// Commits for replay: `selected` must be one first-parent chain ending at `tip`.
-    Commits { repo: PathBuf, tip: String, selected: Vec<String> },
+    /// `paths` narrows them to those files; a commit that keeps none is left out.
+    Commits {
+        repo: PathBuf,
+        tip: String,
+        selected: Vec<String>,
+        #[serde(default)]
+        #[specta(optional)]
+        paths: Vec<PathBuf>,
+    },
     /// The first-parent commits of `base`..`tip`, for replay (a pull request's commits).
     CommitRange { repo: PathBuf, base: String, tip: String },
 }
@@ -237,9 +246,9 @@ fn n(v: usize) -> u32 {
     u32::try_from(v).unwrap_or(u32::MAX)
 }
 
-fn repo_root(path: &Path) -> IdeResult<PathBuf> {
+fn repo_root(path: &Path, opts: &RunOptions) -> IdeResult<PathBuf> {
     let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
-    let git = Git::open(dir).map_err(err)?;
+    let git = Git::open_with(dir, opts).map_err(err)?;
     Ok(git.root().to_path_buf())
 }
 
@@ -269,13 +278,16 @@ struct GitItems {
 }
 
 /// The labelled changes of `source` in each repository of `paths` (or `repo`), narrowed to `paths`.
-fn git_items(repos: &[(PathBuf, Vec<PathBuf>)], source: impl Fn() -> GitSource) -> IdeResult<GitItems> {
-    let opts = RunOptions::default();
+fn git_items(
+    repos: &[(PathBuf, Vec<PathBuf>)],
+    source: impl Fn() -> GitSource,
+    opts: &RunOptions,
+) -> IdeResult<GitItems> {
     let mut found = GitItems { items: Vec::new(), non_utf8: Vec::new() };
     for (root, paths) in repos {
-        let git = Git::open(root).map_err(err)?;
+        let git = Git::open_with(root, opts).map_err(err)?;
         let id = CanonicalRootId::new(git.root()).map_err(err)?;
-        let changed = changed_items(&id, &git, &source(), &opts).map_err(err)?;
+        let changed = changed_items(&id, &git, &source(), opts).map_err(err)?;
         let narrowed = narrow(&id, changed, &rel_set(git.root(), paths), paths.is_empty());
         found.items.extend(narrowed.items);
         found.non_utf8.extend(narrowed.non_utf8);
@@ -285,10 +297,7 @@ fn git_items(repos: &[(PathBuf, Vec<PathBuf>)], source: impl Fn() -> GitSource) 
 
 /// The part of `changed` inside the `wanted` paths (repo-relative), or all of it.
 fn narrow(id: &CanonicalRootId, changed: ChangedItems, wanted: &BTreeSet<String>, all: bool) -> GitItems {
-    let selected = |rel: &str| {
-        // "" is the repository itself (its root was selected).
-        all || wanted.contains("") || wanted.iter().any(|w| rel == w || rel.starts_with(&format!("{w}/")))
-    };
+    let selected = |rel: &str| all || ide_clip::paths::is_under(wanted, rel);
     let non_utf8 = changed.non_utf8_paths.into_iter().filter(|p| selected(p));
     GitItems {
         non_utf8: non_utf8.map(|p| (id.path().to_path_buf(), p)).collect(),
@@ -305,8 +314,9 @@ fn git_copy(
     found: GitItems,
     settings: &Settings,
     mode: ClipNonTextMode,
+    opts: &RunOptions,
 ) -> IdeResult<ClipCopyResult> {
-    git_copy_spelled(project, content_roots, found, settings, mode, false)
+    git_copy_spelled(project, content_roots, found, settings, mode, false, opts)
 }
 
 /// [`git_copy`]; `worktree_relative` spells each file by its path in its repository (see [`worktree_selection`]).
@@ -317,32 +327,16 @@ fn git_copy_spelled(
     settings: &Settings,
     mode: ClipNonTextMode,
     worktree_relative: bool,
+    opts: &RunOptions,
 ) -> IdeResult<ClipCopyResult> {
     // Named as the payload would spell them: relative to the project when the repository is inside it.
     let project_canon = dunce::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
-    let shown = |root: &Path, rel: String| match root.strip_prefix(&project_canon) {
-        Ok(sub) if !sub.as_os_str().is_empty() => format!("{}/{rel}", sub.to_string_lossy().replace('\\', "/")),
-        _ => rel,
-    };
+    let shown = |root: &Path, rel: String| shown_in(&project_canon, root, rel);
     let mut refusals = WalkRefusals::default();
     for (root, name) in found.non_utf8 {
         refusals.unportable(shown(&root, name));
     }
-    // The header carries the repository's folder too: inside the project its project-relative path follows the
-    // same rule; outside, the absolute path is spelled, which must hold no control character (a newline would
-    // start a forged header).
-    let portable = |i: &ExportItem| {
-        let rel = &i.relative_path;
-        ide_clip::paths::is_exportable_relative_path(rel)
-            && (worktree_relative
-                || match i.root.path().strip_prefix(&project_canon) {
-                    Ok(sub) if !sub.as_os_str().is_empty() => {
-                        ide_clip::paths::is_exportable_relative_path(&shown(i.root.path(), rel.clone()))
-                    }
-                    Ok(_) => true,
-                    Err(_) => !i.root.path().to_string_lossy().chars().any(char::is_control),
-                })
-    };
+    let portable = |i: &ExportItem| portable(&project_canon, i, worktree_relative);
     let (items, unportable): (Vec<_>, Vec<_>) = found.items.into_iter().partition(portable);
     for item in unportable {
         refusals.unportable(shown(item.root.path(), item.relative_path));
@@ -356,7 +350,31 @@ fn git_copy_spelled(
     } else {
         git_selection(project, content_roots, items)?
     };
-    file_copy(sel, skipped, Vec::new(), refusals, settings, mode)
+    file_copy(sel, skipped, Vec::new(), refusals, settings, mode, opts)
+}
+
+/// `rel` of the repository `root` as the payload spells it: relative to the project when `root` is inside it.
+fn shown_in(project_canon: &Path, root: &Path, rel: String) -> String {
+    match root.strip_prefix(project_canon) {
+        Ok(sub) if !sub.as_os_str().is_empty() => format!("{}/{rel}", sub.to_string_lossy().replace('\\', "/")),
+        _ => rel,
+    }
+}
+
+/// Whether a copy can carry `item`'s name. The header carries the repository's folder too: inside the project its
+/// project-relative path follows the same rule; outside, the absolute path is spelled, which must hold no control
+/// character (a newline would start a forged header).
+fn portable(project_canon: &Path, item: &ExportItem, worktree_relative: bool) -> bool {
+    let (root, rel) = (item.root.path(), &item.relative_path);
+    ide_clip::paths::is_exportable_relative_path(rel)
+        && (worktree_relative
+            || match root.strip_prefix(project_canon) {
+                Ok(sub) if !sub.as_os_str().is_empty() => {
+                    ide_clip::paths::is_exportable_relative_path(&shown_in(project_canon, root, rel.clone()))
+                }
+                Ok(_) => true,
+                Err(_) => !root.to_string_lossy().chars().any(char::is_control),
+            })
 }
 
 /// A files result that copied nothing because every selected path was skipped: it names what was skipped, which
@@ -383,10 +401,10 @@ fn refused_result(
 }
 
 /// `paths` grouped by repository, in first-seen order.
-fn by_repo(paths: &[PathBuf]) -> IdeResult<Vec<(PathBuf, Vec<PathBuf>)>> {
+fn by_repo(paths: &[PathBuf], opts: &RunOptions) -> IdeResult<Vec<(PathBuf, Vec<PathBuf>)>> {
     let mut out: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
     for p in paths {
-        let root = repo_root(p)?;
+        let root = repo_root(p, opts)?;
         match out.iter_mut().find(|(r, _)| *r == root) {
             Some((_, list)) => list.push(p.clone()),
             None => out.push((root, vec![p.clone()])),
@@ -428,9 +446,9 @@ fn below_roots(project: &Path, content_roots: &[PathBuf], p: &Path) -> PathBuf {
         .unwrap_or(p)
 }
 
-fn outside_root(p: &Path) -> PathBuf {
+fn outside_root(p: &Path, opts: &RunOptions) -> PathBuf {
     let at = if p.is_dir() && std::fs::read_dir(p).is_err() { p.parent().unwrap_or(p) } else { p };
-    repo_root(at)
+    repo_root(at, opts)
         .unwrap_or_else(|_| if at.is_dir() { at.to_path_buf() } else { at.parent().unwrap_or(at).to_path_buf() })
 }
 
@@ -441,9 +459,10 @@ fn file_copy(
     primary_refusals: WalkRefusals,
     settings: &Settings,
     mode: ClipNonTextMode,
+    opts: &RunOptions,
 ) -> IdeResult<ClipCopyResult> {
     let sel = sel.with_non_text(mode.into());
-    let report = copy_selection_detailed(sel, settings, &RunOptions::default(), |_| {}).map_err(|e| match e {
+    let report = copy_selection_detailed(sel, settings, opts, |_| {}).map_err(|e| match e {
         TransferError::EmptySelection => IdeError::invalid("Nothing to copy: every selected file was skipped"),
         e => err(e),
     })?;
@@ -615,6 +634,62 @@ pub fn copy_in(
     Ok(result)
 }
 
+/// The files a copy of commits' full source takes, narrowed to its `paths`. An error when the commits
+/// change nothing.
+fn commit_items(source: &ClipCopySource, opts: &RunOptions) -> IdeResult<GitItems> {
+    let (paths, found) = match source {
+        ClipCopySource::CommitFiles { repo, rev, paths } => {
+            (paths, git_items(&[(repo_root(repo, opts)?, paths.clone())], || GitSource::Commit(rev.clone()), opts)?)
+        }
+        ClipCopySource::Range { repo, base, tip, paths, .. } => (
+            paths,
+            git_items(
+                &[(repo_root(repo, opts)?, paths.clone())],
+                || GitSource::Range(base.clone(), tip.clone()),
+                opts,
+            )?,
+        ),
+        ClipCopySource::RootRange { repo, tip, paths } => {
+            let root = repo_root(repo, opts)?;
+            let empty = Git::open_with(&root, opts).map_err(err)?.empty_tree_with(opts).map_err(err)?;
+            (paths, git_items(&[(root, paths.clone())], || GitSource::Range(empty.clone(), tip.clone()), opts)?)
+        }
+        ClipCopySource::CommitList { repo, revs, paths } => (paths, commit_list_items(repo, revs, paths, opts)?),
+        _ => return Err(IdeError::invalid("Not a copy of commits")),
+    };
+    if found.items.is_empty() && found.non_utf8.is_empty() && paths.is_empty() {
+        return Err(IdeError::no_net_changes());
+    }
+    Ok(found)
+}
+
+/// The union of what `revs` (newest first) changed: a path keeps the item of the newest commit touching it.
+fn commit_list_items(repo: &Path, revs: &[String], paths: &[PathBuf], opts: &RunOptions) -> IdeResult<GitItems> {
+    let git = Git::open_with(&repo_root(repo, opts)?, opts).map_err(err)?;
+    let id = CanonicalRootId::new(git.root()).map_err(err)?;
+    let wanted = rel_set(git.root(), paths);
+    let mut picked = GitItems { items: Vec::new(), non_utf8: Vec::new() };
+    // Paths a newer selected commit renamed away: they no longer exist there.
+    let mut renamed_away: HashSet<String> = HashSet::new();
+    let mut taken: HashSet<String> = HashSet::new();
+    for mut changed in changed_items_of_commits(&id, &git, revs, opts).map_err(err)? {
+        let renamed_from = std::mem::take(&mut changed.renamed_from);
+        let found = narrow(&id, changed, &wanted, paths.is_empty());
+        for name in found.non_utf8 {
+            if !picked.non_utf8.contains(&name) {
+                picked.non_utf8.push(name);
+            }
+        }
+        for item in found.items {
+            if !renamed_away.contains(&item.relative_path) && taken.insert(item.relative_path.clone()) {
+                picked.items.push(item);
+            }
+        }
+        renamed_away.extend(renamed_from);
+    }
+    Ok(picked)
+}
+
 /// [`copy_in`] with the non-text choice: `Include` carries non-text files within
 /// `maxNonTextFileSizeKB` as Base64; `Exclude` is today's payload plus the summary. When only
 /// non-text files are found and `Exclude` leaves them out, this returns an empty `text` with the
@@ -626,7 +701,18 @@ pub fn copy_in_with(
     settings: &Settings,
     non_text: ClipNonTextMode,
 ) -> IdeResult<ClipCopyResult> {
-    let opts = RunOptions::default();
+    copy_in_cancellable(project, content_roots, source, settings, non_text, &RunOptions::default())
+}
+
+/// [`copy_in_with`] that stops when `opts` is cancelled.
+pub fn copy_in_cancellable(
+    project: &Path,
+    content_roots: &[PathBuf],
+    source: ClipCopySource,
+    settings: &Settings,
+    non_text: ClipNonTextMode,
+    opts: &RunOptions,
+) -> IdeResult<ClipCopyResult> {
     match source {
         ClipCopySource::Files { paths } => {
             let mut skipped = 0;
@@ -652,7 +738,7 @@ pub fn copy_in_with(
                         skipped_paths.push(p.to_string_lossy().replace('\\', "/"));
                         continue;
                     }
-                    let dir = outside_root(p);
+                    let dir = outside_root(p, opts);
                     if !absolute.contains(&dir) {
                         absolute.push(dir.clone());
                     }
@@ -710,93 +796,40 @@ pub fn copy_in_with(
                 .map_err(err)?
                 .with_source_root(source_root)
                 .with_spelled_root(spelled_root);
-            file_copy(sel, skipped, skipped_paths, refusals, settings, non_text)
+            file_copy(sel, skipped, skipped_paths, refusals, settings, non_text, opts)
         }
         ClipCopySource::Changes { paths, side } => {
-            let repos = by_repo(&paths)?;
+            let repos = by_repo(&paths, opts)?;
             let mut found = match side {
-                ClipChangeSide::Staged => git_items(&repos, || GitSource::Staged)?,
-                ClipChangeSide::Working | ClipChangeSide::Unstaged => git_items(&repos, || GitSource::Working)?,
+                ClipChangeSide::Staged => git_items(&repos, || GitSource::Staged, opts)?,
+                ClipChangeSide::Working | ClipChangeSide::Unstaged => git_items(&repos, || GitSource::Working, opts)?,
             };
             if matches!(side, ClipChangeSide::Unstaged) {
                 for item in &mut found.items {
                     item.source = transfer::SourceKind::Unstaged;
                 }
             }
-            git_copy(project, content_roots, found, settings, non_text)
+            git_copy(project, content_roots, found, settings, non_text, opts)
         }
-        ClipCopySource::CommitFiles { repo, rev, paths } => {
-            let root = repo_root(&repo)?;
-            let no_filter = paths.is_empty();
-            let found = git_items(&[(root.clone(), paths)], || GitSource::Commit(rev.clone()))?;
-            if found.items.is_empty() && found.non_utf8.is_empty() && no_filter {
-                return Err(IdeError::no_net_changes());
-            }
-            git_copy(project, content_roots, found, settings, non_text)
-        }
-        ClipCopySource::Range { repo, base, tip, paths, repo_relative } => {
-            let root = repo_root(&repo)?;
-            let no_filter = paths.is_empty();
-            let found = git_items(&[(root.clone(), paths)], || GitSource::Range(base.clone(), tip.clone()))?;
-            if found.items.is_empty() && found.non_utf8.is_empty() && no_filter {
-                return Err(IdeError::no_net_changes());
-            }
+        ClipCopySource::Range { ref repo, repo_relative, .. } => {
+            let found = commit_items(&source, opts)?;
             // Nested repositories, submodules and their worktrees keep the project path.
-            let worktree_relative = repo_relative && is_project_worktree(project, &root)?;
-            git_copy_spelled(project, content_roots, found, settings, non_text, worktree_relative)
+            let worktree_relative = repo_relative && is_project_worktree(project, &repo_root(repo, opts)?)?;
+            git_copy_spelled(project, content_roots, found, settings, non_text, worktree_relative, opts)
         }
-        ClipCopySource::RootRange { repo, tip, paths } => {
-            let root = repo_root(&repo)?;
-            let no_filter = paths.is_empty();
-            let empty = Git::open(&root).map_err(err)?.empty_tree_with(&opts).map_err(err)?;
-            let found = git_items(&[(root.clone(), paths)], || GitSource::Range(empty.clone(), tip.clone()))?;
-            if found.items.is_empty() && found.non_utf8.is_empty() && no_filter {
-                return Err(IdeError::no_net_changes());
-            }
-            git_copy(project, content_roots, found, settings, non_text)
+        ClipCopySource::CommitFiles { .. } | ClipCopySource::RootRange { .. } | ClipCopySource::CommitList { .. } => {
+            git_copy(project, content_roots, commit_items(&source, opts)?, settings, non_text, opts)
         }
-        ClipCopySource::CommitList { repo, revs, paths } => {
-            let root = repo_root(&repo)?;
-            let no_filter = paths.is_empty();
-            let mut picked = GitItems { items: Vec::new(), non_utf8: Vec::new() };
-            // Paths a newer selected commit renamed away: they no longer exist there.
-            let mut renamed_away: HashSet<String> = HashSet::new();
-            let mut taken: HashSet<String> = HashSet::new();
-            let git = Git::open(&root).map_err(err)?;
-            let id = CanonicalRootId::new(git.root()).map_err(err)?;
-            let wanted = rel_set(git.root(), &paths);
-            // Newest first: a path keeps the item of the newest selected commit touching it.
-            for mut changed in changed_items_of_commits(&id, &git, &revs, &opts).map_err(err)? {
-                let renamed_from = std::mem::take(&mut changed.renamed_from);
-                let found = narrow(&id, changed, &wanted, no_filter);
-                for name in found.non_utf8 {
-                    if !picked.non_utf8.contains(&name) {
-                        picked.non_utf8.push(name);
-                    }
-                }
-                for item in found.items {
-                    if renamed_away.contains(&item.relative_path) {
-                        continue;
-                    }
-                    if taken.insert(item.relative_path.clone()) {
-                        picked.items.push(item);
-                    }
-                }
-                renamed_away.extend(renamed_from);
-            }
-            if picked.items.is_empty() && picked.non_utf8.is_empty() && no_filter {
-                return Err(IdeError::no_net_changes());
-            }
-            git_copy(project, content_roots, picked, settings, non_text)
-        }
-        ClipCopySource::Commits { repo, tip, selected } => {
-            let git = Git::open(&repo).map_err(err)?;
+        ClipCopySource::Commits { repo, tip, selected, paths } => {
+            let git = Git::open_with(&repo, opts).map_err(err)?;
+            let only = (!paths.is_empty()).then(|| rel_set(git.root(), &paths));
             let options = CommitNonTextOptions::from_settings(settings, non_text.into());
-            let export = transfer::plan_commit_export_exact_with_non_text(
+            let export = transfer::plan_commit_export_of_paths(
                 &git,
                 &tip,
                 &selected,
-                &opts,
+                only.as_ref(),
+                opts,
                 CLIPBOARD_PAYLOAD_MAX,
                 options,
             )
@@ -804,13 +837,13 @@ pub fn copy_in_with(
             Ok(commit_result(export, settings))
         }
         ClipCopySource::CommitRange { repo, base, tip } => {
-            let git = Git::open(&repo).map_err(err)?;
+            let git = Git::open_with(&repo, opts).map_err(err)?;
             let options = CommitNonTextOptions::from_settings(settings, non_text.into());
             let export = transfer::plan_commit_export_with_non_text(
                 &git,
                 Some((&base, &tip)),
                 None,
-                &opts,
+                opts,
                 CLIPBOARD_PAYLOAD_MAX,
                 options,
             )
@@ -1066,7 +1099,7 @@ pub fn paste_preview_remapped(
     }
     if commits::is_commit_payload(text) {
         let payload: CommitsPayload = commits::parse_commit_payload(text).map_err(err)?;
-        let root = repo_root(repo.unwrap_or(dest))?;
+        let root = repo_root(repo.unwrap_or(dest), &opts)?;
         let preview = CommitReplayPreview::capture_in(&root, &root, &payload, &opts).map_err(err)?;
         let plan = preview.plan();
         let commits = plan
@@ -1664,6 +1697,142 @@ static SCAN_POOL: std::sync::LazyLock<rayon::ThreadPool> = std::sync::LazyLock::
         .expect("cannot build the copy picker's thread pool")
 });
 
+/// The picker's tree of the files a copy of commits takes, under its repository. A replay copy
+/// (`Commits`) counts every version of a file it carries; the ClipCode filters apply to the others only.
+pub fn copy_scan_commits(
+    project: &Path,
+    content_roots: &[PathBuf],
+    source: &ClipCopySource,
+    settings: &Settings,
+    opts: &RunOptions,
+) -> IdeResult<ClipScanNode> {
+    let (git, files, max_text) = if let ClipCopySource::Commits { repo, tip, selected, .. } = source {
+        let git = Git::open_with(repo, opts).map_err(err)?;
+        let mut versions: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
+        for (path, blob) in transfer::commit_blobs_exact(&git, tip, selected, opts).map_err(err)? {
+            versions.entry(path).or_default().extend(blob.map(|oid| vec![oid]));
+        }
+        let files =
+            versions.into_iter().map(|(path, contents)| CopiedFile { path, contents, deleted: false }).collect();
+        (git, files, CLIPBOARD_PAYLOAD_MAX as u64)
+    } else {
+        let mut items = commit_items(source, opts)?.items;
+        // Without an item, only names a copy cannot carry changed: the copy says which.
+        let git = Git::open_with(items.first().map_or(source_repo(source), |i| i.root.path()), opts).map_err(err)?;
+        // The files the copy leaves out: a name it cannot carry, and what its filters exclude.
+        let project_canon = dunce::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+        items.retain(|i| portable(&project_canon, i, false));
+        if !items.is_empty() {
+            items = transfer::filtered_items(project, content_roots, items, settings).map_err(err)?;
+        }
+        let is_deleted = |i: &ExportItem| i.change_type == Some(ide_clip::format::ChangeType::Deleted);
+        let mut deleting: Vec<String> = items
+            .iter()
+            .filter(|i| is_deleted(i))
+            .filter_map(|i| match &i.source {
+                transfer::SourceKind::Commit { rev } => Some(rev.clone()),
+                _ => None,
+            })
+            .collect();
+        deleting.sort();
+        deleting.dedup();
+        let parents = transfer::parents_of(&git, &deleting, opts).map_err(err)?;
+        let mut files = Vec::with_capacity(items.len());
+        for i in items {
+            files.push(CopiedFile {
+                contents: contents_of(&i, &parents),
+                deleted: is_deleted(&i),
+                path: i.relative_path,
+            });
+        }
+        (git, files, settings.max_text_file_bytes())
+    };
+    let mut measured = measure(&git, files, max_text, opts).map_err(err)?;
+    let root = git.root();
+    let name = root.file_name().map_or_else(|| root.to_string_lossy(), |n| n.to_string_lossy()).into_owned();
+    let mut tree = ClipScanNode { path: root.to_path_buf(), name, dir: true, ..Default::default() };
+    // In path order the files of a folder follow each other: see `add_file`.
+    measured.sort_by(|a, b| a.path.split('/').cmp(b.path.split('/')));
+    let both = files_and_folders(&measured);
+    for file in &measured {
+        add_file(&mut tree, file, 0, &both);
+    }
+    sort_tree(&mut tree);
+    Ok(tree)
+}
+
+fn source_repo(source: &ClipCopySource) -> &Path {
+    match source {
+        ClipCopySource::CommitFiles { repo, .. }
+        | ClipCopySource::Range { repo, .. }
+        | ClipCopySource::RootRange { repo, .. }
+        | ClipCopySource::CommitList { repo, .. }
+        | ClipCopySource::Commits { repo, .. }
+        | ClipCopySource::CommitRange { repo, .. } => repo,
+        ClipCopySource::Files { .. } | ClipCopySource::Changes { .. } => Path::new(""),
+    }
+}
+
+/// Where a full source copy reads `item`: at its commit, or for a deleted file in the first parent that has it.
+fn contents_of(item: &ExportItem, parents: &HashMap<String, Vec<String>>) -> Vec<Vec<String>> {
+    let path = &item.relative_path;
+    let deleted = item.change_type == Some(ide_clip::format::ChangeType::Deleted);
+    let revs = match &item.source {
+        _ if item.gitlink => return Vec::new(),
+        transfer::SourceKind::Commit { rev } if deleted => parents.get(rev).cloned().unwrap_or_default(),
+        transfer::SourceKind::Commit { rev } => vec![rev.clone()],
+        transfer::SourceKind::Range { base, .. } if deleted => vec![base.clone()],
+        transfer::SourceKind::Range { tip, .. } => vec![tip.clone()],
+        _ => return Vec::new(),
+    };
+    vec![revs.iter().map(|rev| format!("{rev}:{path}")).collect()]
+}
+
+/// The paths of `files` that are also a folder of others.
+fn files_and_folders(files: &[MeasuredFile]) -> HashSet<String> {
+    let folders: HashSet<&str> =
+        files.iter().flat_map(|f| f.path.match_indices('/').map(|(at, _)| &f.path[..at])).collect();
+    files.iter().filter(|f| folders.contains(f.path.as_str())).map(|f| f.path.clone()).collect()
+}
+
+/// Adds `file` below `folder`, whose path is the first `from` bytes of the file's. A path of `both` (a file in
+/// one commit, a folder in another) is one row: the copy takes a path with everything below it, so the two
+/// cannot be ticked apart.
+fn add_file(folder: &mut ClipScanNode, file: &MeasuredFile, from: usize, both: &HashSet<String>) {
+    folder.size += file.size as f64;
+    folder.files += 1;
+    folder.tokens += file.tokens as f64;
+    let end = file.path[from..].find('/').map_or(file.path.len(), |at| from + at);
+    let name = &file.path[from..end];
+    let clash = both.contains(&file.path[..end]);
+    let leaf = clash || end == file.path.len();
+    // The files arrive in path order, so an entry that is there already is the last child.
+    let known = folder.children.last().filter(|c| c.name == name).map(|_| folder.children.len() - 1);
+    let at = known.unwrap_or_else(|| {
+        let path = folder.path.join(name);
+        folder.children.push(ClipScanNode { path, name: name.into(), dir: !leaf, ..Default::default() });
+        folder.children.len() - 1
+    });
+    let node = &mut folder.children[at];
+    if !leaf {
+        return add_file(node, file, end + 1, both);
+    }
+    node.size += file.size as f64;
+    node.files += 1;
+    node.tokens += file.tokens as f64;
+    if file.over_limit {
+        node.flag = Some("overLimit".into());
+    } else if file.non_text && node.flag.is_none() {
+        node.flag = Some("nonText".into());
+    }
+}
+
+/// Folders first, then by name, as the Project tree lists them.
+fn sort_tree(folder: &mut ClipScanNode) {
+    folder.children.sort_by_cached_key(|c| (!c.dir, c.name.to_lowercase(), c.name.clone()));
+    folder.children.iter_mut().for_each(sort_tree);
+}
+
 struct Scan<'a> {
     project: &'a Path,
     content_roots: &'a [PathBuf],
@@ -1829,6 +1998,7 @@ impl Scan<'_> {
 pub async fn clip_copy(
     host: &Host,
     window: &str,
+    request: ide_core::RequestId,
     source: ClipCopySource,
     #[default] non_text: ClipNonTextMode,
 ) -> IdeResult<ClipCopyResult> {
@@ -1837,7 +2007,33 @@ pub async fn clip_copy(
     if !matches!(source, ClipCopySource::Files { .. }) {
         host.ensure_git_enabled(window)?;
     }
-    blocking(move || copy_in_with(&project.root, &project.content_roots(), source, &settings, non_text)).await
+    cancellable(host, request, move |opts| {
+        copy_in_cancellable(&project.root, &project.content_roots(), source, &settings, non_text, opts)
+    })
+    .await
+}
+
+/// Runs a copy's `work`, stopping its Git processes when `request` is cancelled: a copy the user gave up
+/// on would otherwise keep the Git slots (`ide_clip::gitrun::MAX_CONCURRENT_GIT`) the next one waits for.
+async fn cancellable<T: Send + 'static>(
+    host: &Host,
+    request: ide_core::RequestId,
+    work: impl FnOnce(&RunOptions) -> IdeResult<T> + Send + 'static,
+) -> IdeResult<T> {
+    let cancel = host.begin_request(request);
+    let stop = ide_clip::gitrun::CancelToken::new();
+    let opts = RunOptions { cancel: Some(stop.clone()), ..RunOptions::default() };
+    let work = blocking(move || work(&opts));
+    tokio::pin!(work);
+    let result = tokio::select! {
+        done = &mut work => done,
+        () = cancel.cancelled() => {
+            stop.cancel();
+            work.await
+        }
+    };
+    host.end_request(request);
+    result
 }
 
 /// The copy picker's tree for `paths` ([`copy_scan`]); cancellable through `request`.
@@ -1857,6 +2053,23 @@ pub async fn clip_copy_scan(
             .await;
     host.end_request(request);
     result
+}
+
+/// The copy picker's tree for a copy of commits ([`copy_scan_commits`]).
+#[command(trust = trusted)]
+pub async fn clip_copy_scan_commits(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    source: ClipCopySource,
+) -> IdeResult<ClipScanNode> {
+    let project = host.project(window)?;
+    let settings = clip_settings(&project.settings.effective().vcs.clip_code);
+    host.ensure_git_enabled(window)?;
+    cancellable(host, request, move |opts| {
+        copy_scan_commits(&project.root, &project.content_roots(), &source, &settings, opts)
+    })
+    .await
 }
 
 /// Plans pasting `text`: files restore under `dest` (default: the project root),
@@ -1976,6 +2189,7 @@ ide_command::domain!(
     clip:
     clip_copy,
     clip_copy_scan,
+    clip_copy_scan_commits,
     clip_copy_branch_series,
     clip_copy_commits_log,
     clip_paste_apply,
@@ -2035,6 +2249,11 @@ mod tests {
         let c1 = commit_file(&r, "src/a.ts", Some("a1\n"), "add a");
         let c2 = commit_file(&r, "src/a.ts", Some("a2\n"), "change a");
         (m, r, c1, c2)
+    }
+
+    #[cfg(unix)]
+    fn copied_with(project: &Path, source: ClipCopySource, settings: &Settings) -> String {
+        copy(project, source, settings).unwrap().text
     }
 
     fn copied(project: &Path, source: ClipCopySource) -> String {
@@ -2709,7 +2928,10 @@ mod tests {
     fn commits_pasted_from_the_project_replay_into_the_selected_repository() {
         let tmp = tempfile::tempdir().unwrap();
         let (_, src, _, c2) = monorepo(&tmp.path().join("src"));
-        let commits = copied(&src, ClipCopySource::Commits { repo: src.clone(), tip: c2.clone(), selected: vec![c2] });
+        let commits = copied(
+            &src,
+            ClipCopySource::Commits { repo: src.clone(), tip: c2.clone(), selected: vec![c2], paths: vec![] },
+        );
         let dst = dunce::canonicalize(tmp.path()).unwrap().join("dst");
         let target = repo(&dst.join("repo"));
         fs::create_dir_all(target.join("src")).unwrap();
@@ -2938,7 +3160,7 @@ mod tests {
 
         let copied = copy(
             &a,
-            ClipCopySource::Commits { repo: a.clone(), tip: tip.clone(), selected: vec![tip, first] },
+            ClipCopySource::Commits { repo: a.clone(), tip: tip.clone(), selected: vec![tip, first], paths: vec![] },
             &Settings::default(),
         )
         .unwrap();
@@ -3334,6 +3556,256 @@ mod tests {
         assert!(out.text.contains("b.txt"), "{}", out.text);
         assert!(!out.text.contains("a.txt"), "{}", out.text);
         assert_eq!(out.files, 1, "{}", out.text);
+    }
+
+    /// Every file of a picker tree: path below the repository, size, flag.
+    fn picked_files(node: &ClipScanNode, below: &str, out: &mut Vec<(String, f64, Option<String>)>) {
+        for c in &node.children {
+            let rel = if below.is_empty() { c.name.clone() } else { format!("{below}/{}", c.name) };
+            if c.dir {
+                picked_files(c, &rel, out);
+            } else {
+                out.push((rel, c.size, c.flag.clone()));
+            }
+        }
+    }
+
+    #[test]
+    fn the_commit_picker_lists_what_a_copy_takes_and_the_copy_keeps_what_was_picked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = repo(&tmp.path().join("a"));
+        fs::create_dir_all(a.join("src/deep")).unwrap();
+        let base = commit_file(&a, "old.txt", Some("bye\n"), "add old");
+        let c1 = commit_file(&a, "src/deep/x.ts", Some("let x\n"), "add x");
+        let c2 = commit_file(&a, "src/deep/x.ts", Some("let xx\n"), "edit x");
+        git(&a, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+        let c3 = git(&a, &["rev-parse", "HEAD"]);
+        let c4 = commit_file(&a, "old.txt", None, "remove old");
+        let settings = Settings::default();
+        let tree = |source: &ClipCopySource| copy_scan_commits(&a, &[], source, &settings, &RunOptions::default());
+        let files = |source: &ClipCopySource| {
+            let mut out = Vec::new();
+            picked_files(&tree(source).unwrap(), "", &mut out);
+            out.into_iter().map(|(path, size, _)| (path, size)).collect::<Vec<_>>()
+        };
+
+        // Full source: the content at the newest commit, a deleted file's content before it went.
+        let full = |paths| ClipCopySource::Range {
+            repo: a.clone(),
+            base: base.clone(),
+            tip: c4.clone(),
+            paths,
+            repo_relative: false,
+        };
+        let list = |paths| ClipCopySource::CommitList { repo: a.clone(), revs: vec![c4.clone(), c1.clone()], paths };
+        assert_eq!(files(&full(vec![])), [("src/deep/x.ts".into(), 7.0), ("old.txt".into(), 4.0)]);
+        assert_eq!(files(&list(vec![])), [("src/deep/x.ts".into(), 6.0), ("old.txt".into(), 4.0)]);
+        let root = tree(&full(vec![])).unwrap().path;
+        assert_eq!(copied(&a, full(vec![root.clone()])), copied(&a, full(vec![])));
+        assert_eq!(copied(&a, list(vec![root.clone()])), copied(&a, list(vec![])));
+        let picked = copied(&a, full(vec![root.join("src")]));
+        assert!(picked.contains("x.ts") && !picked.contains("old.txt"), "{picked}");
+
+        // Replay: every version counts, a commit the pick emptied goes, one that was empty stays.
+        let selected = vec![c4.clone(), c3, c2, c1];
+        let replay =
+            |paths| ClipCopySource::Commits { repo: a.clone(), tip: c4.clone(), selected: selected.clone(), paths };
+        assert_eq!(files(&replay(vec![])), [("src/deep/x.ts".into(), 13.0), ("old.txt".into(), 0.0)]);
+        assert_eq!(copied(&a, replay(vec![root.clone()])), copied(&a, replay(vec![])));
+        let text = copied(&a, replay(vec![root.join("src/deep")]));
+        let payload = commits::parse_commit_payload(&text).unwrap();
+        let kept: Vec<_> = payload.commits.iter().map(|c| (c.message.trim(), c.files.len())).collect();
+        assert_eq!(kept, [("add x", 1), ("edit x", 1), ("empty", 0)]);
+        // The same for one commit, which is not read as a batch.
+        let one =
+            |paths| ClipCopySource::Commits { repo: a.clone(), tip: c4.clone(), selected: vec![c4.clone()], paths };
+        assert_eq!(copy(&a, one(vec![root.join("src")]), &settings).unwrap().commits, 0);
+
+        // A selection the copy would refuse is refused before anything is picked.
+        let gap = ClipCopySource::Commits {
+            repo: a.clone(),
+            tip: c4.clone(),
+            selected: vec![c4.clone(), base],
+            paths: vec![],
+        };
+        assert!(tree(&gap).unwrap_err().message.contains("not contiguous"));
+    }
+
+    #[test]
+    fn the_commit_picker_shows_a_deleted_non_text_file_as_the_marker_the_copy_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = repo(&tmp.path().join("a"));
+        fs::write(a.join("bin.dat"), [0u8; 500]).unwrap();
+        git(&a, &["add", "."]);
+        git(&a, &["commit", "-q", "-m", "bin"]);
+        let rev = commit_file(&a, "bin.dat", None, "gone");
+        let source = ClipCopySource::CommitFiles { repo: a.clone(), rev, paths: vec![] };
+        let mut out = Vec::new();
+        let tree = copy_scan_commits(&a, &[], &source, &Settings::default(), &RunOptions::default()).unwrap();
+        picked_files(&tree, "", &mut out);
+        assert_eq!(out, [("bin.dat".into(), 0.0, None)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_commit_picker_filters_by_project_paths_through_a_symlinked_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = repo(&tmp.path().join("a"));
+        fs::create_dir(a.join("gen")).unwrap();
+        commit_file(&a, "gen/x.txt", Some("x\n"), "gen");
+        let rev = commit_file(&a, "kept.txt", Some("k\n"), "kept");
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        let settings = ide_clip::settings::normalize(&serde_json::json!({
+            "useFilters": true,
+            "useExcludeFilters": true,
+            "filterRules": [{ "type": "PATH", "action": "EXCLUDE", "value": "gen", "enabled": true }],
+        }));
+        let source = ClipCopySource::RootRange { repo: link.clone(), tip: rev, paths: vec![] };
+        let tree = copy_scan_commits(&link, &[], &source, &settings, &RunOptions::default()).unwrap();
+        assert!(tree.children.iter().all(|c| c.name != "gen"), "{:?}", tree.children);
+        assert!(!copied_with(&link, source, &settings).contains("gen/x.txt"));
+    }
+
+    /// A project folder named like an outside content root makes that label ambiguous: the copy spells the
+    /// absolute path there, so a project-relative rule matches nothing. The picker must agree.
+    #[test]
+    fn the_commit_picker_filters_by_the_paths_the_copy_spells() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = repo(&tmp.path().join("p"));
+        fs::create_dir(project.join("lib")).unwrap();
+        let outside = repo(&tmp.path().join("x/lib"));
+        fs::create_dir(outside.join("gen")).unwrap();
+        for f in ["gen/a.txt", "b.txt"] {
+            fs::write(outside.join(f), "x\n").unwrap();
+        }
+        git(&outside, &["add", "."]);
+        git(&outside, &["commit", "-q", "-m", "both"]);
+        let settings = ide_clip::settings::normalize(&serde_json::json!({
+            "useFilters": true,
+            "useExcludeFilters": true,
+            "filterRules": [{ "type": "PATH", "action": "EXCLUDE", "value": "lib/gen", "enabled": true }],
+        }));
+        let rev = git(&outside, &["rev-parse", "HEAD"]);
+        let source = ClipCopySource::CommitFiles { repo: outside.clone(), rev, paths: vec![] };
+        let roots = [outside];
+        let tree = copy_scan_commits(&project, &roots, &source, &settings, &RunOptions::default()).unwrap();
+        let mut listed = Vec::new();
+        picked_files(&tree, "", &mut listed);
+        let copy = copy_in(&project, &roots, source, &settings).unwrap();
+        for f in ["gen/a.txt", "b.txt"] {
+            assert_eq!(listed.iter().any(|(p, ..)| p == f), copy.text.contains(f), "{f}: {listed:?}");
+        }
+        assert_eq!(listed.len() as f64, copy.files as f64);
+    }
+
+    #[test]
+    fn the_commit_picker_reads_a_file_an_octopus_merge_deleted_from_the_parent_that_had_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = repo(&tmp.path().join("a"));
+        let base = git(&a, &["rev-parse", "HEAD"]);
+        let mut parents = Vec::new();
+        for n in 1..=3 {
+            git(&a, &["checkout", "-q", "--detach", &base]);
+            parents.push(commit_file(&a, &format!("f{n}"), Some("12345678\n"), "side"));
+        }
+        let tree = git(&a, &["rev-parse", &format!("{}^{{tree}}", base)]);
+        let args = ["commit-tree", &tree, "-p", &parents[0], "-p", &parents[1], "-p", &parents[2], "-m", "octopus"];
+        let source = ClipCopySource::CommitFiles { repo: a.clone(), rev: git(&a, &args), paths: vec![] };
+        let tree = copy_scan_commits(&a, &[], &source, &Settings::default(), &RunOptions::default()).unwrap();
+        let mut out = Vec::new();
+        picked_files(&tree, "", &mut out);
+        assert!(!out.is_empty() && out.iter().all(|(_, size, _)| *size == 9.0), "{out:?}");
+        assert!(out.iter().any(|(p, ..)| p == "f3"), "{out:?}");
+    }
+
+    /// The copy refuses a path that is now a link out of the repository; the picker must open to untick it.
+    #[cfg(unix)]
+    #[test]
+    fn the_commit_picker_opens_when_a_file_is_now_a_link_out_of_the_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = repo(&tmp.path().join("a"));
+        for f in ["one.txt", "two.txt"] {
+            fs::write(a.join(f), "x\n").unwrap();
+        }
+        git(&a, &["add", "."]);
+        git(&a, &["commit", "-q", "-m", "both"]);
+        fs::write(tmp.path().join("outside"), "o\n").unwrap();
+        fs::remove_file(a.join("two.txt")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("outside"), a.join("two.txt")).unwrap();
+        let settings = ide_clip::settings::normalize(&serde_json::json!({
+            "useFilters": true,
+            "useExcludeFilters": true,
+            "filterRules": [{ "type": "PATH", "action": "EXCLUDE", "value": "none", "enabled": true }],
+        }));
+        let rev = git(&a, &["rev-parse", "HEAD"]);
+        let source = |paths| ClipCopySource::CommitFiles { repo: a.clone(), rev: rev.clone(), paths };
+        let tree = copy_scan_commits(&a, &[], &source(vec![]), &settings, &RunOptions::default()).unwrap();
+        assert!(tree.children.iter().any(|c| c.name == "two.txt"));
+        let picked = copy(&a, source(vec![tree.path.join("one.txt")]), &settings).unwrap();
+        assert_eq!(picked.files, 1);
+    }
+
+    #[test]
+    fn a_path_that_was_a_file_and_a_folder_is_one_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = repo(&tmp.path().join("a"));
+        let c1 = commit_file(&a, "both", Some("file\n"), "as a file");
+        let c2 = commit_file(&a, "both", None, "gone");
+        fs::create_dir_all(a.join("both")).unwrap();
+        let c3 = commit_file(&a, "both/in.txt", Some("in\n"), "as a folder");
+        let source =
+            ClipCopySource::Commits { repo: a.clone(), tip: c3.clone(), selected: vec![c3, c2, c1], paths: vec![] };
+        let tree = copy_scan_commits(&a, &[], &source, &Settings::default(), &RunOptions::default()).unwrap();
+        let rows: Vec<_> = tree.children.iter().map(|c| (c.name.as_str(), c.dir, c.files, c.size)).collect();
+        assert_eq!(rows, [("both", false, 2, 8.0)]);
+        assert_eq!(tree.files, 2);
+    }
+
+    #[test]
+    fn a_cancelled_copy_of_commits_stops() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = repo(&tmp.path().join("a"));
+        let tip = commit_file(&a, "x.txt", Some("x\n"), "x");
+        let stop = ide_clip::gitrun::CancelToken::new();
+        stop.cancel();
+        let opts = RunOptions { cancel: Some(stop), ..RunOptions::default() };
+        let settings = Settings::default();
+        for source in [
+            ClipCopySource::Commits { repo: a.clone(), tip: tip.clone(), selected: vec![tip.clone()], paths: vec![] },
+            ClipCopySource::CommitFiles { repo: a.clone(), rev: tip.clone(), paths: vec![] },
+            ClipCopySource::CommitList { repo: a.clone(), revs: vec![tip.clone()], paths: vec![] },
+        ] {
+            let scan = copy_scan_commits(&a, &[], &source, &settings, &opts).unwrap_err().message;
+            let copy =
+                copy_in_cancellable(&a, &[], source, &settings, ClipNonTextMode::Exclude, &opts).unwrap_err().message;
+            assert!(scan.contains("cancel") && copy.contains("cancel"), "{scan} / {copy}");
+        }
+    }
+
+    #[test]
+    fn the_commit_picker_flags_sizes_and_leaves_filtered_files_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = repo(&tmp.path().join("a"));
+        fs::write(a.join("big.txt"), "x".repeat(3000)).unwrap();
+        fs::write(a.join("bin.dat"), [0u8, 1, 2]).unwrap();
+        fs::write(a.join("secret.env"), "k\n").unwrap();
+        git(&a, &["add", "."]);
+        git(&a, &["commit", "-q", "-m", "all"]);
+        let source =
+            ClipCopySource::CommitFiles { repo: a.clone(), rev: git(&a, &["rev-parse", "HEAD"]), paths: vec![] };
+        let settings = ide_clip::settings::normalize(&serde_json::json!({
+            "maxFileSizeKB": 1,
+            "useFilters": true,
+            "useExcludeFilters": true,
+            "filterRules": [{ "type": "PATTERN", "action": "EXCLUDE", "value": "*.env", "enabled": true }],
+        }));
+        let mut out = Vec::new();
+        picked_files(&copy_scan_commits(&a, &[], &source, &settings, &RunOptions::default()).unwrap(), "", &mut out);
+        assert_eq!(
+            out,
+            [("big.txt".into(), 3000.0, Some("overLimit".into())), ("bin.dat".into(), 3.0, Some("nonText".into()))]
+        );
     }
 
     #[test]

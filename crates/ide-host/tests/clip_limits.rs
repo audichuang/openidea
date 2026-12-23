@@ -318,7 +318,8 @@ fn largest_file_bytes_is_exact_in_files_and_commits_modes() {
     assert_eq!(files_incl.largest_file_bytes, 1200.0);
 
     // Commits mode: Exclude ignores non-text file and deleted file; Include uses raw bytes.
-    let commits_src = ClipCopySource::Commits { repo: root.clone(), tip: tip.clone(), selected: vec![tip] };
+    let commits_src =
+        ClipCopySource::Commits { repo: root.clone(), tip: tip.clone(), selected: vec![tip], paths: vec![] };
     let commits_excl =
         copy_in_with(&root, &[], commits_src.clone(), &Settings::default(), ClipNonTextMode::Exclude).unwrap();
     assert_eq!(commits_excl.largest_file_bytes, 500.0);

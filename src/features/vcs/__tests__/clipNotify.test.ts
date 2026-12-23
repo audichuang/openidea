@@ -25,7 +25,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   return {
     ...real,
     call: (p: unknown) => call(p),
-    commands: { ...real.commands, clipCopy: (source: unknown) => ({ source }) },
+    commands: { ...real.commands, clipCopy: (_request: number, source: unknown) => ({ source }) },
   };
 });
 

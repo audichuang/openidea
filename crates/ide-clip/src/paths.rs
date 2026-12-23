@@ -918,6 +918,11 @@ pub fn lands_in_git_dir(target: &Path) -> bool {
     real.ancestors().any(is_git_dir)
 }
 
+/// Whether `wanted` names `rel` or a folder above it (`/`-separated; `""` is the root itself).
+pub fn is_under(wanted: &std::collections::BTreeSet<String>, rel: &str) -> bool {
+    wanted.contains("") || wanted.contains(rel) || rel.match_indices('/').any(|(i, _)| wanted.contains(&rel[..i]))
+}
+
 #[cfg(test)]
 mod tests {
 
