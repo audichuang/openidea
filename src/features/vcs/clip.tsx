@@ -144,11 +144,15 @@ async function preparing<T>(title: string, start: (request: RequestId) => Promis
   }
 }
 
-/** Kanzi takes about 0.7 s of CPU per MB and up to 1 GB of memory: after a larger copy only Brotli is measured. */
-const AUTO_KANZI_MAX = 8 * 1024 * 1024;
+/**
+ * The largest text estimated without being asked, so the cost stays bounded: Kanzi takes about 0.5 s of CPU per MB
+ * and 600 MB of memory. A larger copy gets no estimate; the picker's Estimate compression measures any size.
+ * Compared with UTF-16 length, so up to 24 MB of Chinese still gets the Brotli estimate (1.3 s).
+ */
+const AUTO_ESTIMATE_MAX = 8 * 1024 * 1024;
 let latestCopy = 0;
 async function reportCompression(text: string, id: number) {
-  const body = await compressionSummary(text, false, { kanziMax: AUTO_KANZI_MAX });
+  const body = await compressionSummary(text, false, { kanziMax: AUTO_ESTIMATE_MAX });
   if (id !== latestCopy) return;
   notifications().notify({
     group: "clipcode",
@@ -259,7 +263,7 @@ export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick 
   }
   notifyCopied(result, result !== first);
   const id = ++latestCopy;
-  if (result.notify && isTauri() && result.text.length) {
+  if (result.notify && isTauri() && result.text.length && result.text.length <= AUTO_ESTIMATE_MAX) {
     void reportCompression(result.text, id).catch(() => {
       if (id === latestCopy)
         notifications().notify({ group: "clipcode", level: "warning", title: tx("Compression estimate unavailable") });

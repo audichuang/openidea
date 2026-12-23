@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use ide_clip::commits::{CommitFile, CommitRecord, CommitsPayload, FileChange};
+use ide_clip::commits::{CommitError, CommitFile, CommitRecord, CommitsPayload, FileChange};
 use ide_clip::copy;
 use ide_clip::format::ChangeType;
 use ide_clip::gitrun::{CancelToken, Overflow, RunOptions, in_flight, leaked_slots};
@@ -19,7 +19,7 @@ use ide_clip::gitsrc::{self, Git, GitError, GitSource};
 use ide_clip::settings::Settings;
 use ide_clip::transfer::{
     CanonicalRootId, CommitReplayPreview, ExportItem, ExportSelection, ImportMapping, SourceKind, TransferError,
-    plan_commit_export_exact_with, plan_export, plan_export_with, plan_import_with,
+    plan_commit_export_exact_with, plan_commit_export_with, plan_export, plan_export_with, plan_import_with,
 };
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -104,7 +104,14 @@ fn cancelled_opts(token: CancelToken) -> RunOptions {
 }
 
 fn assert_cancelled(err: TransferError) {
-    assert!(matches!(err, TransferError::Git(GitError::Cancelled { .. })), "expected GitError::Cancelled, got {err:?}");
+    assert!(
+        matches!(
+            err,
+            TransferError::Git(GitError::Cancelled { .. })
+                | TransferError::Commit(CommitError::Git(GitError::Cancelled { .. }))
+        ),
+        "expected GitError::Cancelled, got {err:?}"
+    );
 }
 
 fn assert_runner_idle() {
@@ -273,6 +280,13 @@ fn assert_dead(pid: u32) {
 /// must already be `Cancelled` before cleanup kills that process.
 /// Caller holds [`serial`] so the PATH edit does not race other tests.
 fn assert_inflight_git_cancel(block_arg: &str, selection: ExportSelection) {
+    assert_inflight_cancel(block_arg, move |opts| plan_export_with(&selection, &Settings::default(), None, opts));
+}
+
+fn assert_inflight_cancel<T: std::fmt::Debug + Send + 'static>(
+    block_arg: &str,
+    export: impl FnOnce(&RunOptions) -> Result<T, TransferError> + Send + 'static,
+) {
     let ready_dir = tempfile::tempdir().unwrap();
     let ready = ready_dir.path().join("ready");
     let _env = EnvGuard::arm(block_arg, &ready);
@@ -280,10 +294,7 @@ fn assert_inflight_git_cancel(block_arg: &str, selection: ExportSelection) {
     let token = cancel.clone();
     let (tx, rx) = mpsc::channel();
     let handle = thread::spawn(move || {
-        let opts = cancelled_opts(token);
-        let settings = Settings::default();
-        let res = plan_export_with(&selection, &settings, None, &opts);
-        let _ = tx.send(res);
+        let _ = tx.send(export(&cancelled_opts(token)));
     });
     let mut owned = ExportThread { cancel: cancel.clone(), pid: None, handle: Some(handle) };
 
@@ -468,6 +479,23 @@ fn preview_truncation_is_not_a_successful_plan() {
         "preview truncation must surface OutputLimit, got {err:?}"
     );
     assert_runner_idle();
+}
+
+/// A pull request's Copy Commits lists its range first: Discard stops that Git process too.
+#[test]
+fn inflight_cancel_while_a_commit_range_is_listed_stops_git() {
+    let _s = serial();
+    for block_arg in ["--verify", "--first-parent"] {
+        let repo = TestRepo::new("range-cancel");
+        repo.write("a.txt", "one\n");
+        repo.commit("c1");
+        repo.write("a.txt", "two\n");
+        repo.commit("c2");
+        let git = Git::open(repo.path()).unwrap();
+        assert_inflight_cancel(block_arg, move |opts| {
+            plan_commit_export_with(&git, Some(("HEAD~1", "HEAD")), None, opts, usize::MAX)
+        });
+    }
 }
 
 #[test]
