@@ -164,7 +164,6 @@ export function sameCommitDraft(a: CommitState, b: CommitState): boolean {
     a.checks === b.checks &&
     a.dialogList === b.dialogList &&
     a.excludedStagedRepos === b.excludedStagedRepos &&
-    a.dialogList === b.dialogList &&
     a.stagingExcludedRoots === b.stagingExcludedRoots &&
     a.groupByRepo === b.groupByRepo &&
     a.excludedHunks === b.excludedHunks &&
