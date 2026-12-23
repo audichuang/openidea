@@ -612,6 +612,9 @@ pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
             // The page of a woken tab would otherwise merge it into `anchor`'s group and take the focus.
             |next| select_returning_label(app, new_window, next, true).map(|_| ()),
         )?;
+        // Fork: a tab woken into a fullscreen group enters full screen itself, which would refuse the join.
+        #[cfg(target_os = "macos")]
+        wait_until_tabbable(app, &[new_window.to_owned()], anchor)?;
     }
     let rollback = {
         let mut groups = state.groups.lock();
