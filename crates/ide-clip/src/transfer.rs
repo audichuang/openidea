@@ -3395,15 +3395,16 @@ fn select_commit_shas(
     git: &Git,
     range: Option<(&str, &str)>,
     last: Option<usize>,
+    opts: &RunOptions,
 ) -> Result<Vec<String>, TransferError> {
     match (range, last) {
-        (Some((base, tip)), None) => commits::select_range(git, base, tip).map_err(|e| match e {
+        (Some((base, tip)), None) => commits::select_range(git, base, tip, opts).map_err(|e| match e {
             CommitError::Discontinuous { base, tip, at, first_parent } => {
                 TransferError::DiscontinuousCommits { base, tip, at, first_parent }
             }
             other => TransferError::Commit(other),
         }),
-        (None, Some(n)) => commits::select_last(git, n).map_err(TransferError::Commit),
+        (None, Some(n)) => commits::select_last(git, n, opts).map_err(TransferError::Commit),
         _ => Err(TransferError::EmptySelection),
     }
 }
@@ -3414,7 +3415,7 @@ pub fn plan_commit_export(
     range: Option<(&str, &str)>,
     last: Option<usize>,
 ) -> Result<CommitsPayload, TransferError> {
-    let shas = select_commit_shas(git, range, last)?;
+    let shas = select_commit_shas(git, range, last, &RunOptions::default())?;
     commits::copy_commits(git, &shas).map_err(TransferError::Commit)
 }
 
@@ -3442,7 +3443,7 @@ pub fn plan_commit_export_with_non_text(
     max_serialized_bytes: usize,
     non_text: CommitNonTextOptions,
 ) -> Result<CommitExport, TransferError> {
-    let shas = select_commit_shas(git, range, last)?;
+    let shas = select_commit_shas(git, range, last, opts)?;
     commits::copy_commits_with_non_text(git, &shas, opts, max_serialized_bytes, non_text).map_err(TransferError::Commit)
 }
 

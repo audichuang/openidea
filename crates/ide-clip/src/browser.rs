@@ -845,7 +845,10 @@ mod tests {
         assert_eq!(filtered.commits.len(), 2);
         assert_eq!(filtered.commits[0].sha, side);
         assert_eq!(history(&git, None, "unmerged", 0, 30).unwrap().commits[0].sha, side);
-        assert_eq!(crate::commits::select_last_from(&git, &side, 2).unwrap(), [base.clone(), side.clone()]);
+        assert_eq!(
+            crate::commits::select_last_from(&git, &side, 2, &RunOptions::default()).unwrap(),
+            [base.clone(), side.clone()]
+        );
         let preview = git_preview_with(&git, &GitSource::Commit(side), "file.txt", &RunOptions::default()).unwrap();
         assert_eq!(preview.content.as_deref(), Some("side snapshot\n"));
         assert!(preview.patch.contains("-base") && preview.patch.contains("+side snapshot"));

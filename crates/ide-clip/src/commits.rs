@@ -236,7 +236,11 @@ impl CommitsPayload {
     }
 }
 
-fn contiguous_chain(git: &Git, rev_list_out: &[u8]) -> Result<Vec<(String, Option<String>)>, CommitError> {
+fn contiguous_chain(
+    git: &Git,
+    rev_list_out: &[u8],
+    opts: &RunOptions,
+) -> Result<Vec<(String, Option<String>)>, CommitError> {
     // `rev-list --parents` lines: `<sha> [<first parent> ...]`, newest first.
     let chain: Vec<(String, Option<String>)> = String::from_utf8_lossy(rev_list_out)
         .lines()
@@ -248,7 +252,7 @@ fn contiguous_chain(git: &Git, rev_list_out: &[u8]) -> Result<Vec<(String, Optio
         .collect();
     if let Some((oldest, None)) = chain.last() {
         // A shallow boundary looks parentless; it is not a real root.
-        if git.is_shallow()? {
+        if git.is_shallow_with(opts)? {
             return Err(GitError::Shallow(oldest.clone()).into());
         }
     }
@@ -257,12 +261,12 @@ fn contiguous_chain(git: &Git, rev_list_out: &[u8]) -> Result<Vec<(String, Optio
 
 /// The commits of `base..tip` (base excluded), oldest first. Every commit
 /// must lie on `tip`'s first-parent chain down to `base`.
-pub fn select_range(git: &Git, base: &str, tip: &str) -> Result<Vec<String>, CommitError> {
-    let base = git.resolve_commit(base)?;
-    let tip = git.resolve_commit(tip)?;
+pub fn select_range(git: &Git, base: &str, tip: &str, opts: &RunOptions) -> Result<Vec<String>, CommitError> {
+    let base = git.resolve_commit_with(base, opts)?;
+    let tip = git.resolve_commit_with(tip, opts)?;
     let range = format!("{base}..{tip}");
-    let out = git.run(&["rev-list", "--first-parent", "--parents", &range])?;
-    let chain = contiguous_chain(git, &out)?;
+    let out = git_bytes(git, &["rev-list", "--first-parent", "--parents", &range], opts)?;
+    let chain = contiguous_chain(git, &out, opts)?;
     let Some((oldest, first_parent)) = chain.last() else {
         return Err(CommitError::Empty);
     };
@@ -275,19 +279,19 @@ pub fn select_range(git: &Git, base: &str, tip: &str) -> Result<Vec<String>, Com
 }
 
 /// The last `n` commits on HEAD's first-parent chain, oldest first.
-pub fn select_last(git: &Git, n: usize) -> Result<Vec<String>, CommitError> {
-    select_last_from(git, "HEAD", n)
+pub fn select_last(git: &Git, n: usize, opts: &RunOptions) -> Result<Vec<String>, CommitError> {
+    select_last_from(git, "HEAD", n, opts)
 }
 
 /// Select from an explicit tip, including a root on a non-current branch.
-pub fn select_last_from(git: &Git, tip: &str, n: usize) -> Result<Vec<String>, CommitError> {
+pub fn select_last_from(git: &Git, tip: &str, n: usize, opts: &RunOptions) -> Result<Vec<String>, CommitError> {
     if n == 0 {
         return Err(CommitError::Empty);
     }
-    let tip = git.resolve_commit(tip)?;
+    let tip = git.resolve_commit_with(tip, opts)?;
     let count = n.to_string();
-    let out = git.run(&["rev-list", "--first-parent", "--parents", "-n", &count, &tip])?;
-    let chain = contiguous_chain(git, &out)?;
+    let out = git_bytes(git, &["rev-list", "--first-parent", "--parents", "-n", &count, &tip], opts)?;
+    let chain = contiguous_chain(git, &out, opts)?;
     if chain.len() < n {
         return Err(CommitError::NotEnoughCommits { requested: n, available: chain.len() });
     }
@@ -2691,9 +2695,9 @@ mod tests {
     fn commits_select_copy_and_replay_round_trip() {
         let (src, _, expected) = source();
         let g = src.open();
-        let shas = select_last(&g, 3).unwrap();
+        let shas = select_last(&g, 3, &RunOptions::default()).unwrap();
         assert_eq!(shas, expected);
-        let range = select_range(&g, &format!("{}^", expected[0]), "HEAD").unwrap();
+        let range = select_range(&g, &format!("{}^", expected[0]), "HEAD", &RunOptions::default()).unwrap();
         assert_eq!(range, expected);
 
         let payload = copy_commits(&g, &shas).unwrap();
@@ -2776,7 +2780,7 @@ mod tests {
         let g = src.open();
         // `side work` is merged in through the second parent only.
         let side = src.git(&["rev-parse", "side"]);
-        let err = select_range(&g, &side, "HEAD").unwrap_err();
+        let err = select_range(&g, &side, "HEAD", &RunOptions::default()).unwrap_err();
         match &err {
             CommitError::Discontinuous { at, first_parent, .. } => {
                 let main_work = src.git(&["rev-parse", &format!("{merge}^1")]);
@@ -2787,8 +2791,11 @@ mod tests {
             e => panic!("{e}"),
         }
         assert!(err.to_string().contains("not contiguous"));
-        assert!(matches!(select_range(&g, "HEAD", "HEAD"), Err(CommitError::Empty)));
-        assert!(matches!(select_last(&g, 99), Err(CommitError::NotEnoughCommits { available: 5, .. })));
+        assert!(matches!(select_range(&g, "HEAD", "HEAD", &RunOptions::default()), Err(CommitError::Empty)));
+        assert!(matches!(
+            select_last(&g, 99, &RunOptions::default()),
+            Err(CommitError::NotEnoughCommits { available: 5, .. })
+        ));
     }
 
     #[test]

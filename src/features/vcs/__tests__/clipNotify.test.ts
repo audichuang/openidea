@@ -62,6 +62,19 @@ describe("ClipCode notifications use their own group", () => {
     expect(notify).toHaveBeenCalledWith({ group: "clipcode", level: "info", title: message });
   });
 
+  it("does not estimate the compression of a very large copy", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    call.mockResolvedValue({
+      text: "x".repeat(8 * 1024 * 1024 + 1),
+      ...{ files: 1, mode: "files", nonText: { count: 0 }, notify: true, chars: 1, lines: 1, words: 1, tokens: 1 },
+      ...{ skippedUnreadablePaths: [], skippedUnportablePaths: [], skippedSymlinkDirPaths: [] },
+    });
+    await expect(copyClip({ kind: "files", paths: ["/p/a.txt"] })).resolves.toBe(true);
+    // Only the copy itself: the text is not sent back to be measured.
+    expect(call).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+
   it("reports a clipboard that refuses the text instead of failing silently", async () => {
     const copied = { text: "// file: a.txt\nA\n", files: 1, mode: "files", nonText: { count: 0 }, notify: false };
     call.mockResolvedValue(copied);
