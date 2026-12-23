@@ -80,7 +80,7 @@ export interface GraphBranchFilterProps {
   selected: readonly string[];
   /** A branch (or `HEAD`) picked from the list. */
   onSelect(branch: string): void;
-  /** The result of the Select… multi-choice dialog. */
+  /** The result of the Select… multi-choice popup. */
   onSelectMany(branches: string[]): void;
   onClose(): void;
 }

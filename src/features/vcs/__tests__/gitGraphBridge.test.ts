@@ -79,14 +79,8 @@ vi.mock("../changeOps", async (importOriginal) => {
   };
 });
 
-const chooseMany = vi.fn();
-vi.mock("../dialogs", async (importOriginal) => {
-  const real = await importOriginal<typeof import("../dialogs")>();
-  return { ...real, chooseMany: (opts: unknown) => chooseMany(opts) };
-});
-
 import { createElement } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { gitGraphBridge, type GraphCommit } from "@/workbench/gitGraphBridge";
 import { activate, retargetClipItems } from "../gitGraphBridge";
 import { laneColor } from "../graph";
@@ -618,14 +612,25 @@ describe("git graph bridge", () => {
     expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
-  it("chooses several branches with the Select… dialog", async () => {
-    chooseMany.mockResolvedValue(["HEAD", "zeta"]);
+  it("chooses several branches with the Select… popup", () => {
     const { onSelectMany, onClose } = renderFilter(REPO);
     fireEvent.click(screen.getByRole("button", { name: "Select…" }));
-    expect(onClose).toHaveBeenCalled();
-    expect(chooseMany).toHaveBeenCalledWith(
-      expect.objectContaining({ options: ["HEAD", "alpha", "main", "zeta", "origin/dev"], initial: [] }),
-    );
-    await waitFor(() => expect(onSelectMany).toHaveBeenCalledWith(["HEAD", "zeta"]));
+    const boxes = screen.getAllByRole<HTMLInputElement>("checkbox");
+    expect(boxes.map((b) => b.closest("label")?.textContent)).toEqual(["HEAD", "alpha", "main", "zeta", "origin/dev"]);
+    expect(boxes.some((b) => b.checked)).toBe(false);
+    fireEvent.click(boxes[0]!);
+    fireEvent.click(boxes[3]!);
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(onSelectMany).toHaveBeenCalledWith(["HEAD", "zeta"]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the branch filter when the Select… popup is cancelled", () => {
+    const { onSelectMany, onClose } = renderFilter(REPO);
+    fireEvent.click(screen.getByRole("button", { name: "Select…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onSelectMany).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
