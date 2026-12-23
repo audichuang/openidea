@@ -53,7 +53,7 @@ globs = [
 [[topic]]
 name = "規則與技能"
 about = "Fork rules, agent skills and their settings."
-globs = [".agents/*", ".claude/*", "AGENTS.md", "FORK.md", "GLOSSARY.md", ".oxlintrc.json"]
+globs = [".agents/*", ".claude/*", "AGENTS.md", "FORK.md", "GLOSSARY.md", ".oxlintrc.json", "docs/fork/*"]
 
 [[topic]]
 name = "CI 與發版"
