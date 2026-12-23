@@ -17,6 +17,8 @@ mod dictation;
 #[cfg(target_os = "macos")]
 mod dock_menu;
 mod events;
+mod fork_update_install;
+mod fork_updater;
 mod jump_list;
 #[cfg(any(target_os = "linux", test))]
 mod linux_webkit;
@@ -47,6 +49,8 @@ mod updates;
 mod web_server;
 #[cfg(any(windows, test))]
 mod window_display;
+#[cfg(any(target_os = "macos", test))]
+mod window_frames;
 mod window_groups;
 #[cfg(any(windows, test))]
 mod window_work_area;
@@ -125,6 +129,13 @@ pub fn run() {
     jump_list::set_app_id(&context.config().identifier);
     logging::init(&context.config().identifier);
     ide_core::process::raise_open_file_limit();
+    // Shows whether an installer or another launch actually started a process (#246).
+    tracing::info!(
+        version = %context.package_info().version,
+        pid = std::process::id(),
+        args = ?std::env::args_os().skip(1).collect::<Vec<_>>(),
+        "OpenIDEA starting"
+    );
     #[cfg(target_os = "linux")]
     linux_webkit::configure();
 
@@ -185,6 +196,9 @@ pub fn run() {
     let window_state = window_state.with_filter(windows::keeps_window_state);
     #[cfg(not(target_os = "linux"))]
     let app = app.plugin(window_state.build());
+    // After window-state, so it rewrites the sizes window-state saved at exit.
+    #[cfg(target_os = "macos")]
+    let app = app.plugin(window_frames::plugin());
     let app = app
         // Inert until an endpoint is configured (see `commands::window::app_check_update`).
         .plugin(tauri_plugin_updater::Builder::new().build());
@@ -197,6 +211,8 @@ pub fn run() {
     // Paths macOS asked to open (Finder's Open With, the Dock) before setup ran: the first window takes them.
     let early_opens: Arc<Mutex<Option<Vec<PathBuf>>>> = Arc::default();
     let setup_opens = early_opens.clone();
+    // fork: the code of the exit request that ends the app, for the staged Windows update.
+    let mut exit_requested: Option<Option<i32>> = None;
     let typed_invoke = builder.invoke_handler();
     // Raw Response is not a JSON/Specta type; keep the binary command out of generated bindings.
     let raw_invoke: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![commands::fonts::user_font_data];
@@ -232,6 +248,10 @@ pub fn run() {
     })
     .setup(move |app| {
         builder.mount_events(app);
+        #[cfg(target_os = "macos")]
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            macos::observe_fullscreen_transitions(mtm);
+        }
         #[cfg(windows)]
         tauri::async_runtime::spawn_blocking(|| {
             if let Ok(exe) = tauri::utils::platform::current_exe() {
@@ -318,6 +338,11 @@ pub fn run() {
             }
             #[cfg(target_os = "linux")]
             linux_window_state::save_before_close(window.app_handle());
+            // While quitting, `app_quit` recorded it before closing any window.
+            #[cfg(target_os = "macos")]
+            if window.label() == "main" && window.try_state::<WindowsState>().is_some_and(|w| !w.quitting()) {
+                window_frames::save_main_fullscreen(window.app_handle());
+            }
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.close_requested(window.label());
             }
@@ -412,6 +437,7 @@ pub fn run() {
             {
                 api.prevent_exit();
             }
+            tauri::RunEvent::ExitRequested { code, .. } => exit_requested = Some(*code),
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { has_visible_windows: false, .. }
                 if windows::project_window_labels(app).is_empty() =>
@@ -439,6 +465,12 @@ pub fn run() {
             windows::flush_auxiliary_geometry(app);
             let restart = app.try_state::<WindowsState>().is_some_and(|w| w.restart_requested());
             tracing::info!(restart, "exiting");
+            // Quitting from the Dock or the system terminates without `app_quit`, which otherwise
+            // saved these before closing any window.
+            #[cfg(target_os = "macos")]
+            if app.try_state::<WindowsState>().is_some_and(|w| !w.quitting()) {
+                window_groups::fork_fullscreen::save_before_quit(app);
+            }
             if let Some(state) = app.try_state::<AppState>() {
                 let reason = if restart {
                     ide_agent::AgentShutdownReason::Restart
@@ -454,6 +486,8 @@ pub fn run() {
             }
             logging::flush_before_exit();
             // Cleanup must finish before update/restart replaces this process.
+            // A downloaded Windows update installs here, after the cleanup above.
+            fork_update_install::install_staged(restart, exit_requested);
             if restart {
                 #[cfg(target_os = "macos")]
                 relaunch::restart(&app.env());
@@ -475,10 +509,9 @@ fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        // No FULLSCREEN on macOS: state is kept per window label, and `project-N` labels are reused
-        // by other projects, so a stale flag put later windows into full screen, each claiming a
-        // Space, some while still hidden and blank. A full-screen window comes back maximized.
-        StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED
+        let flags = StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED;
+        // macOS: `window_frames::save_main_fullscreen` instead.
+        if cfg!(target_os = "macos") { flags } else { flags | StateFlags::FULLSCREEN }
     }
 }
 
