@@ -419,9 +419,12 @@ export function reportPaste(r: ClipPasteResult, commits: boolean) {
     const count = r.corruptNonText.length;
     lines.push(tx`Corrupt non-text files skipped (${count}): ${shown}`);
   }
+  const failed = !!(r.errors.length || r.notCreated.length || r.corruptNonText.length);
   notifications().notify({
     group: "clipcode",
-    level: r.errors.length || r.notCreated.length || r.corruptNonText.length ? "warning" : "info",
+    level: failed ? "warning" : "info",
+    // The title is the same as a full success's: muting that one must not drop the failures too.
+    userInitiated: failed,
     title,
     body: lines.length ? lines.join("\n") : undefined,
   });

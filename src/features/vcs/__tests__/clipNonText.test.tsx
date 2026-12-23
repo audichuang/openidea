@@ -227,6 +227,8 @@ describe("copyClip non-text decision", () => {
     const n = notify.mock.calls[0]![0];
     expect(n.level).toBe("warning");
     expect(n.body).toBe("Commit 1 (rewrite legacy) not created: Existing file is not UTF-8; not overwritten");
+    // Shown even when "1 commits created" was muted with Don't Show Again.
+    expect(n.userInitiated).toBe(true);
   });
 
   it("Cancel writes nothing", async () => {
