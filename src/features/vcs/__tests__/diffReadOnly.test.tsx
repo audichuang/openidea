@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Text } from "@codemirror/state";
 import type { EditorInput } from "@/workbench/contributions";
 import type { FileStatus } from "@/bindings";
+import { ContextMenuHost } from "@/ui";
 
-let working = "a\nb\n";
+let working = "a\nB\nc\n";
+const HEAD = "a\nb\nc\n";
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -13,21 +15,23 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       fsProbe: () => Promise.resolve({ status: "ok", data: { size: 3, binary: false, tooLarge: false } }),
-      vcsFileAt: () => Promise.resolve({ status: "ok", data: "a\n" }),
+      vcsFileAt: () => Promise.resolve({ status: "ok", data: HEAD }),
       fsReadText: () => Promise.resolve({ status: "ok", data: working }),
       vcsDiffHunks: () =>
-        Promise.resolve([{ kind: "added", start: 1, lines: 1, oldStart: 1, oldLines: 0, oldText: "" }]),
+        Promise.resolve([{ kind: "modified", start: 1, lines: 1, oldStart: 1, oldLines: 1, oldText: "b\n" }]),
     },
   };
 });
 
 vi.mock("@/editor/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/editor/api")>()),
-  attachDocument: (path: string) =>
-    Promise.resolve({
+  // The HEAD side attaches a revision document, not the file's.
+  attachDocument: (path: string) => {
+    const text = () => (path === "/p/a.ts" ? working : HEAD);
+    return Promise.resolve({
       path,
-      text: () => working,
-      contents: () => Text.of(working.split("\n")),
+      text,
+      contents: () => Text.of(text().split("\n")),
       lineEnding: () => "\n",
       readOnly: false,
       // Attachment API of upstream v0.1.51's DiffEditor.
@@ -37,7 +41,8 @@ vi.mock("@/editor/api", async (importOriginal) => ({
       context: () => ({ doc: 1, path, language: "plaintext", uiMode: null, readOnly: false }),
       save: () => Promise.resolve(),
       release: () => {},
-    }),
+    });
+  },
 }));
 
 import { DiffEditor } from "../DiffEditor";
@@ -50,7 +55,9 @@ const inputOf = (extra: object = {}) =>
   ({ kind: "diff", key: "diff:ro", data: { ...data, ...extra } }) as unknown as EditorInput;
 
 beforeEach(() => {
-  working = "a\nb\n";
+  working = "a\nB\nc\n";
+  // Aligned panes put Revert Change in the left gutter without a hover.
+  localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", alignChanges: true }));
   useVcs.setState({
     root: "/p",
     roots: ["/p"],
@@ -65,20 +72,36 @@ beforeEach(() => {
 // one (#1218). The test timeout stays above the wait, so a miss still prints the DOM.
 const loaded = { timeout: 10_000 };
 
+const show = (extra?: object) =>
+  render(
+    <>
+      <DiffEditor input={inputOf(extra)} />
+      <ContextMenuHost />
+    </>,
+  );
+/** The diff's own menu holds Stage since upstream PR 12343 took it off the toolbar. */
+async function contextMenu(container: HTMLElement) {
+  fireEvent.contextMenu(container.querySelector(".cm-merge-b .cm-content")!);
+  return within(await screen.findByRole("menu", { name: "Context menu" }));
+}
+
 describe("DiffEditor readOnly preview", { timeout: 15_000 }, () => {
   it("control: a normal working-copy diff offers hunk inclusion, Revert and Stage", async () => {
-    const { container } = render(<DiffEditor input={inputOf()} />);
+    const { container } = show();
     await waitFor(() => expect(container.querySelector(".cm-include-hunk")).not.toBeNull(), loaded);
-    expect(screen.getByRole("button", { name: "Revert Change" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Stage Change (git add hunk)" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Revert Change" })).toBeTruthy();
+    const menu = await contextMenu(container);
+    expect(menu.getByRole("menuitem", { name: "Stage Change (git add hunk)" })).toBeTruthy();
   });
 
   it("renders no inclusion checkbox, Revert, Stage or arrows, and leaves useCommit alone", async () => {
     const before = useCommit.getState();
-    const { container } = render(<DiffEditor input={inputOf({ readOnly: true })} />);
+    const { container } = show({ readOnly: true });
     await waitFor(() => expect(container.querySelectorAll(".cm-editor").length).toBeGreaterThan(0), loaded);
-    await screen.findByRole("button", { name: "Refresh" });
     await new Promise((r) => setTimeout(r, 50));
+    const menu = await contextMenu(container);
+    expect(menu.getByRole("menuitem", { name: "Refresh" })).toBeTruthy();
+    expect(menu.queryByRole("menuitem", { name: "Stage Change (git add hunk)" })).toBeNull();
     expect(container.querySelector(".cm-include-hunk")).toBeNull();
     expect(container.querySelector(".cm-include-gutter")).toBeNull();
     expect(screen.queryByRole("button", { name: "Revert Change" })).toBeNull();

@@ -8,6 +8,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 import { executeAction } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
+import { provideToolWindowService, type ToolWindowService } from "@/workbench/contributions";
 import { useChangelists } from "../changelists";
 import { commitChangelist, commitFiles, trackStagingContext } from "../changelistsUi";
 import { useCommit } from "../commitStore";
@@ -25,6 +26,7 @@ let unregister: () => void = () => {};
 
 beforeEach(() => {
   localStorage.clear();
+  provideToolWindowService({ show: vi.fn() } as unknown as ToolWindowService);
   useVcs.setState({ available: true, root: "/p", repo: "/p", roots: ["/p"], status: [A, B] } as never);
   useCommit.setState({ selection: [], checks: new Map(), focusTick: 0 });
   useChangelists.setState({

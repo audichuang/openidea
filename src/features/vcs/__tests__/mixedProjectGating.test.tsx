@@ -38,6 +38,7 @@ import { stashTabs } from "../gitTabs";
 import { toggleBlock } from "../hunkInclusion";
 import { useChangelists } from "../changelists";
 import { useCommit } from "../commitStore";
+import { forkStagingRepos } from "../forkStagingRepos";
 import { registerHistoryActions } from "../historyActions";
 import { commitMenu } from "../log/commitMenu";
 import { hasIndex, ROLLBACK_UNSTAGED, rollbackOfSelection, stagingAreaOn } from "../staging";
@@ -145,6 +146,7 @@ describe("a project with Git and Subversion roots", () => {
       kinds: { "/p/app": "git", "/p/lib": "git", "/p/wc": "subversion" },
       status: [staged(gitFile), staged("/p/lib/util.ts"), file(svnFile)],
     });
+    forkStagingRepos.upstream = true; // upstream's staged-repository selection
     const both = new Set(["/p/app", "/p/lib"]);
     const grouped = useCommit.getState().groupByRepo;
     useCommit.setState({ groupByRepo: true, excludedStagedRepos: both, checks: new Map([[svnFile, "all" as const]]) });
@@ -158,6 +160,7 @@ describe("a project with Git and Subversion roots", () => {
       act(() => useCommit.setState({ groupByRepo: false }));
       expect(git.result.current).toBe(true);
     } finally {
+      forkStagingRepos.upstream = false;
       useCommit.setState({ groupByRepo: grouped, excludedStagedRepos: new Set() });
       useProject.setState({ settings: null });
     }
