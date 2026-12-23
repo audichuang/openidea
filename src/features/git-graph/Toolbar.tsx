@@ -106,7 +106,10 @@ export function Toolbar(p: ToolbarProps) {
           <button
             type="button"
             className={styles.dropdown}
-            onClick={(e) => setBranchAnchor(e.currentTarget)}
+            onClick={(e) => {
+              const anchor = e.currentTarget;
+              setBranchAnchor((open) => (open ? null : anchor));
+            }}
             aria-label={tx("Branches")}
             aria-haspopup="dialog"
           >

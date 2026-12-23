@@ -317,6 +317,11 @@ describe("Git Graph view", () => {
     expect(screen.queryByRole("dialog", { name: "Branch filter" })).toBeNull();
     fireEvent.click(button);
     await screen.findByRole("dialog", { name: "Branch filter" });
+    // A second click closes it, as the Git Log's filter button does.
+    fireEvent.click(button);
+    expect(screen.queryByRole("dialog", { name: "Branch filter" })).toBeNull();
+    fireEvent.click(button);
+    await screen.findByRole("dialog", { name: "Branch filter" });
     expect(bridge.BranchFilterPopup).toHaveBeenLastCalledWith(
       expect.objectContaining({ repo: REPO, selected: [], anchor: button }),
       undefined,
