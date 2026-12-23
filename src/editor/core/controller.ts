@@ -2437,8 +2437,8 @@ export class EditorController implements SlotHost {
       } catch (e) {
         notifications().notify({
           level: "error",
-          title: "Cannot reload from disk",
-          body: e instanceof Error ? e.message : String(e),
+          title: tx("Cannot reload from disk"),
+          body: tx(e instanceof Error ? e.message : String(e)),
         });
       }
     }
@@ -2668,6 +2668,8 @@ export class EditorController implements SlotHost {
             });
             return false;
           }
+          // fork (#928): input that arrived while saving leaves it dirty; the new window would open the older disk text.
+          if (model.getMeta().dirty) return false;
         }
         try {
           await call(commands.windowOpenFileInNewWindow(inProject ? project.root : null, path));
