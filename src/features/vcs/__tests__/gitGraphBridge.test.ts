@@ -572,17 +572,18 @@ describe("git graph bridge", () => {
   ];
   const renderFilter = (repo: string) => {
     const props = { onSelect: vi.fn(), onSelectMany: vi.fn(), onClose: vi.fn() };
-    render(
+    const popup = (shown: string) =>
       createElement(bridge().BranchFilterPopup, {
         anchor: document.body,
-        repo,
+        repo: shown,
         branches: filterBranches,
         selected: [],
         ...props,
-      }),
-    );
+      });
+    const { rerender } = render(popup(repo));
+    const showRepo = (shown: string) => rerender(popup(shown));
     const rows = () => [...document.querySelectorAll("[role='option']")].map((el) => el.textContent?.trim() ?? "");
-    return { ...props, rows, input: screen.getByRole("textbox", { name: "Search branches" }) };
+    return { ...props, rows, showRepo, input: screen.getByRole("textbox", { name: "Search branches" }) };
   };
 
   it("offers the Git Log's searchable branch filter, grouped, with the repository's favorites first", () => {
@@ -624,6 +625,16 @@ describe("git graph bridge", () => {
     fireEvent.click(screen.getByRole("button", { name: "OK" }));
     expect(onSelectMany).toHaveBeenCalledWith(["HEAD", "zeta"]);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the Select… choice when another repository is shown meanwhile", () => {
+    const { onSelectMany, showRepo } = renderFilter(REPO);
+    fireEvent.click(screen.getByRole("button", { name: "Select…" }));
+    fireEvent.click(screen.getAllByRole("checkbox")[3]!);
+    showRepo("/work/other");
+    expect(screen.queryByRole("button", { name: "OK" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Select…" })).toBeTruthy();
+    expect(onSelectMany).not.toHaveBeenCalled();
   });
 
   it("keeps the branch filter when the Select… popup is cancelled", () => {

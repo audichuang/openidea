@@ -8,8 +8,9 @@ import { BranchFilterPopup } from "./BranchFilterPopup";
 import { ChooseManyPopup } from "./dialogs";
 
 export function GraphBranchFilterPopup({ repo, onSelectMany, onClose, ...rest }: GraphBranchFilterProps) {
-  const [choosing, setChoosing] = useState(false);
-  if (choosing)
+  /** The repository the revisions are being chosen for: another one shown meanwhile starts over. */
+  const [choosing, setChoosing] = useState<string | null>(null);
+  if (choosing === repo)
     return (
       <ChooseManyPopup
         anchor={rest.anchor}
@@ -31,7 +32,7 @@ export function GraphBranchFilterPopup({ repo, onSelectMany, onClose, ...rest }:
       onSelectMany={() => {
         // The popup hands focus back to what had it when it opened.
         rest.anchor.focus({ preventScroll: true });
-        setChoosing(true);
+        setChoosing(repo);
       }}
     />
   );
