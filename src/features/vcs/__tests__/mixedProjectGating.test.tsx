@@ -166,6 +166,33 @@ describe("a project with Git and Subversion roots", () => {
     }
   });
 
+  it("follows the fork's repository checkboxes in the staging area", () => {
+    const staged = (path: string): FileStatus => ({ ...file(path), staged: "modified", unstaged: null });
+    useProject.setState({
+      settings: {
+        vcs: { git: { stagingArea: true }, commit: { nonModal: true, includeChangesByDefault: false } },
+      } as never,
+    });
+    useVcs.setState({
+      roots: ["/p/app", "/p/lib", "/p/wc"],
+      kinds: { "/p/app": "git", "/p/lib": "git", "/p/wc": "subversion" },
+      status: [staged(gitFile), staged("/p/lib/util.ts"), file(svnFile)],
+    });
+    const both = new Set(["/p/app", "/p/lib"]);
+    useCommit.setState({ stagingExcludedRoots: both, checks: new Map([[svnFile, "all" as const]]) });
+    try {
+      const git = renderHook(() => useCommitTargetsGit());
+      expect(git.result.current).toBe(false);
+      act(() => useCommit.setState({ stagingExcludedRoots: new Set(["/p/lib"]) }));
+      expect(git.result.current).toBe(true);
+      act(() => useCommit.setState({ stagingExcludedRoots: both }));
+      expect(git.result.current).toBe(false);
+    } finally {
+      useCommit.setState({ stagingExcludedRoots: new Set() });
+      useProject.setState({ settings: null });
+    }
+  });
+
   it("lets the user turn Amend off when settings retarget the commit to Subversion", () => {
     const settings = (includeChangesByDefault: boolean) =>
       ({ vcs: { git: { stagingArea: true }, commit: { nonModal: true, includeChangesByDefault } } }) as never;

@@ -171,6 +171,7 @@ export function useCommitTargetsGit(): boolean {
   const dialogList = useCommit((s) => s.dialogList);
   const groupByRepo = useCommit((s) => s.groupByRepo);
   const excludedStagedRepos = useCommit((s) => s.excludedStagedRepos);
+  const stagingExcludedRoots = useCommit((s) => s.stagingExcludedRoots);
   const lists = useChangelists((s) => s.state);
   const status = useVcs((s) => s.status);
   const kinds = useVcs((s) => s.kinds);
@@ -183,7 +184,20 @@ export function useCommitTargetsGit(): boolean {
   return useMemo(
     () => commitTargetsGit(),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- commitTargetsGit reads these from the stores
-    [checks, dialogList, groupByRepo, excludedStagedRepos, lists, status, kinds, root, roots, repo, settings],
+    [
+      checks,
+      dialogList,
+      groupByRepo,
+      excludedStagedRepos,
+      stagingExcludedRoots,
+      lists,
+      status,
+      kinds,
+      root,
+      roots,
+      repo,
+      settings,
+    ],
   );
 }
 
