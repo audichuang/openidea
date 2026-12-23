@@ -603,18 +603,25 @@ pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
     let state = app.state::<WindowsState>();
     let has_window = |label: &str| app.get_webview_window(label).is_some();
     if has_window(anchor) && has_window(new_window) {
-        show_replacement(
-            &state,
-            anchor,
-            new_window,
-            has_window,
-            |label| state.dormant(label).is_some_and(|d| windows::saved_project_window(app, &d.path).is_none()),
-            // The page of a woken tab would otherwise merge it into `anchor`'s group and take the focus.
-            |next| select_returning_label(app, new_window, next, true).map(|_| ()),
-        )?;
-        // Fork: a tab woken into a fullscreen group enters full screen itself, which would refuse the join.
+        let keep_group_shown = || {
+            show_replacement(
+                &state,
+                anchor,
+                new_window,
+                has_window,
+                |label| state.dormant(label).is_some_and(|d| windows::saved_project_window(app, &d.path).is_none()),
+                // The page of a woken tab would otherwise merge it into `anchor`'s group and take the focus.
+                |next| select_returning_label(app, new_window, next, true).map(|_| ()),
+            )
+        };
+        keep_group_shown()?;
+        // Fork: a tab woken into a fullscreen group enters full screen itself, which would refuse the join
+        // and leave both groups ungrouped. The tab shown may close during the wait, so look again after it.
         #[cfg(target_os = "macos")]
-        wait_until_tabbable(app, &[new_window.to_owned()], anchor)?;
+        {
+            wait_until_tabbable(app, &[new_window.to_owned()], anchor)?;
+            keep_group_shown()?;
+        }
     }
     let rollback = {
         let mut groups = state.groups.lock();
