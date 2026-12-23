@@ -2251,6 +2251,7 @@ mod tests {
         (m, r, c1, c2)
     }
 
+    #[cfg(unix)]
     fn copied_with(project: &Path, source: ClipCopySource, settings: &Settings) -> String {
         copy(project, source, settings).unwrap().text
     }
