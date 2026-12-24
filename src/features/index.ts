@@ -55,6 +55,9 @@ const settingsPages: Feature[] = [
     load: () => import("./account/settingsPages").then((m) => ({ activate: m.activateSettingsPages })),
   },
 ];
+// Fork-owned features: src/features/fork.ts.
+import { forkFeatures } from "./fork";
+features.push(...forkFeatures);
 
 const deferred: Feature[] = [
   { name: "project-trust", load: () => import("./project-trust") },
