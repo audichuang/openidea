@@ -50,7 +50,7 @@ import {
   updateBreakpoint,
   useBreakpoints,
 } from "../breakpoints/store";
-import { activeSession, addWatch, evaluate, isLive, selectedFrame, startSession, useDebug } from "../state";
+import { activeSession, addWatch, evaluate, isLive, isLiveSession, selectedFrame, startSession, useDebug } from "../state";
 import { markObject } from "../objectMarks";
 import { cancelSmartStep, chooseStepTarget, smartStepAnchor } from "../editor/smartStep";
 import { AmbiguousClassError, rememberImport } from "../classImports";
@@ -888,7 +888,7 @@ function ExceptionBreakpoints({ open }: { open: boolean }) {
     [known, choices],
   );
   useEffect(() => {
-    if (open) void refreshExceptionFilters();
+    if (open) void refreshExceptionFilters(isLiveSession);
   }, [open]);
   return (
     <section className={styles.exceptions} aria-label={tx("Exception breakpoints")}>
