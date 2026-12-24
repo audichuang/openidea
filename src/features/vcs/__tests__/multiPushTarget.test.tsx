@@ -123,6 +123,7 @@ import { registerVcsActions } from "../actions";
 import { commonBranchMenu } from "../branchMenu";
 import { VcsDialogHost } from "../dialogs";
 import { showPushDialog } from "../remoteUi";
+import { forkPushChecked } from "../forkPushChecked";
 import { repoColorOf } from "../repoBranches";
 import { repoName, useVcs } from "../store";
 
@@ -156,6 +157,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forkPushChecked.upstream = false;
   for (const cancel of screen.queryAllByRole("button", { name: "Cancel" })) fireEvent.click(cancel);
 });
 
@@ -318,6 +320,14 @@ it("pushes each repository with tags to its own remote and target branch, report
 
   const targetOfA = await screen.findByRole("combobox", { name: "Target branch of a" });
   expect(targetOfA).toHaveValue("feat-x");
+  // Nothing starts checked (#224); Select None / Select All set every row at once.
+  for (const name of ["a", "b", "c"]) expect(screen.getByRole("checkbox", { name })).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "Push" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Select All" }));
+  for (const name of ["a", "b", "c"]) expect(screen.getByRole("checkbox", { name })).toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "Select None" }));
+  expect(screen.getByRole("checkbox", { name: "b" })).not.toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "Select All" }));
   expect(screen.getByRole("checkbox", { name: "Push tags:" })).toBeInTheDocument();
   fireEvent.change(targetOfA, { target: { value: "release-2.1" } });
 
@@ -386,6 +396,8 @@ async function openPushDialog() {
   render(<VcsDialogHost />);
   await act(() => showPushDialog());
   await screen.findByRole("combobox", { name: "Target branch of a" });
+  // The fork starts with no repository checked (#224).
+  fireEvent.click(screen.getByRole("button", { name: "Select All" }));
 }
 
 it("marks each repository row with the repository's colour from the branches popup", async () => {
@@ -399,34 +411,50 @@ it("marks each repository row with the repository's colour from the branches pop
   }
 });
 
-it("lists every repository on Push all, checks those with commits, expands none and shows the first one's files", async () => {
+it("lists every repository on Push all, checks none, expands none and shows the first one's files", async () => {
   mocks.upToDate.add("/p/c");
   render(<VcsDialogHost />);
   await act(() => showPushDialog());
 
   await screen.findByRole("combobox", { name: "Target branch of a" });
   expect(screen.getByRole("combobox", { name: "Target branch of c" })).toBeInTheDocument();
-  for (const name of ["a", "b"]) expect(screen.getByRole("checkbox", { name })).toBeChecked();
-  expect(screen.getByRole("checkbox", { name: "c" })).not.toBeChecked();
+  // Fork decision (#224, FORK.md): Push all starts with nothing checked.
+  for (const name of ["a", "b", "c"]) expect(screen.getByRole("checkbox", { name })).not.toBeChecked();
   const tree = screen.getByRole("tree", { name: "Outgoing commits" });
   expect(within(tree).queryByText("Work")).toBeNull();
   expect(within(tree).getAllByRole("treeitem", { selected: true })).toHaveLength(1);
   expect(await screen.findByText("a.txt")).toBeInTheDocument();
   expect(mocks.changes.mock.calls).toEqual([["/p/a"]]);
 
-  check("b");
+  check("a");
   fireEvent.click(screen.getByRole("button", { name: "Push" }));
   await waitFor(() => expect(mocks.ops).toHaveLength(1));
   expect(mocks.ops[0]?.repo).toBe("/p/a");
 });
 
 it("focuses Push once the repositories resolve, not the pane splitter", async () => {
+  forkPushChecked.upstream = true; // upstream preselection (fork default: nothing checked, #224)
   render(<VcsDialogHost />);
   await act(() => showPushDialog());
 
   const push = await screen.findByRole("button", { name: "Push" });
   await waitFor(() => expect(push).toBeEnabled());
   expect(document.activeElement).toBe(push);
+});
+
+it("keeps Push disabled with nothing checked once the repositories resolve", async () => {
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+
+  // Fork decision (#224, FORK.md): Push all starts with nothing checked, so Push stays disabled
+  // and Dialog has no enabled default button to move focus to.
+  const push = await screen.findByRole("button", { name: "Push" });
+  await screen.findByText("a.txt");
+  for (const name of ["a", "b", "c"]) expect(screen.getByRole("checkbox", { name })).not.toBeChecked();
+  expect(push).toBeDisabled();
+  expect(document.activeElement).not.toBe(push);
+  fireEvent.click(screen.getByRole("checkbox", { name: "a" }));
+  await waitFor(() => expect(push).toBeEnabled());
 });
 
 it("selects the repository of the active editor's file over the selected one", async () => {
@@ -830,6 +858,7 @@ it("does not take the earlier app-wide silenced targets for this project", async
 });
 
 it("preselects the repositories that were committed before opening Push", async () => {
+  forkPushChecked.upstream = true; // upstream preselection (fork default: nothing checked, #224)
   render(<VcsDialogHost />);
   await act(() => showPushDialog({ selected: ["/p/b"] }));
   expect(await screen.findByRole("checkbox", { name: "b" })).toBeChecked();
@@ -839,7 +868,18 @@ it("preselects the repositories that were committed before opening Push", async 
   await waitFor(() => expect(mocks.ops.map(({ repo }) => repo)).toEqual(["/p/b"]));
 });
 
+it("selects a committed repository on Commit and Push with nothing checked", async () => {
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ selected: ["/p/b"] }));
+  // Fork decision (#224): nothing is checked, yet the committed repository's files show.
+  expect(await screen.findByText("b.txt")).toBeInTheDocument();
+  for (const name of ["a", "b", "c"]) expect(screen.getByRole("checkbox", { name })).not.toBeChecked();
+  const tree = screen.getByRole("tree", { name: "Outgoing commits" });
+  expect(within(tree).getByRole("treeitem", { selected: true })).toHaveTextContent(/^b/);
+});
+
 it("publishes a selected detached repository from the multi-repository dialog", async () => {
+  forkPushChecked.upstream = true; // upstream preselection (fork default: nothing checked, #224)
   const revision = "a".repeat(40);
   mocks.detached.set("/p/b", revision);
   render(<VcsDialogHost />);
