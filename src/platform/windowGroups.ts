@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { call, commands, isTauri, onIdeEvent, type WindowTab } from "./ipc";
 import { hasMachineRoute } from "./tauriCore";
-import { startupLaunchHandled, startupLaunchedProject, useProject } from "./project";
+import { startupLaunchedProject, useProject } from "./project";
+import { startupProjectKnown } from "./forkStartupProject";
 import { setContext } from "./context";
 
 export const useWindowGroup = create<{ tabs: WindowTab[] }>(() => ({ tabs: [] }));
@@ -37,9 +38,11 @@ export function installWindowGroups(): () => void {
   if (!isTauri() || hasMachineRoute()) return () => {};
   let disposed = false;
   const refresh = () => void refreshWindowGroup().catch(console.warn);
+  // fork: once this window's startup project is known, also when it stays on welcome: reopening the
+  // groups only when `main` later opens a project would pop them all up then (`restore` runs once).
   const restore = async () => {
-    await startupLaunchHandled();
-    if (disposed || !useProject.getState().project) return;
+    await startupProjectKnown();
+    if (disposed) return;
     // An explicit launch wins over the last session's windows, as in reopenLastProject:
     // starting with a folder restores nothing but that folder's own window.
     if (startupLaunchedProject()) return;
