@@ -58,7 +58,7 @@ globs = [".agents/*", ".claude/*", "AGENTS.md", "FORK.md", "GLOSSARY.md", ".oxli
 [[topic]]
 name = "CI 與發版"
 about = "Fork CI, release workflow, nextest/deny config, rebase helper scripts."
-globs = [ ".oxfmtrc.json", "knip.ts",".github/*", ".config/*", "deny.toml", ".gitignore", "scripts/fork/*"]
+globs = [ ".oxfmtrc.json", "knip.ts",".github/*", ".config/*", "deny.toml", ".gitignore", "scripts/fork/*", "src-tauri/build.rs"]
 
 [[topic]]
 name = "更新器與版本顯示"
