@@ -84,8 +84,10 @@ const {
 
 const { formatBinding } = await import("@/platform/keymap");
 const { usePlatform } = await import("@/platform/platformInfo");
+// The browse button imports the dialog wrapper lazily; load it now so fake timers alone settle the click.
+await import("@/platform/dialog");
 
-const settle = () => act(() => new Promise((r) => setTimeout(r, 250)));
+const settle = () => act(() => vi.advanceTimersByTimeAsync(150));
 const selectedRows = () =>
   within(screen.getByRole("listbox", { name: "Matches" }))
     .getAllByRole("option")
@@ -93,6 +95,7 @@ const selectedRows = () =>
 const field = () => screen.getByLabelText("Text to find");
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   replaced.length = 0;
   confirms.length = 0;
   queries.length = 0;
@@ -124,6 +127,7 @@ afterEach(() => {
     useProject.setState({ project: null });
     useFormFactor.setState({ formFactor: "desktop", touch: false });
   });
+  vi.useRealTimers();
 });
 
 describe("Find in Files popup", () => {
@@ -334,7 +338,8 @@ describe("Find in Files popup", () => {
     act(() => void runFindPopupCommand("previousResult"));
     expect(selectedRows()[0]!.textContent).toContain("a.kt");
     act(() => void runFindPopupCommand("recentSearches"));
-    expect(await screen.findByText("older")).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText("older")).toBeInTheDocument();
     act(() => hideFindPopup());
   });
 
