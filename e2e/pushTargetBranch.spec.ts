@@ -121,6 +121,18 @@ for (const multi of [false, true]) {
       const editor = await openFromTree(page, "build.gradle.kts");
       await editor.locator(".cm-content").focus();
       const { dialog } = await openPushDialog(page, { outgoing: true, multi, keyboard: true });
+      const repos = ["acme-api", "billing-and-refunds"].map((name) =>
+        dialog.getByRole("checkbox", { name, exact: true }),
+      );
+      if (multi) {
+        // The fork opens the multi-repository Push with no repository checked (#224): Select All from the
+        // keyboard, then put focus back where the dialog opened it so Cmd+Enter is still sent from there.
+        const opened = await page.evaluateHandle(() => document.activeElement!);
+        await dialog.getByRole("button", { name: "Select All", exact: true }).press("Enter");
+        for (const repo of repos) await expect(repo).toBeChecked();
+        await opened.evaluate((el) => (el as HTMLElement).focus());
+        expect(await opened.evaluate((el) => el === document.activeElement)).toBe(true);
+      }
       await expect(dialog.getByRole("button", { name: "Push", exact: true })).toBeEnabled();
       if (focusCommits) {
         const commits = dialog.getByRole(multi ? "tree" : "listbox", { name: "Outgoing commits" });
@@ -128,6 +140,8 @@ for (const multi of [false, true]) {
         await expect(commits).toBeFocused();
         await page.keyboard.press("Enter");
         await expect(dialog).toBeVisible();
+        await expect(commits).toBeFocused();
+        if (multi) for (const repo of repos) await expect(repo).toBeChecked();
       }
       await page.keyboard.press("Meta+Enter");
       await expect(dialog).toHaveCount(0);
@@ -142,6 +156,11 @@ for (const multi of [false, true]) {
   test(`Cmd+Shift+K focuses Push once it is enabled for ${repositories}, and Enter pushes`, async ({
     workbench: page,
   }) => {
+    // fork: upstream's Push preselection is behind a switch (#224).
+    await page.evaluate(async () => {
+      const pushModule = "/src/features/vcs/forkPushChecked.ts";
+      (await import(/* @vite-ignore */ pushModule)).forkPushChecked.upstream = true;
+    });
     const editor = await openFromTree(page, "build.gradle.kts");
     await editor.locator(".cm-content").focus();
     const { dialog } = await openPushDialog(page, { outgoing: true, multi, keyboard: true });
@@ -151,6 +170,28 @@ for (const multi of [false, true]) {
     await expect.poll(() => ipcCalls(page, "vcs_remote")).toHaveLength(multi ? 2 : 1);
   });
 }
+
+test("Cmd+Shift+K leaves the multi-repository Push disabled with nothing checked, and Cmd+Enter pushes after Select All", async ({
+  workbench: page,
+}) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+  await editor.locator(".cm-content").focus();
+  const { dialog } = await openPushDialog(page, { outgoing: true, multi: true, keyboard: true });
+  const push = dialog.getByRole("button", { name: "Push", exact: true });
+  // The fork opens the multi-repository Push with no repository checked (#224): Push stays disabled
+  // and unfocused until Select All; then Cmd+Enter from where the dialog put focus pushes both.
+  await expect(dialog.getByRole("checkbox", { name: "acme-api", exact: true })).not.toBeChecked();
+  await expect(push).toBeDisabled();
+  await expect(push).not.toBeFocused();
+  const opened = await page.evaluateHandle(() => document.activeElement!);
+  await dialog.getByRole("button", { name: "Select All", exact: true }).press("Enter");
+  await expect(push).toBeEnabled();
+  await opened.evaluate((el) => (el as HTMLElement).focus());
+  expect(await opened.evaluate((el) => el === document.activeElement)).toBe(true);
+  await page.keyboard.press("Meta+Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => ipcCalls(page, "vcs_remote")).toHaveLength(2);
+});
 
 test("Cmd+Enter cannot confirm Push with an invalid target branch", async ({ workbench: page }) => {
   const { dialog, input } = await openPushDialog(page);
@@ -527,10 +568,13 @@ test("Push keeps per-repository targets editable with long source branches", asy
       )
       .toBe(true);
   }
+  // The fork opens the multi-repository Push with no repository checked (#224): check one, then edit its target.
+  const repo = dialog.getByRole("checkbox", { name: "acme-api" });
+  await repo.check();
   await input.fill("release/checkout");
   await expect(input).toHaveValue("release/checkout");
   await expect(other).toHaveValue(/^feature\//);
-  await expect(dialog.getByRole("checkbox", { name: "acme-api" })).toBeChecked();
+  await expect(repo).toBeChecked();
   await expect(dialog.getByRole("checkbox", { name: "Push tags:" })).toBeInViewport();
 });
 
