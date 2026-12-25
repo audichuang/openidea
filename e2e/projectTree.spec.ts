@@ -384,6 +384,8 @@ test("Git ignore submenu offers shared and local destinations for files and fold
 });
 
 test("keeps New open on a slow diagonal path across sibling items", async ({ workbench: page }) => {
+  // fork: ClipCode's rows widen the menu, so a target below the viewport is never entered; make the submenu fit.
+  await page.setViewportSize({ width: 1400, height: 1000 });
   await page.clock.install();
   await page.getByRole("treeitem", { name: "README.md", exact: true }).click({ button: "right" });
   const parent = page.getByRole("menuitem", { name: "New", exact: true });

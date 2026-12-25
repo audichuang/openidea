@@ -1117,7 +1117,7 @@ it("answers the Actions tab immediately instead of waiting for the debounce", as
     const input = screen.getByRole("combobox", { name: "Search query" });
     fireEvent.change(input, { target: { value: "ord imm" } });
     await act(async () => {
-      await new Promise((r) => setTimeout(r, 0));
+      await vi.advanceTimersByTimeAsync(0);
     });
     expect(document.getElementById("se-results")!.textContent).toContain("Order Immediate");
   } finally {

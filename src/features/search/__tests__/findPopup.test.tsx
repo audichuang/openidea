@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { FileMatches, SearchQuery, SearchSummary } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import type { ProjectInfo } from "@/bindings";
@@ -870,13 +870,19 @@ describe("Find in Files module picker", () => {
       within(screen.getByRole("listbox", { name: "Matches" }))
         .getAllByRole("option")
         .map((o) => o.textContent);
+    // The results after the search's debounce, then the names after their own delay.
+    const namesSettle = async () => {
+      await settle();
+      await settle();
+    };
     afterEach(() => vi.restoreAllMocks());
 
     it("names it beside the file and leaves other results as they are", async () => {
       const asked = functionsIn({ "/p/a.kt": [extent("place", 3, 6)] });
       render(<FindInFilesOverlay />);
       act(() => showFindPopup(false, { query: "order" }));
-      await waitFor(() => expect(rowTexts()).toEqual(["val order = 1a.kt 2", "order()placea.kt 5", "// orderb.kt 1"]));
+      await namesSettle();
+      expect(rowTexts()).toEqual(["val order = 1a.kt 2", "order()placea.kt 5", "// orderb.kt 1"]);
       // Once per file, however many of its results are shown.
       expect(asked.mock.calls.map(([path]) => path).sort()).toEqual(["/p/a.kt", "/p/b.kt"]);
     });
@@ -885,7 +891,8 @@ describe("Find in Files module picker", () => {
       const asked = functionsIn({ "/p/a.kt": [extent("place", 3, 6)] });
       render(<FindInFilesOverlay />);
       act(() => showFindPopup(false, { query: "order" }));
-      await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+      await namesSettle();
+      expect(asked).toHaveBeenCalledTimes(2);
       expect(rowTexts()[1]).toBe("order()placea.kt 5");
       asked.mockClear();
       let answer!: (functions: ReturnType<typeof extent>[]) => void;
@@ -899,7 +906,8 @@ describe("Find in Files module picker", () => {
         return null;
       };
       fireEvent.change(field(), { target: { value: "orde" } });
-      await waitFor(() => expect(asked).toHaveBeenCalled());
+      await namesSettle();
+      expect(asked).toHaveBeenCalled();
       expect(rowTexts()).toEqual(["order()placea.kt 5"]);
       await act(async () => answer([extent("submit", 3, 6)]));
       expect(rowTexts()).toEqual(["order()submita.kt 5"]);
@@ -909,13 +917,15 @@ describe("Find in Files module picker", () => {
       const asked = functionsIn({ "/p/a.kt": [extent("place", 3, 6)] });
       render(<FindInFilesOverlay />);
       act(() => showFindPopup(false, { query: "order" }));
-      await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+      await namesSettle();
+      expect(asked).toHaveBeenCalledTimes(2);
       expect(rowTexts()[1]).toBe("order()placea.kt 5");
       asked.mockClear();
       asked.mockResolvedValue({ status: "error", error: { kind: "io", message: "gone" } as never });
       fireEvent.change(field(), { target: { value: "orde" } });
-      await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
-      await settle();
+      await namesSettle();
+      expect(asked).toHaveBeenCalledTimes(2);
+      await namesSettle();
       expect(rowTexts()[1]).toBe("order()placea.kt 5");
     });
 
