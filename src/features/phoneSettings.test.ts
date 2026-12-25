@@ -19,6 +19,7 @@ it("registers phone settings before More without starting their tool windows or 
     expect(getAction("tools.install")).toBeUndefined();
     phone.start();
     expect(getAction("tools.install")).toBeDefined();
+    expect(getAction("gitGraph.open")).toBeDefined();
 
     expect([...pages().keys()].filter((id) => !initial.has(id))).toEqual([]);
     for (const id of [
