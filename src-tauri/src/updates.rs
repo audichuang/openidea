@@ -463,7 +463,8 @@ pub(crate) async fn download_update(
     if let Err(error) = cleanup_stale_cache_files(&path).await {
         tracing::warn!(%error, "cannot clean obsolete update downloads");
     }
-    let client = ide_http::client::shared()?;
+    // fork: the download takes the proxy route its check took (Windows PAC / WPAD).
+    let client = crate::fork_updater::download_client(&update)?;
     // The package goes through the same GitHub mirrors as the manifest. Its signature covers
     // the bytes, not the address, and `verify_file` checks it whichever host served them.
     let candidates = ide_tools::mirror::candidates(update.download_url.as_str(), &download_settings(app));
@@ -661,7 +662,8 @@ async fn run_detached_install(app: AppHandle, id: u64, source: UpdateSource, req
                 if installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) {
                     return install_rpm(&bytes);
                 }
-                update.install(bytes).map_err(|e| {
+                // fork: Windows installs at the end of the restart's quit flow.
+                crate::fork_update_install::install(&update, bytes).map_err(|e| {
                     tracing::error!(target = %update.target, error = %e, "update install failed");
                     IdeError::internal(e.to_string())
                 })

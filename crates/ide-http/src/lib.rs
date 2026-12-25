@@ -24,6 +24,7 @@ mod pac;
 pub use pac::system_route;
 pub mod parse;
 mod script;
+pub mod system_proxy;
 pub mod tunnel;
 
 pub use body::RequestBody;
