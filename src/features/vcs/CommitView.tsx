@@ -143,6 +143,7 @@ import {
   setGroupByRepo,
   setGroupByStaging,
   setShowUnversionedSeparately,
+  setStagingRootIncluded,
   showsUnversionedSeparately,
   showsIgnoredFiles,
   useCommit,
@@ -189,13 +190,14 @@ import {
   vcsKindOf,
 } from "./store";
 import { svnIgnoreSubmenuItems } from "./svnWcOps";
-import { useCommitTargetsGit } from "./commitSelection";
+import { useCommitTargetsGit, useMergeCommittable } from "./commitSelection";
 import { RepoColor } from "./RepoColor";
 import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
 import { commitLegend, type LegendChunk } from "./commitLegend";
 import styles from "./CommitView.module.css";
+import { forkStagingRepos } from "./forkStagingRepos";
 
 const EMPTY_ATTACHED: AttachedProject[] = [];
 
@@ -465,12 +467,19 @@ export function listMenu(id: string, active: boolean, files: readonly FileStatus
       ? [
           { kind: "action" as const, action: "vcs.shelve", arg: paths },
           { kind: "action" as const, action: "vcs.createPatch", arg: paths },
+          { kind: "action" as const, action: "clip.copyChanges", arg: { paths, side: "working" } },
         ]
       : []),
     { kind: "separator" },
     { label: vcsMenuLabel(paths), submenu: gitMenuItems({ paths, file: count === 1 }) },
     ...contributedItems(files),
   ];
+}
+
+/** Which side of the index a ClipCode copy of `nodes` reads: the staging area's group, else both. */
+function clipSide(nodes: readonly ChangeNode[]): "working" | "staged" | "unstaged" {
+  const group = nodes[0]?.group;
+  return group === "staged" ? "staged" : group === "unstaged" ? "unstaged" : "working";
 }
 
 /** Paths Delete… applies to: only when every selected file is unversioned (versioned ones are rolled back). */
@@ -737,6 +746,11 @@ export function nodeMenu(
     ...(openInAssociatedApp ? [openInAssociatedApp] : []),
     { label: "Copy Path", icon: "copy", run: () => copyChangePaths(nodes, "absolute") },
     { label: "Copy File Name", icon: "copy", run: () => copyChangePaths(nodes, "name") },
+    {
+      kind: "action",
+      action: "clip.copyChanges",
+      arg: { paths, side: clipSide(nodes) },
+    },
     ...(staging ? [] : [{ kind: "separator" as const }, ...fileActions, ...stageActions]),
     { kind: "separator" },
     ...(inChangelist ? [{ kind: "action" as const, action: "vcs.changelist.new" }] : []),
@@ -836,13 +850,18 @@ function useCommitChecks() {
   // Which roots have an index decides how their files are included.
   const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
   const kinds = useVcs((s) => s.kinds);
+  const roots = useVcs((s) => s.roots);
+  const excluded = useCommit((s) => s.stagingExcludedRoots);
   return useMemo(
     () =>
       dialogList
         ? dialogListChecks(status, root, lists, userChecks, dialogList)
-        : inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll, includeByDefault),
+        : inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll, includeByDefault, {
+            roots,
+            excluded,
+          }),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- inclusionChecks reads the kinds from the store
-    [status, root, lists, userChecks, staging, allowCommitAll, includeByDefault, kinds, dialogList],
+    [status, root, lists, userChecks, staging, allowCommitAll, includeByDefault, kinds, dialogList, roots, excluded],
   );
 }
 
@@ -1025,6 +1044,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
   useFileIconRevision();
   const status = useVcs((s) => s.status);
   const statusLoaded = useVcs((s) => s.statusLoaded);
+  const statusError = useVcs((s) => s.statusError);
   const root = useVcs((s) => s.root) ?? "";
   const groupByDir = useCommit((s) => s.groupByDir);
   // With the staging area the Commit tool window shows the index: Staged / Unstaged, no lists or checkboxes.
@@ -1034,8 +1054,13 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
   const showIgnored = useCommit((s) => showsIgnoredFiles(root, s.ignoredVisibility));
   const ignored = useIgnoredFiles(root, staging && showIgnored);
   const groupByStaging = useCommit((s) => s.groupByStaging) || staging;
-  const groupByRepo = useCommit((s) => s.groupByRepo);
+  // The staging area's repository rows carry the repository checkboxes, so it always groups by repository.
+  const groupByRepo = useCommit((s) => s.groupByRepo) || (staging && !forkStagingRepos.upstream);
   const groupByModule = useCommit((s) => s.groupByModule);
+  const excludedRoots = useCommit((s) => s.stagingExcludedRoots);
+  // IDEA's staging area: the repositories ticked on their rows are committed; the rows are under
+  // Staged Changes, or under Unstaged Changes when nothing is staged (Commit All).
+  const allowCommitAll = useWorkflowSettings((s) => s.vcs.commit.commitAllWhenNothingStaged);
   const showUnversionedSeparately = useCommit((s) => showsUnversionedSeparately(s, staging));
   const diffPreview = useCommit((s) => s.diffPreview);
   const commitDiffPreview = useCommit((s) => (mode === "dialog" ? s.dialogDiffPreview : s.commitDiffPreview));
@@ -1051,6 +1076,15 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
   const shown = useMemo(
     () => (chosen ? status.filter((f) => inDialogList(f, root, changelists, chosen.id)) : status),
     [chosen, status, root, changelists],
+  );
+  const commitChecks = useCommit((s) => s.checks);
+  // Under Unstaged exactly when the Commit button commits all (a mixed project's chosen working-copy file is not).
+  const repoCheckGroup = useMemo(
+    () =>
+      staging && allowCommitAll && commitsAll(status, root, changelists, commitChecks, allowCommitAll)
+        ? "unstaged"
+        : "staged",
+    [staging, allowCommitAll, status, root, changelists, commitChecks],
   );
   const checks = useCommitChecks();
   const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
@@ -1304,8 +1338,8 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
               showContextMenu(bottomLeft(viewRef.current), [
                 { kind: "header", label: "Group By" },
                 { label: "Directory", checked: groupByDir, run: () => setGroupByDir(!groupByDir) },
-                // IDEA offers it once the project has several repositories.
-                ...(repos.length > 1
+                // IDEA offers it once the project has several repositories; the fork's staging area always groups by them.
+                ...(repos.length > 1 && !(staging && !forkStagingRepos.upstream)
                   ? [{ label: "Repository", checked: groupByRepo, run: () => setGroupByRepo(!groupByRepo) }]
                   : []),
                 ...(changeModules.length > 0
@@ -1372,6 +1406,11 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
         <span role="status" className={styles.empty}>
           <T>Could not load ignored files</T>
         </span>
+      )}
+      {statusError && (
+        <div className={styles.statusError} role="alert" title={statusError}>
+          <T>Could not read the working tree status</T>: {statusError}
+        </div>
       )}
       <div
         className={styles.treeWrap}
@@ -1608,6 +1647,14 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                 }),
             };
             const iconPath = onDiskFilePath(n);
+            // IDEA's staging area: the repository's checkbox for the commit.
+            const repoCheck =
+              !forkStagingRepos.upstream &&
+              staging &&
+              repos.length > 1 &&
+              n.type === "dir" &&
+              !!n.repository &&
+              n.group === repoCheckGroup;
             return (
               <span
                 className={clsx(
@@ -1625,6 +1672,14 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                     indeterminate={agg.indeterminate}
                     label={tx`Include ${n.type === "group" && (!n.changelist || n.label === DEFAULT_LIST_NAME) ? txPart(n.label) : n.label} in commit`}
                     onToggle={() => toggle(selected.has(n.key) && selected.size > 1 ? selectedNodes() : [n])}
+                  />
+                )}
+                {repoCheck && n.repository && (
+                  <CheckMark
+                    checked={!excludedRoots.has(n.repository)}
+                    indeterminate={false}
+                    label={tx`Include ${n.label} in commit`}
+                    onToggle={() => setStagingRootIncluded(n.repository!, excludedRoots.has(n.repository!))}
                   />
                 )}
                 {repo && (
@@ -1681,7 +1736,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                           : "folder"
                     }
                     size={16}
-                    className={styles.icon}
+                    className={clsx(styles.icon, repoCheck && styles.repoIcon)}
                   />
                 ) : iconPath ? (
                   <ChangeFileIcon path={iconPath} />
@@ -1782,7 +1837,8 @@ export interface CommitRunner {
 export function useCommitRunner(included: number, onCommitted?: () => void): CommitRunner {
   const amend = useCommit((s) => s.amend);
   const git = useCommitTargetsGit();
-  const merging = useVcs((s) => s.branch?.operation === "merge");
+  const mergeCommittable = useMergeCommittable();
+  const merging = useVcs((s) => s.branch?.operation === "merge") && mergeCommittable;
   const remoteBusy = useVcs((s) => !!s.remoteBusy);
   const [emptyError, setEmptyError] = useState(false);
   // The message also changes outside the field: history, Amend, a finished commit.

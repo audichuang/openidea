@@ -7,16 +7,29 @@ use crate::common;
 
 use ide_agent::{McpKeyValue, McpScope, McpServer, McpServerInput};
 use ide_core::settings::McpTransport;
-use ide_host::Host;
+use ide_core::{IdeEvent, SharedSink};
+use ide_host::{Host, HostConfig};
 use ide_ssh::secrets::testing::{files_containing, use_memory_store};
+use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 const VALUE: &str = "mcp-value-0f3c9a";
 
+type Events = Arc<Mutex<Vec<IdeEvent>>>;
+
 fn host(dir: &Path) -> Arc<Host> {
-    Arc::new(Host::new(common::host_config(dir)))
+    host_with_events(dir).0
+}
+
+/// A host and every event it has emitted since it started.
+fn host_with_events(dir: &Path) -> (Arc<Host>, Events) {
+    let events = Events::default();
+    let seen = events.clone();
+    let sink: SharedSink = Arc::new(move |e| seen.lock().push(e));
+    let host = Host::new(HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(dir) });
+    (Arc::new(host), events)
 }
 
 fn project(tmp: &tempfile::TempDir) -> PathBuf {
@@ -53,22 +66,39 @@ fn input(name: &str, scope: McpScope) -> McpServerInput {
     }
 }
 
-/// Waits until Local History has recorded `file` as it is on disk, and returns the names of the
-/// blobs holding its revisions: the only copies of a project's values allowed outside the project.
-async fn recorded_revisions(host: &Host, file: &Path) -> Vec<String> {
+/// fork (#307): Local History never records the project's settings file, so no revision may hold
+/// its values. Waits for the watcher to report `file` among the events after the first `skip`,
+/// then for Local History to record a marker written after that, and checks the settings file
+/// has no revisions; returns them (none). The watcher thread emits `FsChanged` and then hands
+/// the same batch to Local History, one batch at a time, so the marker's batch is recorded only
+/// after the settings file's batch was offered in full.
+async fn recorded_revisions(host: &Host, events: &Events, skip: usize, file: &Path) -> Vec<String> {
     let history = host.project("main").unwrap().history.clone();
-    let text = std::fs::read_to_string(file).unwrap();
+    let reported = || {
+        events.lock().iter().skip(skip).any(|e| {
+            matches!(e, IdeEvent::FsChanged { created, modified, .. }
+                if created.iter().chain(modified).any(|p| p.0 == file))
+        })
+    };
     tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            let entries = history.list(file).unwrap();
-            if entries.iter().any(|e| history.content(&e.id).is_ok_and(|content| content == text)) {
-                return entries.into_iter().map(|e| e.id).collect();
-            }
+        while !reported() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("Local History records the project's settings file")
+    .expect("the watcher reports the project's settings file");
+    let marker = file.parent().unwrap().parent().unwrap().join("recorded-after.txt");
+    std::fs::write(&marker, "marker\n").unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while history.list(&marker).unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Local History records a file written after the project's settings file");
+    let entries = history.list(file).unwrap();
+    assert!(entries.is_empty(), "Local History recorded the project's settings file: {entries:?}");
+    Vec::new()
 }
 
 /// The files under `dir`, which has the app's config and data and the project, that hold the
@@ -94,12 +124,12 @@ async fn user_server_values_stay_out_of_the_user_settings() {
     use_memory_store();
     let tmp = tempfile::tempdir().unwrap();
     let root = project(&tmp);
-    let host = host(tmp.path());
+    let (host, events) = host_with_events(tmp.path());
     open(&host, &root);
     for (name, scope) in [("user-server", McpScope::User), ("repo-server", McpScope::Workspace)] {
         ide_host::ops::agent::agent_mcp_save(&host, "main", input(name, scope)).await.unwrap();
     }
-    let revisions = recorded_revisions(&host, &root.join(".openidea/settings.toml")).await;
+    let revisions = recorded_revisions(&host, &events, 0, &root.join(".openidea/settings.toml")).await;
     host.close_project("main");
 
     // Only the project's own file and its Local History hold a value; nothing else in the
@@ -143,18 +173,21 @@ async fn a_projects_own_values_stay_in_its_file() {
     let root = project(&tmp);
     let file = root.join(".openidea/settings.toml");
     std::fs::write(&file, SERVER_WITH_VALUE).unwrap();
-    let host = host(tmp.path());
+    let (host, events) = host_with_events(tmp.path());
     open(&host, &root);
     let servers = ide_host::ops::agent::agent_mcp_list(&host, "main").await.unwrap();
     assert_eq!(header(&servers, "workspace::remote"), format!("Bearer {VALUE}"));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), SERVER_WITH_VALUE, "reading leaves the project file alone");
 
     // Saving the servers keeps the project's values in the project's file for everyone else.
+    // Only events from here on count: the write above may still be reported after the open.
+    let before_save = events.lock().len();
     let servers =
         ide_host::ops::agent::agent_mcp_set_enabled(&host, "main", "workspace::remote".into(), false).await.unwrap();
     assert_eq!(header(&servers, "workspace::remote"), format!("Bearer {VALUE}"));
-    assert!(std::fs::read_to_string(&file).unwrap().contains(VALUE));
-    let revisions = recorded_revisions(&host, &file).await;
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains(VALUE) && saved.contains("enabled = false"), "{saved}");
+    let revisions = recorded_revisions(&host, &events, before_save, &file).await;
     let found = files_with_value(tmp.path(), &revisions);
     assert!(found.len() == 1 && found[0].ends_with(Path::new(".openidea/settings.toml")), "{found:?}");
     host.close_project("main");
