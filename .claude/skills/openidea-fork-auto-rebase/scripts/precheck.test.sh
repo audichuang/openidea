@@ -27,7 +27,9 @@ check() {
 case "\$1" in
   describe) echo $base ;;
   ls-remote)
-    if [ "\$2" = --tags ]; then [ -z "$forktag" ] || printf 'def\trefs/tags/$base-fork.1\n'
+    if [ "\$2" = --tags ] && [ "\$4" != 'refs/tags/$base-fork.*' ]; then
+      [ -z "${SIDETAG:-}" ] || printf 'def\trefs/tags/$newest-fork.1\n'
+    elif [ "\$2" = --tags ]; then [ -z "$forktag" ] || printf 'def\trefs/tags/$base-fork.1\n'
     else [ -z "$held" ] || printf 'abc\trefs/heads/rebase/$held\n'; fi ;;
   rev-parse) echo $tip ;;
 esac
@@ -77,6 +79,8 @@ EOF
 check "no lock, newer release"          0 0 v0.1.35 v0.1.34 ""      ""
 check "no lock, same release"           1 0 v0.1.34 v0.1.34 ""      ""
 check "no lock, 0.1.9 vs 0.1.10"        0 0 v0.1.10 v0.1.9  ""      ""
+# v0.1.63 was tagged on a side branch: develop on a later upstream main never has it as an ancestor.
+SIDETAG=x check "newer release off main, already shipped by the fork" 1 0 v0.1.35 v0.1.34 "" ""
 check "waiting lock superseded"         0 0 v0.1.36 v0.1.34 v0.1.35 "1 0"
 check "waiting lock current"            1 0 v0.1.35 v0.1.34 v0.1.35 "1 0"
 check "waiting lock, develop moved"     0 0 v0.1.35 v0.1.35 v0.1.35 "1 0"
