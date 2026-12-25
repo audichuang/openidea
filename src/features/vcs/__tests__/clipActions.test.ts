@@ -35,6 +35,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       clipCopy: (_request: number, source: unknown) => ({ source }),
       clipCopyCommitsLog: (...log: unknown[]) => ({ log }),
+      clipCopyRangeLog: (...log: unknown[]) => ({ log }),
       clipPastePreview: (...preview: unknown[]) => ({ preview }),
       fsEntryKind: (entryKind: string) => ({ entryKind }),
     },
@@ -44,7 +45,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { menuGroupItems } from "@/workbench/contributions";
-import { copyClip, copyCommitsLog, registerClipActions } from "../clip";
+import { copyClip, copyCommitsLog, copyRangesLog, registerClipActions } from "../clip";
 import { useVcs } from "../store";
 
 it("keeps file actions available when Git is disabled, even with a repository still selected", () => {
@@ -76,6 +77,24 @@ it("copies the selected commits oldest first, one git show per repository", asyn
   const commit = (id: string, repo: string) => ({ id, repo }) as never;
   await copyCommitsLog([commit("c3", "/r"), commit("x1", "/other"), commit("a1", "/r")]);
   expect(copyText.mock.calls[0]![0]).toBe("show /r a1,c3\n\nshow /other x1\n");
+});
+
+it("names each repository of a log and diff that spans several", async () => {
+  vi.clearAllMocks();
+  call.mockImplementation(async (p: { log: string[] }) => `log ${p.log.join()}\n`);
+  const range = (repo: string) => ({
+    repo,
+    base: "refs/heads/develop",
+    head: "refs/remotes/origin/release",
+    tip: "t1",
+  });
+  expect(await copyRangesLog([range("/w/api"), range("/w/web")])).toBe(true);
+  expect(copyText.mock.calls[0]![0]).toBe(
+    "===== api (origin/release -> develop) =====\n\nlog /w/api,refs/heads/develop,t1\n\n" +
+      "===== web (origin/release -> develop) =====\n\nlog /w/web,refs/heads/develop,t1\n",
+  );
+  await copyRangesLog([range("/w/api")]);
+  expect(copyText.mock.calls[1]![0]).toBe("log /w/api,refs/heads/develop,t1\n");
 });
 
 describe("ClipCode: Copy to Clipboard without an argument", () => {

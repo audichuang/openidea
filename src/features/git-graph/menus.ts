@@ -8,7 +8,7 @@ import { call, commands } from "@/platform/ipc";
 import type { MenuItem } from "@/ui";
 import { gitGraphBridge, type GraphCommit, type GraphRefLabel } from "@/workbench/gitGraphBridge";
 import type { GraphEntry } from "./entries";
-import { branchRef, setPrChoice, useGraphView } from "./viewState";
+import { branchRef, setPrChoice, showInPr, useGraphView } from "./viewState";
 
 function refOp(repo: string, title: string, op: GraphRefOp, success: string) {
   return gitGraphBridge()?.runOp(title, () => call(commands.graphRefOp(repo, op)), success);
@@ -140,7 +140,7 @@ export function compareExtras(branch: Branch, repo: string, current: string | nu
           tab: "files",
           file: null,
         });
-        useGraphView.setState({ mode: "pr" });
+        showInPr(repo, gitGraphBridge()?.state?.().roots[0]);
       },
     },
   ];

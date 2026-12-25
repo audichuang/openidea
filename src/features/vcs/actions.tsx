@@ -758,7 +758,8 @@ export function registerVcsActions(): () => void {
         } else {
           // Every repository, as in IDEA, unless the caller names one (Git Graph's toolbar).
           const repo = arg && typeof arg === "object" && "repo" in arg ? (arg as { repo: string | null }).repo : null;
-          await runRemote({ op: "fetch" }, undefined, repo ? [repo] : gitRepos());
+          const repos = arg && typeof arg === "object" && "repos" in arg ? (arg as { repos: string[] }).repos : null;
+          await runRemote({ op: "fetch" }, undefined, repo ? [repo] : (repos ?? gitRepos()));
         }
       },
     },

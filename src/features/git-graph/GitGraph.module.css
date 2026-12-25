@@ -564,6 +564,61 @@
 .prRef {
   border-color: var(--border-button);
 }
+.prRepos {
+  flex: none;
+  max-height: 40%;
+  overflow: auto;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+.prRepo {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+  padding: 0 12px;
+  white-space: nowrap;
+}
+.prRepo:hover {
+  background: var(--bg-tree-hover);
+}
+.prRepo.selected,
+.prRepo.selected:hover {
+  --graph-row-bg: var(--bg-tree-selected);
+  background: var(--graph-row-bg);
+}
+/* One width, so the columns line up. */
+.prRepo .prRef {
+  flex: 0 1 200px;
+}
+.prRepo .prRef span {
+  flex: 1;
+  text-align: left;
+}
+.prRepoName {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 180px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+}
+.prRepoName span:last-child,
+.prRepoStatus {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.prRepoStatus {
+  min-width: 0;
+  color: var(--fg-subtle);
+}
+.prRepoError {
+  color: var(--danger);
+}
 .prSummary {
   padding: 4px 12px;
   color: var(--fg-secondary);

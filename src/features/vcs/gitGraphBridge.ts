@@ -237,6 +237,14 @@ export function createGitGraphBridge(): GitGraphBridge {
       const { copyClip } = await import("./clip");
       return copyClip({ kind: "range", repo, base, tip, paths: [], repoRelative: true });
     },
+    async copyRanges(ranges) {
+      const { copyClip } = await import("./clip");
+      return copyClip({ kind: "ranges", ranges });
+    },
+    async copyRangesLog(ranges) {
+      const { copyRangesLog } = await import("./clip");
+      return copyRangesLog(ranges);
+    },
     async openRevisionFile(repo, rev, path) {
       await openDiff({
         path: repositoryPath(repo, path),

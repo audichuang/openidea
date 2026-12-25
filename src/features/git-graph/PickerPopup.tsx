@@ -2,7 +2,18 @@
 import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
-import { HighlightedText, Icon, List, Popup, SearchField, T, firstSelectable, fuzzyMatch, listNavigate } from "@/ui";
+import {
+  Checkbox,
+  HighlightedText,
+  Icon,
+  List,
+  Popup,
+  SearchField,
+  T,
+  firstSelectable,
+  fuzzyMatch,
+  listNavigate,
+} from "@/ui";
 import styles from "./PickerPopup.module.css";
 
 export interface PickerItem {
@@ -44,12 +55,14 @@ export function PickerPopup(props: {
   anchor: HTMLElement;
   items: readonly PickerItem[];
   onPick: (value: string) => void;
+  /** Several can be checked: a checkbox per row adds or removes it and leaves the popup open; a pick still takes that one alone. */
+  onToggle?: (value: string) => void;
   onClose: () => void;
   label: string;
   placeholder: string;
   emptyLabel: string;
 }) {
-  const { anchor, items, onPick, onClose, label, placeholder, emptyLabel } = props;
+  const { anchor, items, onPick, onToggle, onClose, label, placeholder, emptyLabel } = props;
   const t = useTx();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState<number | null>(null);
@@ -67,7 +80,9 @@ export function PickerPopup(props: {
     if (isImeKey(e.nativeEvent)) return;
     if (e.key === "Enter") {
       e.preventDefault();
-      activate(rows[activeIndex]);
+      const row = rows[activeIndex];
+      if (onToggle && row?.type === "item" && (e.metaKey || e.ctrlKey)) onToggle(row.item.value);
+      else activate(row);
       return;
     }
     const next = listNavigate(e.key, { items: rows, active: activeIndex, isSection, wrap: true });
@@ -115,9 +130,24 @@ export function PickerPopup(props: {
           renderItem={(r) =>
             r.type === "item" ? (
               <span className={styles.row}>
+                {onToggle ? (
+                  // The row's own click picks it and closes.
+                  <span
+                    className={styles.toggle}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <Checkbox
+                      checked={!!r.item.checked}
+                      onChange={() => onToggle(r.item.value)}
+                      tabIndex={-1}
+                      aria-label={r.item.label}
+                    />
+                  </span>
+                ) : null}
                 {r.item.icon}
                 <HighlightedText className={styles.label} text={r.item.label} indices={r.matches} tone="accent" />
-                {r.item.checked ? <Icon name="check" size={14} className={styles.check} /> : null}
+                {r.item.checked && !onToggle ? <Icon name="check" size={14} className={styles.check} /> : null}
               </span>
             ) : null
           }

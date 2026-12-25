@@ -66,6 +66,7 @@ const contentHeight = (el: Element) =>
 let withdraw: () => void;
 
 beforeEach(() => {
+  localStorage.clear();
   Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
     configurable: true,
     get(this: HTMLElement) {

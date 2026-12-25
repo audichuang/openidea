@@ -93,6 +93,14 @@ export interface GraphDiffNavigation {
   onNeighbour(file: ChangedFile, reveal: "first" | "last"): void;
 }
 
+/** A pull request to copy as text: `tip` is the commit `head` pointed at when it was shown. */
+export interface GraphLogRange {
+  repo: string;
+  base: string;
+  head: string;
+  tip: string;
+}
+
 export interface GitGraphBridge {
   state(): GitGraphRepoState;
   subscribe(listener: () => void): () => void;
@@ -153,6 +161,10 @@ export interface GitGraphBridge {
   ): Promise<void>;
   /** ClipCode: the files changed between `base` and `tip` (Copy Changed Files); false when nothing was copied. */
   copyRange(repo: string, base: string, tip: string): Promise<boolean>;
+  /** `copyRange` of several repositories as one copy, each file under its repository's path. */
+  copyRanges(ranges: { repo: string; base: string; tip: string }[]): Promise<boolean>;
+  /** The messages of `base..tip` and their diff as text, one repository after another; false when it failed. */
+  copyRangesLog(ranges: GraphLogRange[]): Promise<boolean>;
   /** `path` (repository-relative) at `rev` compared with the working file. */
   openRevisionFile(repo: string, rev: string, path: string): Promise<void>;
   /** Unstash Changes entries for `stash` of `repo` (apply, pop, the dialog, drop). */

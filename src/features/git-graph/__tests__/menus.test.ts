@@ -78,6 +78,7 @@ const bridge = {
 };
 let withdraw: () => void;
 beforeEach(() => {
+  localStorage.clear();
   withdraw = provideGitGraphBridge(bridge as unknown as GitGraphBridge);
   graphRefOp.mockImplementation(() => ok(null));
   graphBisect.mockImplementation(() => ok({ active: true, current: "x", culprit: null, output: "" }));

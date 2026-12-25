@@ -45,3 +45,7 @@
 .empty {
   color: var(--fg-faint);
 }
+.toggle {
+  flex: none;
+  display: inline-flex;
+}

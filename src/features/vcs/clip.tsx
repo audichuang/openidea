@@ -26,12 +26,14 @@ import { registerActions, type Action } from "@/platform/actions";
 import { Button, Checkbox, Dialog, Icon, ProgressBar, T, Tree } from "@/ui";
 import { copyText } from "@/ui/selectableText";
 import { editorService, notifications, registerMenuGroup } from "@/workbench/contributions";
+import type { GraphLogRange } from "@/workbench/gitGraphBridge";
 import { confirmDialog, openDialog, promptText } from "./dialogs";
 import type { LogChange } from "./logChanges";
 import { logOptions } from "./logOptions";
 import { useGitLog } from "./logStore";
 import { commitRepo } from "./multiRoot";
 import { commitsArg } from "./historyActions";
+import { baseName } from "./model";
 import { runOp, saveAll } from "./ops";
 import { refreshNow, useVcs } from "./store";
 import { compressionSummary } from "./clipCompression";
@@ -338,6 +340,31 @@ export async function copyCommitsLog(cs: readonly Commit[]) {
     },
     { success: "Log and diff copied to the clipboard", refresh: false },
   );
+}
+
+/**
+ * Copy Log and Diff of pull requests: every commit message, then one diff, per repository. Several
+ * repositories each start with a line naming the repository and what goes where.
+ */
+export async function copyRangesLog(ranges: readonly GraphLogRange[]): Promise<boolean> {
+  const short = (ref: string) => ref.replace(/^refs\/(heads|remotes|tags)\//, "");
+  const done = await runOp(
+    tx("Copy log and diff"),
+    async () => {
+      const texts = await Promise.all(
+        ranges.map(async ({ repo, base, head, tip }) => {
+          const text = await call(commands.clipCopyRangeLog(repo, base, tip));
+          return ranges.length > 1
+            ? `===== ${baseName(repo)} (${short(head)} -> ${short(base)}) =====\n\n${text}`
+            : text;
+        }),
+      );
+      await copyText(texts.join("\n"));
+      return true;
+    },
+    { success: "Log and diff copied to the clipboard", refresh: false },
+  );
+  return done ?? false;
 }
 
 /** The Git Log changes browser's files (their commit selection given), as Copy Full Source. */

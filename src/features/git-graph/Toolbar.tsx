@@ -6,7 +6,7 @@ import { tx } from "@/platform/i18n";
 import { Icon, IconButton, SearchField, Spinner, T } from "@/ui";
 import { gitGraphBridge } from "@/workbench/gitGraphBridge";
 import { PickerPopup } from "./PickerPopup";
-import type { GraphMode } from "./viewState";
+import { repoName, type GraphMode } from "./viewState";
 import styles from "./GitGraph.module.css";
 
 interface ToolbarProps {
@@ -15,6 +15,9 @@ interface ToolbarProps {
   roots: string[];
   repo: string | null;
   onRepo: (r: string) => void;
+  /** The repositories the PR view compares together; empty: only `repo`. */
+  prRepos: string[];
+  onPrRepos: (repos: string[]) => void;
   branches: Branch[];
   branchFilter: string[];
   onBranchFilter: (b: string[]) => void;
@@ -29,11 +32,8 @@ interface ToolbarProps {
   operation: string | null;
 }
 
-const repoName = (root: string) =>
-  root
-    .replace(/[\\/]+$/, "")
-    .split(/[\\/]/)
-    .pop() ?? root;
+/** The repository picker's entry for all of them. */
+const EVERY = "*";
 
 export function Toolbar(p: ToolbarProps) {
   const [branchAnchor, setBranchAnchor] = useState<HTMLElement | null>(null);
@@ -48,6 +48,24 @@ export function Toolbar(p: ToolbarProps) {
     return color ? <span className={styles.repoSwatch} style={{ background: color }} aria-hidden="true" /> : null;
   };
   const [repoAnchor, setRepoAnchor] = useState<HTMLElement | null>(null);
+  const pr = p.mode === "pr";
+  const compared = p.prRepos.length ? p.prRepos : p.repo ? [p.repo] : [];
+  const toggleRepo = (value: string) => {
+    if (value === EVERY) {
+      p.onPrRepos(compared.length === p.roots.length ? [] : p.roots);
+      return;
+    }
+    const next = p.roots.filter((r) => (r === value ? !compared.includes(r) : compared.includes(r)));
+    if (next.length) p.onPrRepos(next);
+  };
+  const repoItems = p.roots.map((root) => ({
+    value: root,
+    label: repoName(root),
+    icon: swatch(root) ?? <Icon name="folder" size={14} />,
+    checked: pr ? compared.includes(root) : root === p.repo,
+  }));
+  const several = pr && p.prRepos.length > 1;
+  const count = p.prRepos.length;
   const branchLabel = p.branchFilter.length
     ? p.branchFilter.length === 1
       ? p.branchFilter[0]!
@@ -80,21 +98,33 @@ export function Toolbar(p: ToolbarProps) {
           aria-label={tx("Repository")}
           aria-haspopup="dialog"
         >
-          {swatch(p.repo) ?? <Icon name="folder" size={14} />}
-          <span>{repoName(p.repo)}</span>
+          {(several ? null : swatch(p.repo)) ?? <Icon name="folder" size={14} />}
+          <span>{several ? tx`${count} repositories` : repoName(p.repo)}</span>
           <Icon name="chevron-down" size={12} />
         </button>
       ) : null}
       {repoAnchor ? (
         <PickerPopup
           anchor={repoAnchor}
-          items={p.roots.map((root) => ({
-            value: root,
-            label: repoName(root),
-            icon: swatch(root) ?? <Icon name="folder" size={14} />,
-            checked: root === p.repo,
-          }))}
-          onPick={p.onRepo}
+          items={
+            pr
+              ? [
+                  {
+                    value: EVERY,
+                    label: tx("All repositories"),
+                    icon: <Icon name="folder" size={14} />,
+                    checked: compared.length === p.roots.length,
+                  },
+                  ...repoItems,
+                ]
+              : repoItems
+          }
+          onPick={(value) => {
+            if (value === EVERY) return p.onPrRepos(p.roots);
+            if (pr) p.onPrRepos([value]);
+            else p.onRepo(value);
+          }}
+          onToggle={pr ? toggleRepo : undefined}
           onClose={() => setRepoAnchor(null)}
           label="Repositories"
           placeholder="Search repositories"
@@ -165,7 +195,12 @@ export function Toolbar(p: ToolbarProps) {
       {p.loading ? <Spinner size={14} /> : null}
       <IconButton icon="refresh" title="Refresh" onClick={p.onRefresh} />
       {/* The graph's repository, not the editor's or the primary one (Fetch too: every repository only without a picker). */}
-      <IconButton icon="git-fetch" title="Fetch" action="vcs.fetch" actionArg={p.repo ? { repo: p.repo } : undefined} />
+      <IconButton
+        icon="git-fetch"
+        title="Fetch"
+        action="vcs.fetch"
+        actionArg={several ? { repos: p.prRepos } : p.repo ? { repo: p.repo } : undefined}
+      />
       <IconButton icon="git-pull" title="Pull…" action="vcs.pull" actionArg={p.repo ? { repo: p.repo } : undefined} />
       <IconButton icon="git-push" title="Push…" action="vcs.push" actionArg={p.repo ? { repo: p.repo } : undefined} />
       <IconButton icon="commit" title="Commit…" action="vcs.commit" />

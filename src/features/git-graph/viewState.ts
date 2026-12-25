@@ -1,4 +1,5 @@
 /** What the Git Graph tab shows, kept while the tab is hidden (switching tabs unmounts it). */
+import { useMemo } from "react";
 import { create } from "zustand";
 
 export interface GraphViewState {
@@ -19,6 +20,8 @@ export interface GraphViewState {
   mode: GraphMode;
   /** The PR view's choices per repository root, so another repository's refs never leak in. */
   pr: Record<string, PrChoice>;
+  /** Project root → the repositories the PR view compares together; fewer than two: only the toolbar's. */
+  prRepos: Record<string, string[]>;
 }
 
 export type GraphMode = "graph" | "pr";
@@ -46,9 +49,17 @@ export const initialGraphView = (): GraphViewState => ({
   treeRev: {},
   mode: "graph",
   pr: {},
+  prRepos: {},
 });
 
 export const useGraphView = create<GraphViewState>(initialGraphView);
+
+/** The folder name a repository is shown by. */
+export const repoName = (root: string) =>
+  root
+    .replace(/[\\/]+$/, "")
+    .split(/[\\/]/)
+    .pop() ?? root;
 
 const NO_BRANCH_FILTER: string[] = [];
 
@@ -64,9 +75,76 @@ export const shortRef = (ref: string) => ref.replace(/^refs\/(heads|remotes|tags
 
 const NO_PR_CHOICE: PrChoice = { base: null, head: null, tab: "files", file: null };
 
-export const prChoice = (s: GraphViewState, repo: string): PrChoice => s.pr[repo] ?? NO_PR_CHOICE;
+// localStorage, one key per repository: every project window has its own store, and a shared key would let one
+// window overwrite another's repositories.
+const prKey = (repo: string) => `openidea.gitGraph.pr.v1:${repo}`;
+const prReposKey = (project: string) => `openidea.gitGraph.prRepos.v1:${project}`;
 
-/** Updates `repo`'s PR view choices. */
+function readStored(key: string): unknown {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? "null");
+  } catch {
+    return null;
+  }
+}
+
+function store(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Storage unavailable: the choice lasts for the session only.
+  }
+}
+
+/** The choices remembered for `repo` from an earlier window or run. */
+function storedPrChoice(repo: string): PrChoice {
+  const v = readStored(prKey(repo)) as Partial<Record<keyof PrChoice, unknown>> | null;
+  if (!v || typeof v !== "object") return NO_PR_CHOICE;
+  const ref = (x: unknown) => (typeof x === "string" && x ? x : null);
+  return { base: ref(v.base), head: ref(v.head), tab: v.tab === "commits" ? "commits" : "files", file: null };
+}
+
+export function usePrChoice(repo: string): PrChoice {
+  const stored = useMemo(() => storedPrChoice(repo), [repo]);
+  return useGraphView((s) => s.pr[repo]) ?? stored;
+}
+
+/** Updates `repo`'s PR view choices and remembers them. */
 export function setPrChoice(repo: string, patch: Partial<PrChoice>) {
-  useGraphView.setState((s) => ({ pr: { ...s.pr, [repo]: { ...prChoice(s, repo), ...patch } } }));
+  const next = { ...(useGraphView.getState().pr[repo] ?? storedPrChoice(repo)), ...patch };
+  useGraphView.setState((s) => ({ pr: { ...s.pr, [repo]: next } }));
+  store(prKey(repo), { base: next.base, head: next.head, tab: next.tab });
+}
+
+/** Remembers `base` and `head` for a side nothing was chosen for, as of now: a pick just made stays. */
+export function rememberPrDefaults(repo: string, base: string, head: string) {
+  const now = useGraphView.getState().pr[repo] ?? storedPrChoice(repo);
+  if (!now.base || !now.head) setPrChoice(repo, { base: now.base ?? base, head: now.head ?? head });
+}
+
+function storedPrRepos(project: string): string[] {
+  const v = readStored(prReposKey(project));
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
+
+/** The repositories the PR view of `project` compares together, among `roots` and in their order. */
+export function usePrRepos(project: string | null, roots: readonly string[]): string[] {
+  const stored = useMemo(() => (project ? storedPrRepos(project) : []), [project]);
+  const chosen = useGraphView((s) => (project ? s.prRepos[project] : undefined)) ?? stored;
+  return useMemo(() => {
+    const shown = roots.filter((r) => chosen.includes(r));
+    return shown.length > 1 ? shown : [];
+  }, [roots, chosen]);
+}
+
+export function setPrRepos(project: string, repos: string[]) {
+  useGraphView.setState((s) => ({ prRepos: { ...s.prRepos, [project]: repos } }));
+  store(prReposKey(project), repos);
+}
+
+/** Shows `repo` in the PR view, joining the repositories compared together if there are any. */
+export function showInPr(repo: string, project: string | undefined) {
+  const together = project ? (useGraphView.getState().prRepos[project] ?? storedPrRepos(project)) : [];
+  if (project && together.length > 1 && !together.includes(repo)) setPrRepos(project, [...together, repo]);
+  useGraphView.setState(together.length > 1 ? { mode: "pr", repo } : { mode: "pr" });
 }

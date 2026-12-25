@@ -729,6 +729,8 @@ export const commands = {
 	clipCopyBranchSeries: (repo: string, branch: string, base: string | null, full: boolean) => typedError<ClipBranchSeries, IdeError>(__TAURI_INVOKE("clip_copy_branch_series", { repo, branch, base, full })),
 	/**  Copy Log and Diff: `revs` (in the order to print) as `git show` text. */
 	clipCopyCommitsLog: (repo: string, revs: string[]) => typedError<string, IdeError>(__TAURI_INVOKE("clip_copy_commits_log", { repo, revs })),
+	/**  Copy Log and Diff of a pull request: the messages of `base..tip` and their diff as one. */
+	clipCopyRangeLog: (repo: string, base: string, tip: string) => typedError<string, IdeError>(__TAURI_INVOKE("clip_copy_range_log", { repo, base, tip })),
 	/**  The copy picker's tree for `paths` ([`copy_scan`]); cancellable through `request`. */
 	clipCopyScan: (request: RequestId, paths: string[], honorIgnore: boolean) => typedError<ClipScanNode[], IdeError>(__TAURI_INVOKE("clip_copy_scan", { request, paths, honorIgnore })),
 	/**  The copy picker's tree for a copy of commits ([`copy_scan_commits`]). */
@@ -9009,6 +9011,8 @@ export type ClipCopySource =
 { kind: "range"; repo: string; base: string; tip: string; paths: string[]; 
 /**  In PR views, spell files relative to a selected linked worktree. */
 repoRelative?: boolean } | 
+/**  [`Self::Range`] in each of several repositories as one copy, spelled like `Changes` across them. */
+{ kind: "ranges"; ranges: ClipRange[] } | 
 /**
  *  The files changed between a root commit's empty base and `tip`, at `tip`
  *  (a range whose oldest commit has no parent).
@@ -9186,6 +9190,13 @@ export type ClipPasteResult = {
 	 *  `skipped`), by payload path.
 	 */
 	corruptNonText: string[],
+};
+
+/**  One repository of [`ClipCopySource::Ranges`]. */
+export type ClipRange = {
+	repo: string,
+	base: string,
+	tip: string,
 };
 
 export type ClipReplayCommit = {

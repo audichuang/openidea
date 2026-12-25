@@ -11,6 +11,8 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from "react";
 import clsx from "clsx";
 import type { Branch, ChangedFile, Commit } from "@/bindings";
@@ -18,6 +20,7 @@ import { formatDay } from "@/platform/dateFormat";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import {
+  Button,
   EmptyState,
   Icon,
   IconButton,
@@ -28,6 +31,7 @@ import {
   T,
   Tree,
   fileIconName,
+  showContextMenu,
 } from "@/ui";
 import { buildFileTree, dirKeys, type FileTreeNode } from "@/features/vcs/fileTree";
 import { baseName, fileCount, KIND_COLOR } from "@/features/vcs/model";
@@ -35,12 +39,27 @@ import { useContributions } from "@/workbench/contributions";
 import { gitGraphBridge } from "@/workbench/gitGraphBridge";
 import { usePaneList } from "./panels";
 import { PickerPopup, type PickerItem } from "./PickerPopup";
-import { branchRef, prChoice, setPrChoice, shortRef, useGraphView } from "./viewState";
+import {
+  branchRef,
+  rememberPrDefaults,
+  setPrChoice,
+  shortRef,
+  useGraphView,
+  usePrChoice,
+  type PrChoice,
+} from "./viewState";
 import styles from "./GitGraph.module.css";
 
-interface Refs {
+export interface Refs {
   branches: Branch[];
   tags: string[];
+  /** Both lists loaded: a ref they lack does not exist. */
+  complete: boolean;
+}
+
+export function hasRef(refs: Refs, ref: string): boolean {
+  if (ref.startsWith("refs/tags/")) return refs.tags.includes(shortRef(ref));
+  return refs.branches.some((b) => branchRef(b.name, b.remote) === ref);
 }
 
 /** Branches and tags of `repo`, refreshed with the vcs state. */
@@ -49,9 +68,13 @@ function useRefs(repo: string, version: number): Refs | null {
   useEffect(() => {
     let live = true;
     void Promise.all([
-      call(commands.vcsBranches(repo)).catch((): Branch[] => []),
-      call(commands.vcsTags(repo)).catch((): string[] => []),
-    ]).then(([branches, tags]) => live && setValue({ repo, refs: { branches, tags } }));
+      call(commands.vcsBranches(repo)).catch(() => null),
+      call(commands.vcsTags(repo)).catch(() => null),
+    ]).then(
+      ([branches, tags]) =>
+        live &&
+        setValue({ repo, refs: { branches: branches ?? [], tags: tags ?? [], complete: !!branches && !!tags } }),
+    );
     return () => {
       live = false;
     };
@@ -86,7 +109,7 @@ const PR_PREFETCH_MARGIN = 40;
 const EMPTY_PAGES: ReadonlyMap<number, Commit[]> = new Map();
 const EMPTY_PAGE_NUMBERS: readonly number[] = [];
 
-type PrData =
+export type PrData =
   | { status: "loading" }
   | { status: "same" }
   | { status: "unrelated" }
@@ -102,6 +125,10 @@ type PrData =
       ahead: number;
       behind: number;
     };
+
+// One object each: the view of several repositories reports a result up whenever it changes.
+const SAME: PrData = { status: "same" };
+const LOADING: PrData = { status: "loading" };
 
 const rangePage = (repo: string, from: string, to: string, skip: number, limit: number) =>
   call(
@@ -229,12 +256,12 @@ function usePrData(repo: string, base: string | null, head: string, version: num
     };
   }, [repo, base, head, key, version, reload]);
   if (!base) return null;
-  if (base === head) return { status: "same" };
-  return value?.key === key ? value.data : { status: "loading" };
+  if (base === head) return SAME;
+  return value?.key === key ? value.data : LOADING;
 }
 
 /** Picker entries: HEAD, then local and remote branches, then tags. */
-function refItems(refs: Refs | null, checked: string | null): PickerItem[] {
+export function refItems(refs: Refs | null, checked: string | null): PickerItem[] {
   const item = (value: string, section: string, icon: Parameters<typeof Icon>[0]["name"]): PickerItem => ({
     value,
     label: shortRef(value),
@@ -253,6 +280,109 @@ function refItems(refs: Refs | null, checked: string | null): PickerItem[] {
   ];
 }
 
+/** What `repo`'s pull request compares and its result. */
+export interface PrTarget {
+  base: string | null;
+  head: string;
+  refs: Refs | null;
+  data: PrData | null;
+  tab: PrChoice["tab"];
+  file: string | null;
+}
+
+/**
+ * The remembered base and head of `repo`; a side never chosen, or whose branch is gone, gets the default.
+ * A default is remembered once shown, so a checkout or another repository does not change what is compared.
+ */
+export function usePrTarget(repo: string, current: string | null, version: number, reload: number): PrTarget {
+  const choice = usePrChoice(repo);
+  const refs = useRefs(repo, version);
+  const defaults = useMemo(() => defaultPrRefs(refs?.branches ?? [], current), [refs, current]);
+  const kept = (ref: string | null) =>
+    ref && !(refs?.complete && ref.startsWith("refs/") && !hasRef(refs, ref)) ? ref : null;
+  const head = kept(choice.head) ?? defaults.head;
+  const base = kept(choice.base) ?? (refs ? defaults.base : null);
+  const { tab, file } = choice;
+  useEffect(() => {
+    // No current branch: detached, or its repository's state has not loaded.
+    if (refs?.complete && current && base) rememberPrDefaults(repo, base, head);
+  }, [repo, refs, current, base, head]);
+  const data = usePrData(repo, base, head, version, reload);
+  return useMemo(() => ({ base, head, refs, data, tab, file }), [base, head, refs, data, tab, file]);
+}
+
+/** A dropdown showing the ref of one side. */
+export function RefButton(p: {
+  side: "base" | "head";
+  /** null: none chosen. */
+  value: string | null;
+  /** Shown instead of the ref. */
+  label?: string;
+  /** The repository, where several are listed. */
+  repo?: string;
+  onOpen: (anchor: HTMLElement) => void;
+}) {
+  const name = p.side === "base" ? tx("Base Branch") : tx("Head Branch");
+  const label = p.label ?? (p.value ? shortRef(p.value) : tx("Choose…"));
+  return (
+    <button
+      type="button"
+      className={clsx(styles.dropdown, styles.prRef)}
+      onClick={(e) => p.onOpen(e.currentTarget)}
+      aria-label={p.repo ? `${p.repo}: ${name}` : name}
+      aria-haspopup="dialog"
+      title={label}
+    >
+      <Icon name={p.value?.startsWith("refs/tags/") ? "tag" : "branch"} size={14} />
+      <span>{label}</span>
+      <Icon name="chevron-down" size={12} />
+    </button>
+  );
+}
+
+/** From … into …, swap, and the two copies: the changed files, or the commit messages and the diff as text. */
+export function PrHeader(p: {
+  head: ReactNode;
+  base: ReactNode;
+  onSwap: (() => void) | null;
+  onCopyFiles: (() => void) | null;
+  onCopyLog: (() => void) | null;
+}) {
+  return (
+    <div className={styles.prHeader}>
+      {/* Left to right: the branch the pull request comes from, then the one it goes into. */}
+      <span className={styles.prSide}>
+        <T>From</T>
+      </span>
+      {p.head}
+      <IconButton icon="arrow-right" title="Swap Base and Head" disabled={!p.onSwap} onClick={() => p.onSwap?.()} />
+      <span className={styles.prSide}>
+        <T>into</T>
+      </span>
+      {p.base}
+      <span className={styles.spacer} />
+      <Button
+        size="small"
+        icon="copy"
+        title="ClipCode: Copy Changed Files"
+        disabled={!p.onCopyFiles}
+        onClick={() => p.onCopyFiles?.()}
+      >
+        Copy Changed Files
+      </Button>
+      <Button
+        size="small"
+        icon="diff"
+        title="Copy every commit message and the whole diff as text"
+        disabled={!p.onCopyLog}
+        onClick={() => p.onCopyLog?.()}
+      >
+        Copy Log and Diff
+      </Button>
+    </div>
+  );
+}
+
 export function PrView(p: {
   repo: string;
   /** The repository's current branch; null when detached. */
@@ -262,58 +392,23 @@ export function PrView(p: {
   reload: number;
 }) {
   const { repo, current } = p;
-  const choice = useGraphView((s) => prChoice(s, repo));
-  const refs = useRefs(repo, p.version);
-  const defaults = useMemo(() => defaultPrRefs(refs?.branches ?? [], current), [refs, current]);
-  const head = choice.head ?? defaults.head;
-  const base = choice.base ?? (refs ? defaults.base : null);
-  const data = usePrData(repo, base, head, p.version, p.reload);
+  const target = usePrTarget(repo, current, p.version, p.reload);
+  const { base, head, refs, data } = target;
   const [picker, setPicker] = useState<{ side: "base" | "head"; anchor: HTMLElement } | null>(null);
   const bridge = gitGraphBridge();
   const ready = data?.status === "ready" ? data : null;
 
-  const refButton = (side: "base" | "head", value: string | null) => (
-    <button
-      type="button"
-      className={clsx(styles.dropdown, styles.prRef)}
-      onClick={(e) => setPicker({ side, anchor: e.currentTarget })}
-      aria-label={side === "base" ? tx("Base Branch") : tx("Head Branch")}
-      aria-haspopup="dialog"
-    >
-      <Icon name={value?.startsWith("refs/tags/") ? "tag" : "branch"} size={14} />
-      <span>{value ? shortRef(value) : tx("Choose…")}</span>
-      <Icon name="chevron-down" size={12} />
-    </button>
-  );
+  const tip = ready?.commits[0]?.id;
 
   return (
     <div className={styles.pr}>
-      <div className={styles.prHeader}>
-        {/* Left to right: the branch the pull request comes from, then the one it goes into. */}
-        <span className={styles.prSide}>
-          <T>From</T>
-        </span>
-        {refButton("head", head)}
-        <IconButton
-          icon="arrow-right"
-          title="Swap Base and Head"
-          disabled={!base}
-          onClick={() => base && setPrChoice(repo, { base: head, head: base, file: null })}
-        />
-        <span className={styles.prSide}>
-          <T>into</T>
-        </span>
-        {refButton("base", base)}
-        <span className={styles.spacer} />
-        {ready ? (
-          <IconButton
-            icon="copy"
-            title="ClipCode: Copy Changed Files"
-            disabled={!ready.files.length}
-            onClick={() => ready.commits[0] && void bridge?.copyRange(repo, ready.mergeBase, ready.commits[0].id)}
-          />
-        ) : null}
-      </div>
+      <PrHeader
+        head={<RefButton side="head" value={head} onOpen={(anchor) => setPicker({ side: "head", anchor })} />}
+        base={<RefButton side="base" value={base} onOpen={(anchor) => setPicker({ side: "base", anchor })} />}
+        onSwap={base ? () => setPrChoice(repo, { base: head, head: base, file: null }) : null}
+        onCopyFiles={ready?.files.length && tip ? () => void bridge?.copyRange(repo, ready.mergeBase, tip) : null}
+        onCopyLog={base && tip ? () => void bridge?.copyRangesLog([{ repo, base, tip, head }]) : null}
+      />
       {picker ? (
         <PickerPopup
           anchor={picker.anchor}
@@ -325,22 +420,22 @@ export function PrView(p: {
           emptyLabel="No matching branches or tags"
         />
       ) : null}
-      <PrBody repo={repo} base={base} head={head} data={data} tab={choice.tab} file={choice.file} refsLoaded={!!refs} />
+      <PrBody repo={repo} target={target} onTab={(tab) => setPrChoice(repo, { tab })} />
     </div>
   );
 }
 
-function PrBody(p: {
+/** The summary, tabs and content of one repository's pull request. */
+export function PrBody(p: {
   repo: string;
-  base: string | null;
-  head: string;
-  data: PrData | null;
-  tab: "files" | "commits";
-  file: string | null;
-  refsLoaded: boolean;
+  target: PrTarget;
+  /** false where the counts already show elsewhere. */
+  summary?: boolean;
+  onTab: (tab: PrChoice["tab"]) => void;
 }) {
-  const { repo, base, head, data } = p;
-  if ((!base || !data) && p.refsLoaded)
+  const { repo, target } = p;
+  const { base, head, data, tab: shown } = target;
+  if ((!base || !data) && target.refs)
     return <EmptyState title="Choose a base branch to compare" className={styles.empty} />;
   if (!base || !data || data.status === "loading")
     return <EmptyState title={<Spinner size={16} />} className={styles.empty} />;
@@ -361,18 +456,20 @@ function PrBody(p: {
   const behind = data.behind;
   return (
     <>
-      <div className={styles.prSummary} role="status">
-        {tx`Commits: ${ahead} ahead, ${behind} behind ${shortRef(base)}`}
-      </div>
+      {p.summary === false ? null : (
+        <div className={styles.prSummary} role="status">
+          {tx`Commits: ${ahead} ahead, ${behind} behind ${shortRef(base)}`}
+        </div>
+      )}
       <div className={styles.paneTabs} role="tablist" aria-label={tx("Pull Request")}>
         {(["files", "commits"] as const).map((tab) => (
           <button
             key={tab}
             type="button"
             role="tab"
-            aria-selected={p.tab === tab}
-            className={clsx(styles.paneTab, p.tab === tab && styles.paneTabActive)}
-            onClick={() => setPrChoice(repo, { tab })}
+            aria-selected={shown === tab}
+            className={clsx(styles.paneTab, shown === tab && styles.paneTabActive)}
+            onClick={() => p.onTab(tab)}
           >
             {tab === "files" ? <T>Files</T> : <T>Commits</T>}
             <span className={styles.prCount}>{tab === "files" ? data.files.length : ahead}</span>
@@ -380,8 +477,15 @@ function PrBody(p: {
         ))}
       </div>
       <div className={styles.prBody}>
-        {p.tab === "files" ? (
-          <PrFiles repo={repo} base={base} head={head} mergeBase={data.mergeBase} files={data.files} file={p.file} />
+        {shown === "files" ? (
+          <PrFiles
+            repo={repo}
+            base={base}
+            head={head}
+            mergeBase={data.mergeBase}
+            files={data.files}
+            file={target.file}
+          />
         ) : (
           <PrCommits
             repo={repo}
@@ -688,6 +792,18 @@ function PrCommitList({
     }
   }, [repo, base, anchor, resetKey, snapshot, neededPages]);
 
+  const onMenu = useCallback(
+    async (e: ReactMouseEvent, c: Commit) => {
+      e.preventDefault();
+      const at = { x: e.clientX, y: e.clientY };
+      setActiveRow({ key: resetKey, id: c.id });
+      const commit = { ...c, repo };
+      const items = await gitGraphBridge()?.commitMenu(commit, [commit]);
+      if (items?.length) showContextMenu(at, items);
+    },
+    [repo, resetKey],
+  );
+
   const title = tx("Show in Graph");
   // Rows used to be buttons, which Space activates; keep that by routing Space through the Enter path.
   const onKeyDown = (e: ReactKeyboardEvent) => {
@@ -728,6 +844,7 @@ function PrCommitList({
               selected={v.index === active}
               title={title}
               onReveal={reveal}
+              onMenu={onMenu}
             />
           );
         })}
@@ -745,6 +862,7 @@ const PrCommitRow = memo(function PrCommitRow({
   selected,
   title,
   onReveal,
+  onMenu,
 }: {
   commit: Commit;
   id: string;
@@ -754,6 +872,7 @@ const PrCommitRow = memo(function PrCommitRow({
   selected: boolean;
   title: string;
   onReveal: (id: string) => void;
+  onMenu: (e: ReactMouseEvent, commit: Commit) => Promise<void>;
 }) {
   return (
     <div
@@ -766,6 +885,7 @@ const PrCommitRow = memo(function PrCommitRow({
       style={{ transform: `translateY(${start}px)` }}
       title={title}
       onClick={() => onReveal(c.id)}
+      onContextMenu={(e) => void onMenu(e, c)}
     >
       <span className={styles.subject}>{c.summary}</span>
       <span className={styles.prCommitMeta}>{c.author}</span>

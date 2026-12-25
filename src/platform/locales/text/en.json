@@ -9339,5 +9339,8 @@
   "Browse for the destination folder": "Browse for the destination folder",
   "Will create the folder {folder}": "Will create the folder {folder}",
   "Browse…": "Browse…",
-  "{path} is a file, not a folder.": "{path} is a file, not a folder."
+  "{path} is a file, not a folder.": "{path} is a file, not a folder.",
+  "Copy Changed Files": "Copy Changed Files",
+  "Copy every commit message and the whole diff as text": "Copy every commit message and the whole diff as text",
+  "Some repositories were not copied": "Some repositories were not copied"
 }

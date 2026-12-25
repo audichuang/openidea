@@ -11,9 +11,10 @@ import { findMatches, useGraphData, useGraphExtras, useRepoState, type GraphFilt
 import { BottomPane } from "./Details";
 import { buildEntries, layoutInput, selectedEntries, type GraphEntry } from "./entries";
 import { BisectBanner } from "./panels";
+import { PrMultiView } from "./PrMultiView";
 import { PrView } from "./PrView";
 import { Toolbar } from "./Toolbar";
-import { branchFilterOf, useGraphView, type GraphPanel } from "./viewState";
+import { branchFilterOf, setPrRepos, useGraphView, usePrRepos, type GraphPanel } from "./viewState";
 import styles from "./GitGraph.module.css";
 
 /** Remotes and the bisect state of `repo`, refreshed with the vcs state. */
@@ -94,8 +95,13 @@ export function GitGraphEditor() {
     })),
   );
   const set = useGraphView.setState;
-  const activeRepo =
+  const project = repoState.roots[0] ?? null;
+  const prRepos = usePrRepos(project, repoState.roots);
+  const chosenRepo =
     view.repo && repoState.roots.includes(view.repo) ? view.repo : (repoState.repo ?? repoState.roots[0] ?? null);
+  // Comparing several, the toolbar acts on the highlighted one of them.
+  const activeRepo =
+    view.mode === "pr" && prRepos.length && !prRepos.includes(chosenRepo ?? "") ? prRepos[0]! : chosenRepo;
   const { showRemotes, query, matchIndex } = view;
   const branchFilter = branchFilterOf(view, activeRepo);
   const filters = useMemo<GraphFilters>(() => ({ branches: branchFilter, showRemotes }), [branchFilter, showRemotes]);
@@ -142,6 +148,11 @@ export function GitGraphEditor() {
         roots={repoState.roots}
         repo={activeRepo}
         onRepo={(repo) => set({ repo })}
+        prRepos={prRepos}
+        onPrRepos={(repos) => {
+          if (project) setPrRepos(project, repos.length > 1 ? repos : []);
+          if (repos.length === 1) set({ repo: repos[0]! });
+        }}
         branches={data.branches}
         branchFilter={branchFilter}
         onBranchFilter={(b) => set((s) => ({ branchFilter: { ...s.branchFilter, [activeRepo]: b } }))}
@@ -155,7 +166,16 @@ export function GitGraphEditor() {
         onRefresh={view.mode === "graph" ? data.reload : () => setPrReload((n) => n + 1)}
         operation={repoState.operations[activeRepo] ?? null}
       />
-      {view.mode === "pr" ? (
+      {view.mode === "pr" && prRepos.length ? (
+        <PrMultiView
+          repos={prRepos}
+          focused={activeRepo}
+          onFocus={(repo) => set({ repo })}
+          heads={repoState.heads}
+          version={repoState.version}
+          reload={prReload}
+        />
+      ) : view.mode === "pr" ? (
         <PrView repo={activeRepo} current={head?.head ?? null} version={repoState.version} reload={prReload} />
       ) : (
         <>

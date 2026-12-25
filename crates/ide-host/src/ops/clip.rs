@@ -71,6 +71,8 @@ pub enum ClipCopySource {
         #[specta(optional)]
         repo_relative: bool,
     },
+    /// [`Self::Range`] in each of several repositories as one copy, spelled like `Changes` across them.
+    Ranges { ranges: Vec<ClipRange> },
     /// The files changed between a root commit's empty base and `tip`, at `tip`
     /// (a range whose oldest commit has no parent).
     RootRange { repo: PathBuf, tip: String, paths: Vec<PathBuf> },
@@ -89,6 +91,15 @@ pub enum ClipCopySource {
     },
     /// The first-parent commits of `base`..`tip`, for replay (a pull request's commits).
     CommitRange { repo: PathBuf, base: String, tip: String },
+}
+
+/// One repository of [`ClipCopySource::Ranges`].
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipRange {
+    pub repo: PathBuf,
+    pub base: String,
+    pub tip: String,
 }
 
 /// Whether a copy carries non-text files as Base64 (`docs/clipcode/non-text-files.md`).
@@ -637,7 +648,18 @@ pub fn copy_in(
 /// The files a copy of commits' full source takes, narrowed to its `paths`. An error when the commits
 /// change nothing.
 fn commit_items(source: &ClipCopySource, opts: &RunOptions) -> IdeResult<GitItems> {
+    let all = Vec::new();
     let (paths, found) = match source {
+        ClipCopySource::Ranges { ranges } => {
+            let mut found = GitItems { items: Vec::new(), non_utf8: Vec::new() };
+            for r in ranges {
+                let source = || GitSource::Range(r.base.clone(), r.tip.clone());
+                let part = git_items(&[(repo_root(&r.repo, opts)?, Vec::new())], source, opts)?;
+                found.items.extend(part.items);
+                found.non_utf8.extend(part.non_utf8);
+            }
+            (&all, found)
+        }
         ClipCopySource::CommitFiles { repo, rev, paths } => {
             (paths, git_items(&[(repo_root(repo, opts)?, paths.clone())], || GitSource::Commit(rev.clone()), opts)?)
         }
@@ -817,7 +839,10 @@ pub fn copy_in_cancellable(
             let worktree_relative = repo_relative && is_project_worktree(project, &repo_root(repo, opts)?)?;
             git_copy_spelled(project, content_roots, found, settings, non_text, worktree_relative, opts)
         }
-        ClipCopySource::CommitFiles { .. } | ClipCopySource::RootRange { .. } | ClipCopySource::CommitList { .. } => {
+        ClipCopySource::CommitFiles { .. }
+        | ClipCopySource::Ranges { .. }
+        | ClipCopySource::RootRange { .. }
+        | ClipCopySource::CommitList { .. } => {
             git_copy(project, content_roots, commit_items(&source, opts)?, settings, non_text, opts)
         }
         ClipCopySource::Commits { repo, tip, selected, paths } => {
@@ -1517,6 +1542,44 @@ pub fn copy_branch_series(repo: &Path, branch: &str, base: Option<&str>, full: b
     Ok(ClipBranchSeries { text, commits, base: Some(mb) })
 }
 
+/// Pins `git show` / `git log` text against the user's Git config.
+const LOG_CONFIG: [&str; 6] =
+    ["-c", "core.quotePath=false", "-c", "i18n.logOutputEncoding=UTF-8", "-c", "log.showSignature=false"];
+const LOG_FORMAT: [&str; 4] = [
+    "--format=format:commit %H%d%nParents:% p%nAuthor: %an <%ae>%nDate:   %ad%n%n%w(0,4,4)%B",
+    "--date=default",
+    "--decorate=short",
+    "--no-notes",
+];
+const DIFF_FORMAT: [&str; 6] =
+    ["--no-color", "--no-ext-diff", "--no-textconv", "-M", "--src-prefix=a/", "--dst-prefix=b/"];
+
+/// What a pull request of `tip` into `base` holds, as text for reading: the full message of every commit
+/// of `base..tip` (oldest first, headers as in [`copy_commits_log`]), then one diff from the merge base,
+/// so a line changed twice shows once.
+pub fn copy_range_log(repo: &Path, base: &str, tip: &str) -> IdeResult<String> {
+    // Resolved first: a name could read as an option, and a branch could move between the commands.
+    let commit = |rev: &str| -> IdeResult<String> {
+        let spec = format!("{rev}^{{commit}}");
+        Ok(git_out(repo, &["rev-parse", "--verify", "--end-of-options", &spec], None)?.trim().to_string())
+    };
+    let (base, tip) = (commit(base)?, commit(tip)?);
+    let merge_base = git_out(repo, &["merge-base", &base, &tip], None)?.trim().to_string();
+    let range = format!("{base}..{tip}");
+    let mut args = LOG_CONFIG.to_vec();
+    args.extend(["log", "--no-color", "--no-patch", "--topo-order", "--reverse"]);
+    args.extend(LOG_FORMAT);
+    args.push(&range);
+    let log = git_out(repo, &args, None)?;
+    let mut args = LOG_CONFIG.to_vec();
+    args.push("diff");
+    args.extend(DIFF_FORMAT);
+    args.extend([merge_base.as_str(), tip.as_str()]);
+    let diff = git_out(repo, &args, None)?;
+    let short = |id: &str| id[..id.len().min(10)].to_string();
+    Ok(format!("{}\n\nDiff {}..{} (all commits above):\n\n{diff}", log.trim_end(), short(&merge_base), short(&tip)))
+}
+
 /// The commits `revs`, in that order, as `git show` text for reading. The header is Git's own plus a
 /// `Parents:` line on every commit, so a reader can tell which commit follows which when branches
 /// interleave; a merge's diff is `--cc` (what the merge itself changed). The options pin the output
@@ -1526,32 +1589,13 @@ pub fn copy_commits_log(repo: &Path, revs: &[String]) -> IdeResult<String> {
     if revs.is_empty() || !revs.iter().all(hex) {
         return Err(IdeError::invalid("invalid revision"));
     }
-    git_out(
-        repo,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "-c",
-            "i18n.logOutputEncoding=UTF-8",
-            "-c",
-            "log.showSignature=false",
-            "show",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--format=format:commit %H%d%nParents:% p%nAuthor: %an <%ae>%nDate:   %ad%n%n%w(0,4,4)%B",
-            "--date=default",
-            "--decorate=short",
-            "--no-notes",
-            "--cc",
-            "-M",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "--stdin",
-        ],
-        // Stdin, not arguments: a long selection would pass Windows' command-line limit.
-        Some(&revs.join("\n")),
-    )
+    let mut args = LOG_CONFIG.to_vec();
+    args.push("show");
+    args.extend(DIFF_FORMAT);
+    args.extend(LOG_FORMAT);
+    args.extend(["--cc", "--stdin"]);
+    // Stdin, not arguments: a long selection would pass Windows' command-line limit.
+    git_out(repo, &args, Some(&revs.join("\n")))
 }
 
 /// Whether `text` is a `git format-patch` mbox (a branch series).
@@ -1769,7 +1813,7 @@ fn source_repo(source: &ClipCopySource) -> &Path {
         | ClipCopySource::CommitList { repo, .. }
         | ClipCopySource::Commits { repo, .. }
         | ClipCopySource::CommitRange { repo, .. } => repo,
-        ClipCopySource::Files { .. } | ClipCopySource::Changes { .. } => Path::new(""),
+        ClipCopySource::Files { .. } | ClipCopySource::Changes { .. } | ClipCopySource::Ranges { .. } => Path::new(""),
     }
 }
 
@@ -2165,6 +2209,20 @@ pub async fn clip_copy_commits_log(host: &Host, window: &str, repo: PathBuf, rev
     blocking(move || copy_commits_log(&repo, &revs)).await
 }
 
+/// Copy Log and Diff of a pull request: the messages of `base..tip` and their diff as one.
+#[command(trust = trusted)]
+pub async fn clip_copy_range_log(
+    host: &Host,
+    window: &str,
+    repo: PathBuf,
+    base: String,
+    tip: String,
+) -> IdeResult<String> {
+    host.project(window)?;
+    host.ensure_git_enabled(window)?;
+    blocking(move || copy_range_log(&repo, &base, &tip)).await
+}
+
 /// Paste Branch Commits: restores an mbox as the new branch `name` (`git am --3way`).
 #[command(trust = trusted)]
 pub async fn clip_paste_branch_series(
@@ -2192,6 +2250,7 @@ ide_command::domain!(
     clip_copy_scan_commits,
     clip_copy_branch_series,
     clip_copy_commits_log,
+    clip_copy_range_log,
     clip_paste_apply,
     clip_paste_branch_series,
     clip_paste_preview,
@@ -3891,6 +3950,58 @@ mod tests {
             assert!(copy_commits_log(&a, &[bad.to_string()]).is_err(), "{bad}");
         }
         assert!(copy_commits_log(&a, &[]).is_err());
+    }
+
+    #[test]
+    fn range_log_has_every_message_then_one_diff_from_the_merge_base() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = repo(&tmp.path().join("a"));
+        git(&a, &["checkout", "-q", "-b", "release"]);
+        commit_file(&a, "檔 案.txt", Some("draft\n"), "first");
+        git(&a, &["commit", "-q", "--allow-empty", "-m", "second", "-m", "why it changed"]);
+        let tip = commit_file(&a, "檔 案.txt", Some("final\n"), "third");
+        git(&a, &["checkout", "-q", "main"]);
+        // Only on the base: neither its message nor its file belongs to the pull request.
+        commit_file(&a, "base-only.txt", Some("b\n"), "base moved");
+
+        let text = copy_range_log(&a, "refs/heads/main", &tip).unwrap();
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} missing in {text}"));
+        assert!(at("    first\n") < at("    second\n") && at("    why it changed") < at("    third\n"), "{text}");
+        assert!(at("    third\n") < at("diff --git a/檔 案.txt"), "{text}");
+        assert!(text.contains("\n\ncommit "), "{text}");
+        assert_eq!(text.matches("diff --git").count(), 1, "{text}");
+        assert!(text.contains("+final") && !text.contains("draft"), "{text}");
+        assert!(!text.contains("base moved") && !text.contains("base-only"), "{text}");
+        assert!(copy_range_log(&a, "--all", &tip).is_err());
+    }
+
+    #[test]
+    fn ranges_copy_several_repositories_as_one_payload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = repo(&tmp.path().join("project"));
+        let range = |name: &str, change: bool| {
+            let r = repo(&project.join(name));
+            let base = git(&r, &["rev-parse", "HEAD"]);
+            let tip = if change { commit_file(&r, "same.txt", Some(name), "release") } else { base.clone() };
+            ClipRange { repo: r, base, tip }
+        };
+        let ranges = vec![range("api", true), range("web", true), range("idle", false)];
+        let out = copy(&project, ClipCopySource::Ranges { ranges: ranges.clone() }, &Settings::default()).unwrap();
+        assert_eq!(out.files, 2, "{}", out.text);
+        assert!(out.text.contains("// file: [NEW] api/same.txt"), "{}", out.text);
+        assert!(out.text.contains("// file: [NEW] web/same.txt"), "{}", out.text);
+        // Pasted into another checkout of the project, each file lands in its own repository.
+        let other = tmp.path().join("other");
+        fs::create_dir_all(other.join("api")).unwrap();
+        fs::create_dir_all(other.join("web")).unwrap();
+        let preview = paste_preview(&other, &out.text, false, &[], &Settings::default()).unwrap();
+        paste_apply(ClipPasteApply { id: preview.id, ..Default::default() }).unwrap();
+        assert_eq!(fs::read_to_string(other.join("api/same.txt")).unwrap().trim(), "api");
+        assert_eq!(fs::read_to_string(other.join("web/same.txt")).unwrap().trim(), "web");
+
+        let idle = ClipCopySource::Ranges { ranges: vec![ranges[2].clone()] };
+        let e = copy(&project, idle, &Settings::default()).unwrap_err();
+        assert_eq!(e.data, Some(ide_core::error::ErrorData::NoNetChanges));
     }
 
     #[test]

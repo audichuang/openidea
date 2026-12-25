@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Branch, ChangedFile, Commit } from "@/bindings";
 import type { EditorInput } from "@/workbench/contributions";
 import type { MenuItem } from "@/ui";
@@ -72,7 +72,7 @@ import { GitGraphEditor } from "../GitGraphView";
 import { findMatches, logBranches } from "../data";
 import { defaultPrRefs } from "../PrView";
 import { registerActions } from "@/platform/actions";
-import { useContributions } from "@/workbench/contributions";
+import { provideNotificationService, useContributions } from "@/workbench/contributions";
 import { initialGraphView, useGraphView } from "../viewState";
 import { SELECTION_DELAY } from "../panels";
 
@@ -164,6 +164,8 @@ const bridge = {
   ),
   openRevisionDiff: vi.fn(async () => {}),
   copyRange: vi.fn(async () => true),
+  copyRanges: vi.fn(async (_ranges: unknown[]) => true),
+  copyRangesLog: vi.fn(async (_ranges: unknown[]) => true),
   stashMenu: vi.fn(() => [{ label: "Apply" }, { label: "Pop", run: popStash }] as MenuItem[]),
   controlOperation: vi.fn(async () => {}),
   resolveConflicts: vi.fn(async () => {}),
@@ -180,6 +182,7 @@ const bridge = {
 let withdraw: () => void;
 
 beforeEach(() => {
+  localStorage.clear();
   state = {
     roots: [REPO],
     repo: REPO,
@@ -790,7 +793,7 @@ describe("Git Graph PR view", () => {
 
   it("copies the changed files from the merge base with ClipCode", async () => {
     await openPr();
-    fireEvent.click(screen.getByRole("button", { name: "ClipCode: Copy Changed Files" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy Changed Files" }));
     expect(bridge.copyRange).toHaveBeenCalledWith(REPO, MB, "f2".padEnd(40, "0"));
   });
 
@@ -952,7 +955,160 @@ describe("Git Graph PR view", () => {
     await waitFor(() => expect(vcsMergeBase).toHaveBeenLastCalledWith(OTHER, "refs/heads/master", "refs/heads/dev"));
     expect(screen.getByRole("button", { name: "Base Branch" }).textContent).toBe("master");
     expect(useGraphView.getState().pr[REPO]).toMatchObject({ base: "refs/tags/v1", head: "refs/heads/main" });
-    expect(useGraphView.getState().pr[OTHER]).toBeUndefined();
+    // Shown once, a default is what that repository compares from then on.
+    expect(useGraphView.getState().pr[OTHER]).toMatchObject({ base: "refs/heads/master", head: "refs/heads/dev" });
+  });
+
+  const checkout = async (current: string) => {
+    vcsBranches.mockImplementation(() =>
+      ok(["feature", "main", "next"].map((n) => branch(n, { current: n === current }))),
+    );
+    await act(async () => {
+      state = { ...state, version: state.version + 1, heads: { [REPO]: { head: current, headCommit: null } } };
+      listeners.forEach((fn) => fn());
+    });
+  };
+  const sides = () => ["Head Branch", "Base Branch"].map((name) => screen.getByRole("button", { name }).textContent);
+
+  it("keeps comparing the same branches after a checkout and in a new window", async () => {
+    await openPr();
+    expect(sides()).toEqual(["feature", "main"]);
+    await checkout("next");
+    expect(sides()).toEqual(["feature", "main"]);
+    cleanup();
+    // A new window or run starts with an empty store.
+    useGraphView.setState(initialGraphView());
+    await openPr();
+    expect(sides()).toEqual(["feature", "main"]);
+  });
+
+  it("falls back to the default only for a remembered branch that is gone", async () => {
+    useGraphView.setState({
+      pr: { [REPO]: { base: "refs/heads/main", head: "refs/heads/merged", tab: "files", file: null } },
+    });
+    await openPr();
+    await waitFor(() => expect(sides()).toEqual(["feature", "main"]));
+  });
+
+  it("copies the pull request's messages and diff as text", async () => {
+    await openPr();
+    fireEvent.click(screen.getByRole("button", { name: "Copy Log and Diff" }));
+    expect(bridge.copyRangesLog).toHaveBeenCalledWith([
+      { repo: REPO, base: "refs/heads/main", head: "refs/heads/feature", tip: "f2".padEnd(40, "0") },
+    ]);
+  });
+
+  it("opens the Git Log's commit menu on a commit of the list", async () => {
+    await openPr();
+    fireEvent.click(screen.getByRole("tab", { name: /Commits/ }));
+    fireEvent.contextMenu(screen.getByText("first change"));
+    await waitFor(() => expect(showContextMenu).toHaveBeenCalledWith(expect.anything(), [{ label: "Commit Item" }]));
+    const [target] = bridge.commitMenu.mock.calls.at(-1) as unknown as [Commit & { repo: string }];
+    expect(target).toMatchObject({ id: "f1".padEnd(40, "0"), repo: REPO });
+    expect(useGraphView.getState().mode).toBe("pr");
+  });
+
+  describe("several repositories", () => {
+    const roots = ["/work/api", "/work/web", "/work/docs"];
+    const has: Record<string, Branch[]> = {
+      "/work/api": [branch("release", { current: true }), branch("main"), branch("develop")],
+      // The release branch was never checked out here.
+      "/work/web": [branch("main", { current: true }), branch("develop"), branch("origin/release", { remote: true })],
+      "/work/docs": [branch("main", { current: true }), branch("develop")],
+    };
+    const tip = "a".padEnd(40, "0");
+    const open = async () => {
+      state = {
+        ...state,
+        roots,
+        repo: roots[0]!,
+        heads: Object.fromEntries(
+          roots.map((r) => [r, { head: has[r]!.find((b) => b.current)!.name, headCommit: null }]),
+        ),
+      };
+      vcsBranches.mockImplementation((repo: string) => ok(has[repo]!));
+      vcsTags.mockImplementation(() => ok([]));
+      render(<GitGraphEditor />);
+      fireEvent.click(screen.getByRole("tab", { name: "PR" }));
+      await screen.findAllByText(/ ahead, /);
+    };
+    const chooseAll = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Repository" }));
+      fireEvent.click(await screen.findByText("All repositories"));
+      await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(3));
+    };
+    const pickForAll = async (side: string, text: string) => {
+      fireEvent.click(screen.getByRole("button", { name: side }));
+      const list = await screen.findByRole("listbox", { name: "Branches and Tags" });
+      fireEvent.click(await within(list).findByText(text));
+    };
+    const row = (name: string) => screen.getByRole("button", { name }).closest<HTMLElement>("[role=listitem]")!;
+
+    it("sets one branch for all, using origin's where it is not local, and copies them together", async () => {
+      await open();
+      await chooseAll();
+      expect(screen.getByRole("button", { name: "Repository" }).textContent).toBe("3 repositories");
+      await pickForAll("Base Branch", "develop");
+      // docs has no release branch: the list says so, and docs keeps its own head.
+      await pickForAll("Head Branch", "release (2/3)");
+      const pr = () => useGraphView.getState().pr;
+      expect(roots.map((r) => [pr()[r]?.head, pr()[r]?.base])).toEqual([
+        ["refs/heads/release", "refs/heads/develop"],
+        ["refs/remotes/origin/release", "refs/heads/develop"],
+        ["refs/heads/main", "refs/heads/develop"],
+      ]);
+      await waitFor(() => expect(screen.getByRole("button", { name: "Copy Changed Files" })).toBeEnabled());
+      fireEvent.click(screen.getByRole("button", { name: "Copy Changed Files" }));
+      expect(bridge.copyRanges).toHaveBeenCalledWith(roots.map((repo) => ({ repo, base: MB, tip })));
+      fireEvent.click(screen.getByRole("button", { name: "Copy Log and Diff" }));
+      expect(bridge.copyRangesLog.mock.lastCall![0]).toHaveLength(3);
+      expect(bridge.copyRangesLog.mock.lastCall![0]![1]).toEqual({
+        repo: "/work/web",
+        base: "refs/heads/develop",
+        head: "refs/remotes/origin/release",
+        tip,
+      });
+    });
+
+    it("shows the clicked repository's files and remembers the set in a new window", async () => {
+      await open();
+      await chooseAll();
+      fireEvent.click(row("web"));
+      await waitFor(() => expect(bridge.revisionDiffInput.mock.lastCall![0]).toBe("/work/web"));
+      expect(useGraphView.getState().repo).toBe("/work/web");
+      cleanup();
+      useGraphView.setState(initialGraphView());
+      await open();
+      expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    });
+
+    it("adds and removes with the checkbox, and takes one alone with a click on its name", async () => {
+      await open();
+      fireEvent.click(screen.getByRole("button", { name: "Repository" }));
+      fireEvent.click(await screen.findByRole("checkbox", { name: "web" }));
+      expect(screen.getAllByRole("listitem")).toHaveLength(2);
+      expect(screen.getByRole("checkbox", { name: "api" })).toBeChecked();
+      const list = screen.getByRole("listbox", { name: "Repositories" });
+      fireEvent.click(within(list).getByText("docs"));
+      await waitFor(() => expect(screen.queryAllByRole("listitem")).toHaveLength(0));
+      expect(useGraphView.getState().repo).toBe("/work/docs");
+    });
+
+    it("names a repository left out of the copy because it could not be compared", async () => {
+      const notify = vi.fn();
+      provideNotificationService({ notify });
+      vcsMergeBase.mockImplementation((repo: string) => ok(repo === "/work/docs" ? null : MB));
+      await open();
+      await chooseAll();
+      await pickForAll("Base Branch", "develop");
+      await waitFor(() => expect(within(row("docs")).getByText("No common history")).toBeTruthy());
+      await waitFor(() => expect(screen.getByRole("button", { name: "Copy Changed Files" })).toBeEnabled());
+      fireEvent.click(screen.getByRole("button", { name: "Copy Changed Files" }));
+      await waitFor(() =>
+        expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "warning", body: "docs" })),
+      );
+      expect(bridge.copyRanges.mock.lastCall![0]).toHaveLength(2);
+    });
   });
 });
 
