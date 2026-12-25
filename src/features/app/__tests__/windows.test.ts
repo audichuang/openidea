@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { beginFeaturesReady, finishFeaturesReady } from "@/platform/startupReadiness";
 
 const projectTrustStatus = vi.fn();
-vi.mock("@/platform/projectTrust", () => ({ confirmProjectTrust: vi.fn(async () => {}) }));
+vi.mock("@/platform/projectTrust", () => ({
+  confirmProjectTrust: vi.fn(async () => {}),
+  provideProjectTrustPrompt: vi.fn(() => () => {}),
+}));
 vi.mock("@/workbench/messages", () => ({ ask: vi.fn(), confirm: vi.fn() }));
 const workspaceAttach = vi.fn();
 const workspaceUpdate = vi.fn();
@@ -1083,6 +1086,22 @@ describe("installHibernationGuard", () => {
       dirtyCustomDocuments.mockReturnValue(0);
       clearContext("unsavedAutomationPrompt");
       clearContext("unsentAgentImages");
+    }
+  });
+
+  // fork (#1157): an agent draft composer storage may not bring back (images are upstream's unsentAgentImages).
+  it("counts an agent draft not kept in storage", async () => {
+    const { clearContext, setContext } = await import("@/platform/context");
+    const dispose = installHibernationGuard();
+    try {
+      expect(blockedCalls()).toEqual([false]);
+      setContext("fork.agentDraftUnsaved", true);
+      expect(blockedCalls()).toEqual([false, true]);
+      clearContext("fork.agentDraftUnsaved");
+      expect(blockedCalls()).toEqual([false, true, false]);
+    } finally {
+      dispose();
+      clearContext("fork.agentDraftUnsaved");
     }
   });
 

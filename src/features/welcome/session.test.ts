@@ -23,6 +23,8 @@ vi.mock("@/platform/remote", async (orig) => {
   return { ...real, connectRemote: (t: unknown, p: string) => connectRemote(t, p) };
 });
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ label: "main" }) }));
+const decide = vi.hoisted(() => vi.fn());
+vi.mock("@/platform/forkStartupProject", () => ({ startupProjectDecided: decide }));
 vi.mock("@/platform/project", async (orig) => {
   const real = await orig<typeof import("@/platform/project")>();
   return { ...real, openProject: (p: string) => openProject(p), closeProject: () => closeProject() };
@@ -179,5 +181,35 @@ describe("reopenLastProject", () => {
     expect(useSession.getState().reopening).toBeNull();
     rejectConnect({ kind: "cancelled", message: "Remote connection cancelled" });
     await promise;
+  });
+});
+
+// fork: window groups wait for this window's startup project (src/platform/forkStartupProject.ts).
+describe("the startup project", () => {
+  beforeEach(() => decide.mockClear());
+
+  it("is decided once the reopen settles", async () => {
+    let resolveOpen!: () => void;
+    openProject.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveOpen = () => resolve(undefined);
+        }),
+    );
+    provideStartupLaunch(Promise.resolve());
+    const promise = reopenLastProject();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(decide).not.toHaveBeenCalled();
+    resolveOpen();
+    await promise;
+    expect(decide).toHaveBeenCalledOnce();
+  });
+
+  it("is decided when there is nothing to reopen", async () => {
+    localStorage.removeItem("openidea.session.openProject");
+    provideStartupLaunch(Promise.resolve());
+    await reopenLastProject();
+    expect(openProject).not.toHaveBeenCalled();
+    expect(decide).toHaveBeenCalledOnce();
   });
 });
