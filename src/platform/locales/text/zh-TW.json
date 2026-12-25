@@ -9788,7 +9788,7 @@
   "{path} is a file, not a folder.": "{path} 是檔案，不是資料夾。",
   "Copy Changed Files": "複製變更檔案",
   "Copy every commit message and the whole diff as text": "以文字複製所有 commit 訊息與完整差異",
-  "Some repositories were not copied": "部分儲存庫未複製",
+  "Some repositories were not copied": "部分存放庫未複製",
   "into": "合併到",
   "All repositories": "所有存放庫",
   "Swap Base and Head": "交換兩側分支",

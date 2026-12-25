@@ -1091,7 +1091,7 @@ describe("Git Graph PR view", () => {
       const list = await screen.findByRole("listbox", { name: "Branches and Tags" });
       fireEvent.click(await within(list).findByText(text));
     };
-    const row = (name: string) => screen.getByRole("button", { name }).closest<HTMLElement>("[role=listitem]")!;
+    const row = (name: string) => screen.getByRole("button", { name });
 
     it("sets one branch for all, using origin's where it is not local, and copies them together", async () => {
       await open();
@@ -1117,6 +1117,22 @@ describe("Git Graph PR view", () => {
         head: "refs/remotes/origin/release",
         tip,
       });
+    });
+
+    it("shows most repositories' branches at the top, and a row's own only where they differ", async () => {
+      await open();
+      await chooseAll();
+      await pickForAll("Base Branch", "develop");
+      await pickForAll("Head Branch", "release (2/3)");
+      expect(screen.getByRole("button", { name: "Head Branch" }).textContent).toBe("release");
+      await waitFor(() => expect(within(row("docs")).getByText("main → develop")).toBeTruthy());
+      // origin's branch of the same name is not a difference.
+      expect(within(row("web")).queryByText(/→/)).toBeNull();
+      // Its own branches are set beside its files.
+      fireEvent.click(row("docs"));
+      await pickForAll("docs: Head Branch", "develop");
+      await waitFor(() => expect(within(row("docs")).getByText("Base and head are the same")).toBeTruthy());
+      expect(useGraphView.getState().pr[roots[0]!]?.head).toBe("refs/heads/release");
     });
 
     it("shows the clicked repository's files and remembers the set in a new window", async () => {

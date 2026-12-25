@@ -340,18 +340,18 @@ export function RefButton(p: {
   side: "base" | "head";
   /** null: none chosen. */
   value: string | null;
-  /** Shown instead of the ref. */
-  label?: string;
+  /** Without a border: secondary to another pair of these. */
+  quiet?: boolean;
   /** The repository, where several are listed. */
   repo?: string;
   onOpen: (anchor: HTMLElement) => void;
 }) {
   const name = p.side === "base" ? tx("Base Branch") : tx("Head Branch");
-  const label = p.label ?? (p.value ? shortRef(p.value) : tx("Choose…"));
+  const label = p.value ? shortRef(p.value) : tx("Choose…");
   return (
     <button
       type="button"
-      className={clsx(styles.dropdown, styles.prRef)}
+      className={clsx(styles.dropdown, !p.quiet && styles.prRef)}
       onClick={(e) => p.onOpen(e.currentTarget)}
       aria-label={p.repo ? `${p.repo}: ${name}` : name}
       aria-haspopup="dialog"
@@ -368,6 +368,8 @@ export function RefButton(p: {
 export function PrHeader(p: {
   head: ReactNode;
   base: ReactNode;
+  /** What the copies take, where that is more than one repository. */
+  scope?: ReactNode;
   onSwap: (() => void) | null;
   onCopyFiles: (() => void) | null;
   onCopyLog: (() => void) | null;
@@ -384,25 +386,28 @@ export function PrHeader(p: {
         <T>into</T>
       </span>
       {p.base}
-      <span className={styles.spacer} />
-      <Button
-        size="small"
-        icon="copy"
-        title="ClipCode: Copy Changed Files"
-        disabled={!p.onCopyFiles}
-        onClick={() => p.onCopyFiles?.()}
-      >
-        Copy Changed Files
-      </Button>
-      <Button
-        size="small"
-        icon="diff"
-        title="Copy every commit message and the whole diff as text"
-        disabled={!p.onCopyLog}
-        onClick={() => p.onCopyLog?.()}
-      >
-        Copy Log and Diff
-      </Button>
+      <span className={styles.prCopies}>
+        {p.scope ? <span className={styles.prScope}>{p.scope}</span> : null}
+        <Button
+          size="small"
+          icon="copy"
+          title="ClipCode: Copy Changed Files"
+          disabled={!p.onCopyFiles}
+          onClick={() => p.onCopyFiles?.()}
+        >
+          Copy Changed Files
+        </Button>
+        <Button
+          size="small"
+          variant="primary"
+          icon="diff"
+          title="Copy every commit message and the whole diff as text"
+          disabled={!p.onCopyLog}
+          onClick={() => p.onCopyLog?.()}
+        >
+          Copy Log and Diff
+        </Button>
+      </span>
     </div>
   );
 }

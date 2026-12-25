@@ -1,11 +1,12 @@
 /**
- * The PR view of several repositories, for a release that spans them: one base and head picked for all,
- * each repository's own in its row, the highlighted one's files and commits below, and copies of them all.
+ * The PR view of several repositories, for a release that spans them: one base and head picked for all and
+ * copies of them all at the top, the repositories on the left, the highlighted one's own branches, files and
+ * commits on the right. A row names its branches only where they are not the ones at the top.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
-import { Icon, Spinner, T } from "@/ui";
+import { Icon, Spinner, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { fileCount } from "@/features/vcs/model";
 import { notifications } from "@/workbench/contributions";
 import { gitGraphBridge } from "@/workbench/gitGraphBridge";
@@ -15,6 +16,9 @@ import { rememberPrBase, repoName, setPrChoice, shortRef } from "./viewState";
 import styles from "./GitGraph.module.css";
 
 type Side = "base" | "head";
+
+/** A branch by name, the same whether local or `origin`'s. */
+const branchName = (ref: string) => shortRef(ref).replace(/^origin\//, "");
 
 /** Every ref of the repositories, those most of them have first; one that some lack says how many have it. */
 function sharedRefItems(all: readonly (Refs | null)[], checked: string | null): PickerItem[] {
@@ -56,13 +60,16 @@ export function PrMultiView(p: {
   const bridge = gitGraphBridge();
 
   const shown = repos.map((repo) => ({ repo, target: targets[repo] ?? null }));
-  /** The side's ref when every repository compares the same branch, local or remote. */
+  /** The side's branch in most of the repositories, a local one where there is any. */
   const common = (side: Side): string | null => {
-    const names = new Set(
-      shown.map((s) => (s.target?.[side] ? shortRef(s.target[side]).replace(/^origin\//, "") : "")),
-    );
-    return names.size === 1 ? (shown[0]?.target?.[side] ?? null) : null;
+    const refs = shown.flatMap((s) => s.target?.[side] ?? []);
+    const count = (ref: string) => refs.filter((r) => branchName(r) === branchName(ref)).length;
+    const most = Math.max(0, ...refs.map(count));
+    const top = refs.find((r) => count(r) === most);
+    return top ? (refs.find((r) => branchName(r) === branchName(top) && !r.startsWith("refs/remotes/")) ?? top) : null;
   };
+  const head = common("head");
+  const base = common("base");
   const loading = shown.some((s) => !s.target || !s.target.refs || s.target.data?.status === "loading");
   const ready = shown.flatMap(({ repo, target }) => {
     const data = target?.data;
@@ -93,7 +100,7 @@ export function PrMultiView(p: {
       if (ref) setPrChoice(repo, { [side]: ref, file: null });
     }
   };
-  const pickerItems = useMemo(() => {
+  const pickerItems = (): PickerItem[] => {
     if (!picker) return [];
     if (picker.repo) {
       const target = targets[picker.repo];
@@ -101,27 +108,23 @@ export function PrMultiView(p: {
     }
     return sharedRefItems(
       repos.map((r) => targets[r]?.refs ?? null),
-      targets[repos[0]!]?.[picker.side] ?? null,
-    );
-  }, [picker, repos, targets]);
-
-  const headerRef = (side: Side) => {
-    const value = common(side);
-    return (
-      <RefButton
-        side={side}
-        value={value}
-        label={value || loading ? undefined : tx("Mixed")}
-        onOpen={(anchor) => openPicker(null, side, anchor)}
-      />
+      picker.side === "base" ? base : head,
     );
   };
   const body = targets[focused];
+  const color = (repo: string) => bridge?.repoColor(repo, bridge.state().roots) ?? null;
   return (
     <div className={styles.pr}>
       <PrHeader
-        head={headerRef("head")}
-        base={headerRef("base")}
+        head={<RefButton side="head" value={head} onOpen={(anchor) => openPicker(null, "head", anchor)} />}
+        base={<RefButton side="base" value={base} onOpen={(anchor) => openPicker(null, "base", anchor)} />}
+        scope={
+          loading ? (
+            <Spinner size={12} />
+          ) : (
+            `${tx`${ready.length} repositories`} · ${fileCount(ready.reduce((n, r) => n + r.files, 0))}`
+          )
+        }
         onSwap={
           loading
             ? null
@@ -147,26 +150,10 @@ export function PrMultiView(p: {
                 )
         }
       />
-      <div className={styles.prRepos} role="list" aria-label={tx("Repositories")}>
-        {repos.map((repo) => (
-          <PrRepoRow
-            key={repo}
-            repo={repo}
-            color={bridge?.repoColor(repo, bridge.state().roots) ?? null}
-            current={p.heads[repo]?.head ?? null}
-            version={p.version}
-            reload={p.reload}
-            focused={repo === focused}
-            onFocus={onFocus}
-            onReport={report}
-            onPick={openPicker}
-          />
-        ))}
-      </div>
       {picker ? (
         <PickerPopup
           anchor={picker.anchor}
-          items={pickerItems}
+          items={pickerItems()}
           onPick={pick}
           onClose={() => setPicker(null)}
           label="Branches and Tags"
@@ -174,17 +161,76 @@ export function PrMultiView(p: {
           emptyLabel="No matching branches or tags"
         />
       ) : null}
-      {body ? (
-        <PrBody
-          key={focused}
-          repo={focused}
-          target={body}
-          summary={false}
-          // The same tab for all, so moving through the repositories keeps showing files or commits.
-          onTab={(tab) => repos.forEach((repo) => setPrChoice(repo, { tab }))}
-        />
-      ) : null}
+      <SplitGroup orientation="horizontal" id="git-graph-pr-repos" className={styles.prSplit}>
+        <SplitPanel id="repos" defaultSize="20%" minSize="12%">
+          <div className={styles.prRepos} role="list" aria-label={tx("Repositories")}>
+            {repos.map((repo) => (
+              <PrRepoRow
+                key={repo}
+                repo={repo}
+                color={color(repo)}
+                current={p.heads[repo]?.head ?? null}
+                version={p.version}
+                reload={p.reload}
+                commonHead={head}
+                commonBase={base}
+                focused={repo === focused}
+                onFocus={onFocus}
+                onReport={report}
+              />
+            ))}
+          </div>
+        </SplitPanel>
+        <SplitHandle />
+        <SplitPanel id="repo" minSize="40%">
+          {body ? (
+            <div className={styles.pr}>
+              <div className={styles.prRepoBar}>
+                <RepoMark color={color(focused)} />
+                <strong className={styles.prRepoTitle}>{repoName(focused)}</strong>
+                <RefButton
+                  quiet
+                  side="head"
+                  value={body.head}
+                  repo={repoName(focused)}
+                  onOpen={(anchor) => openPicker(focused, "head", anchor)}
+                />
+                <Icon name="arrow-right" size={12} />
+                <RefButton
+                  quiet
+                  side="base"
+                  value={body.base}
+                  repo={repoName(focused)}
+                  onOpen={(anchor) => openPicker(focused, "base", anchor)}
+                />
+                <span className={styles.spacer} />
+                {body.base && body.data?.status === "ready" ? (
+                  <span className={styles.prRepoStatus} role="status">
+                    {tx`Commits: ${body.data.ahead} ahead, ${body.data.behind} behind ${shortRef(body.base)}`}
+                  </span>
+                ) : null}
+              </div>
+              <PrBody
+                key={focused}
+                repo={focused}
+                target={body}
+                summary={false}
+                // The same tab for all, so moving through the repositories keeps showing files or commits.
+                onTab={(tab) => repos.forEach((repo) => setPrChoice(repo, { tab }))}
+              />
+            </div>
+          ) : null}
+        </SplitPanel>
+      </SplitGroup>
     </div>
+  );
+}
+
+function RepoMark({ color }: { color: string | null }) {
+  return color ? (
+    <span className={styles.repoSwatch} style={{ background: color }} aria-hidden="true" />
+  ) : (
+    <Icon name="folder" size={14} />
   );
 }
 
@@ -194,48 +240,55 @@ function PrRepoRow(p: {
   current: string | null;
   version: number;
   reload: number;
+  /** The branches at the top, which a row that has them does not repeat. */
+  commonHead: string | null;
+  commonBase: string | null;
   focused: boolean;
   onFocus: (repo: string) => void;
   onReport: (repo: string, target: PrTarget) => void;
-  onPick: (repo: string, side: Side, anchor: HTMLElement) => void;
 }) {
-  const { repo, onReport } = p;
+  const { repo, onReport, commonHead, commonBase } = p;
   const target = usePrTarget(repo, p.current, p.version, p.reload, true);
   useEffect(() => onReport(repo, target), [repo, target, onReport]);
-  const name = repoName(repo);
-  const { base, head } = target;
+  const { base, head, data } = target;
+  const differs =
+    data?.status !== "same" &&
+    ((commonHead && branchName(head) !== branchName(commonHead)) ||
+      (base && commonBase && branchName(base) !== branchName(commonBase)));
+  const problem = rowProblem(target);
   return (
-    <div
-      role="listitem"
-      className={clsx(styles.prRepo, p.focused && styles.selected)}
-      onClick={() => p.onFocus(repo)}
-      title={repo}
-    >
-      <button type="button" className={styles.prRepoName} aria-current={p.focused || undefined}>
-        {p.color ? (
-          <span className={styles.repoSwatch} style={{ background: p.color }} aria-hidden="true" />
-        ) : (
-          <Icon name="folder" size={14} />
-        )}
-        <span>{name}</span>
+    <div role="listitem">
+      <button
+        type="button"
+        className={clsx(styles.prRepo, p.focused && styles.prRepoFocused)}
+        aria-label={repoName(repo)}
+        aria-current={p.focused || undefined}
+        title={repo}
+        onClick={() => p.onFocus(repo)}
+      >
+        <span className={styles.prRepoLine}>
+          <RepoMark color={p.color} />
+          <span className={styles.prRepoName}>{repoName(repo)}</span>
+          {!target.refs || data?.status === "loading" ? <Spinner size={12} /> : null}
+          {data?.status === "ready" ? (
+            <span className={styles.prRepoStatus}>{fileCount(data.files.length)}</span>
+          ) : null}
+        </span>
+        {differs ? (
+          <span className={styles.prRepoNote}>{base ? `${shortRef(head)} → ${shortRef(base)}` : shortRef(head)}</span>
+        ) : null}
+        {problem ? (
+          <span className={clsx(styles.prRepoNote, data?.status === "error" && styles.prRepoError)}>{problem}</span>
+        ) : null}
       </button>
-      <RefButton side="head" value={head} repo={name} onOpen={(anchor) => p.onPick(repo, "head", anchor)} />
-      <Icon name="arrow-right" size={12} />
-      <RefButton side="base" value={base} repo={name} onOpen={(anchor) => p.onPick(repo, "base", anchor)} />
-      <span className={styles.spacer} />
-      <span className={styles.prRepoStatus}>
-        <PrRepoStatus target={target} />
-      </span>
     </div>
   );
 }
 
-function PrRepoStatus({ target: { base, data, refs } }: { target: PrTarget }) {
-  if (!refs || data?.status === "loading") return <Spinner size={12} />;
-  if (!base || !data) return <T>Choose a base branch to compare</T>;
-  if (data.status === "same") return <T>Base and head are the same</T>;
-  if (data.status === "unrelated") return <T>No common history</T>;
-  if (data.status === "error") return <span className={styles.prRepoError}>{data.error}</span>;
-  const { ahead, behind } = data;
-  return `${tx`Commits: ${ahead} ahead, ${behind} behind ${shortRef(base)}`} · ${fileCount(data.files.length)}`;
+/** Why a repository has nothing to copy, or null. */
+function rowProblem({ base, data, refs }: PrTarget): ReactNode {
+  if (refs && (!base || !data)) return <T>Choose a base branch to compare</T>;
+  if (data?.status === "same") return <T>Base and head are the same</T>;
+  if (data?.status === "unrelated") return <T>No common history</T>;
+  return data?.status === "error" ? data.error : null;
 }
