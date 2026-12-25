@@ -747,7 +747,22 @@ fn mirrored(endpoints: &[String], downloads: &ide_core::settings::ToolDownloadSe
 
 pub(crate) fn download_settings(app: &AppHandle) -> ide_core::settings::ToolDownloadSettings {
     use tauri::Manager;
-    app.state::<AppState>().global_settings.effective().tool_downloads
+    let downloads = app.state::<AppState>().global_settings.effective().tool_downloads;
+    one_route(downloads, cfg!(windows), ide_core::proxy_settings::proxy().mode)
+}
+
+/// fork: on Windows in Auto proxy mode the update downloads through the route its check took
+/// (`fork_updater::download_client`). A PAC can send a mirror direct and github.com through a
+/// proxy, so the updater skips the mirrors there.
+fn one_route(
+    mut downloads: ide_core::settings::ToolDownloadSettings,
+    windows: bool,
+    mode: ide_core::proxy_settings::ProxyMode,
+) -> ide_core::settings::ToolDownloadSettings {
+    if windows && mode == ide_core::proxy_settings::ProxyMode::Auto {
+        downloads.github_mirror.clear();
+    }
+    downloads
 }
 
 fn update_candidates(app: &AppHandle, source: UpdateSource) -> Vec<Candidate> {
@@ -1221,6 +1236,24 @@ mod tests {
         // A custom endpoint (a fork's, or OPENIDEA_UPDATE_ENDPOINT) is not a github.com address.
         let custom = vec!["https://updates.example.test/latest.json".to_string()];
         assert_eq!(urls(&mirrored(&custom, &downloads(a))), custom);
+    }
+
+    /// fork: one PAC decision covers the check and the download, so only one host may serve both.
+    #[test]
+    fn a_windows_pac_route_never_mixes_with_mirrors() {
+        use ide_core::proxy_settings::ProxyMode::{Auto, Manual, None};
+        let endpoints = vec![STABLE_ENDPOINT.to_string()];
+        let mirror = "https://a.mirror.test";
+        let mirrors = vec![format!("{mirror}/{STABLE_ENDPOINT}"), STABLE_ENDPOINT.into()];
+        for (windows, mode, expected) in [
+            (true, Auto, endpoints.clone()),
+            (true, Manual, mirrors.clone()),
+            (true, None, mirrors.clone()),
+            (false, Auto, mirrors),
+        ] {
+            let downloads = one_route(downloads(mirror), windows, mode);
+            assert_eq!(urls(&mirrored(&endpoints, &downloads)), expected, "windows {windows} {mode:?}");
+        }
     }
 
     /// A mirror whose check failed is tried after the others until it delivers again.
