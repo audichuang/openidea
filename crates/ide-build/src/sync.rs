@@ -2645,7 +2645,9 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' '[INFO] g
             self.depend(name, name, "1");
             self.write(
                 &format!("p/{name}/mvnw"),
+                // fork: the download of missing jars is a run of its own, not a sync of the project.
                 r#"#!/bin/sh
+case "$*" in *:resolve*) exit 0 ;; esac
 echo run >> runs
 [ -e hook ] && . ./hook
 for arg; do case "$arg" in -Doutput=*) cp pom.xml "${arg#-Doutput=}" ;; esac; done
