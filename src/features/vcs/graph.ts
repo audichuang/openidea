@@ -531,7 +531,7 @@ const isRemoteRef = (c: GraphCommit, ref: string) => {
   return remotes.has(remoteSegment(ref));
 };
 
-const refKindRank = (c: GraphCommit, ref: string): number =>
+export const refKindRank = (c: GraphCommit, ref: string): number =>
   ref.startsWith("tag: ")
     ? REF_RANK.tag
     : ref === "HEAD"
@@ -547,7 +547,7 @@ const refKindRank = (c: GraphCommit, ref: string): number =>
 /**
  * Java's `String.hashCode`, which is the colour id a branch is keyed by.
  */
-function javaHash(text: string): number {
+export function javaHash(text: string): number {
   let hash = 0;
   for (let i = 0; i < text.length; i++) hash = (Math.imul(31, hash) + text.charCodeAt(i)) | 0;
   return hash;
@@ -600,6 +600,66 @@ export function laneColor(id: number): string {
   return `rgb(${channel(red)} ${channel(green)} ${channel(blue)})`;
 }
 
+const refRank = (c: GraphCommit, ref: string) => `${refKindRank(c, ref)}${ref}`;
+
+/** The order `graphLayout` takes heads in (`localeCompare`): by their best ref, refless ones by id. */
+export const headPriority = (c: GraphCommit) =>
+  c.refs?.length ? c.refs.map((r) => refRank(c, r)).sort()[0]! : `5${c.id}`;
+
+/**
+ * `graphLayout`'s DFS, given each commit's loaded parents (rows, in parent order) and the heads in
+ * the order it takes them.
+ *
+ * `layoutIndex` counts the DFS walks, incremented only when a walk dead-ends, so every commit a
+ * single walk reaches shares one number. `headNodes` keeps the heads that started a walk, in walk
+ * order.
+ */
+export function layoutChains(
+  commits: readonly GraphCommit[],
+  parents: readonly (readonly number[])[],
+  heads: readonly number[],
+) {
+  const layout = new Int32Array(commits.length);
+  // The head whose walk reached each commit.
+  const walkHead = new Int32Array(commits.length);
+  const headNodes: number[] = [];
+  const headRefs: Array<string | undefined> = [];
+  // Parents before a commit's cursor are laid out already: they stay so.
+  const cursor = new Int32Array(commits.length);
+  let current = 1;
+  const stack: number[] = [];
+  for (const head of heads) {
+    if (layout[head]) continue;
+    headNodes.push(head);
+    const c = commits[head]!;
+    const branches = c.refs?.filter((r) => r !== "HEAD" && !r.startsWith("tag: "));
+    if (branches?.length) headRefs[head] = branches.sort((a, b) => refRank(c, a).localeCompare(refRank(c, b)))[0]!;
+    // The walk is depth first, taking the first unvisited parent; `firstVisit` gates the index bump.
+    stack.push(head);
+    while (stack.length) {
+      const node = stack[stack.length - 1]!;
+      const firstVisit = !layout[node];
+      if (firstVisit) {
+        layout[node] = current;
+        walkHead[node] = head;
+      }
+      const own = parents[node]!;
+      let k = cursor[node]!;
+      while (k < own.length && layout[own[k]!]) k++;
+      cursor[node] = k;
+      if (k < own.length) stack.push(own[k]!);
+      else {
+        if (firstVisit) current++;
+        stack.pop();
+      }
+    }
+  }
+  /** The head owning a commit's layout index. */
+  const headOf = (node: number) => walkHead[node]!;
+  const owner = (node: number) => headRefs[walkHead[node]!] ?? "";
+  return { layout, headNodes, headOf, headRefs, owner };
+}
+
 /** Ref-priority DFS layout, shared by Bek fragment recognition and lane colours.
  * Adapted from the Apache-2.0 reference implementation. */
 export function graphLayout(commits: readonly GraphCommit[]) {
@@ -612,64 +672,11 @@ export function graphLayout(commits: readonly GraphCommit[]) {
   );
   const children = commits.map(() => [] as number[]);
   parents.forEach((ps, i) => ps.forEach((p) => children[p]!.push(i)));
-  const refRank = (c: GraphCommit, ref: string) => `${refKindRank(c, ref)}${ref}`;
-  const priority = (i: number) =>
-    commits[i]!.refs?.length ? commits[i]!.refs!.map((r) => refRank(commits[i]!, r)).sort()[0]! : `5${commits[i]!.id}`;
-  const heads = commits
-    .flatMap((c, i) => (!children[i]!.length || c.refs?.length ? [i] : []))
-    .sort((a, b) => priority(a).localeCompare(priority(b)));
-
-  // `layoutIndex` counts the DFS walks, incremented only when a walk
-  // dead-ends, so every commit a single walk reaches shares one number. `headNodes` keeps the
-  // heads that started a walk, in walk order; a commit's head is found by binary search.
-  const layout = commits.map(() => 0);
-  const headNodes: number[] = [];
-  const headRefs: Array<string | undefined> = commits.map(() => undefined);
-  let current = 1;
-  for (const head of heads) {
-    if (layout[head]) continue;
-    headNodes.push(head);
-    const branches = commits[head]!.refs?.filter((r) => r !== "HEAD" && !r.startsWith("tag: "));
-    if (branches?.length)
-      headRefs[head] = branches.sort((a, b) =>
-        refRank(commits[head]!, a).localeCompare(refRank(commits[head]!, b)),
-      )[0]!;
-    // The walk is depth first, taking the first unvisited parent; `firstVisit` gates the index bump.
-    const stack = [head];
-    while (stack.length) {
-      const node = stack.at(-1)!;
-      const firstVisit = !layout[node];
-      if (firstVisit) layout[node] = current;
-      const next = parents[node]!.find((p) => !layout[p]);
-      if (next == null) {
-        if (firstVisit) current++;
-        stack.pop();
-      } else stack.push(next);
-    }
-  }
-  const layoutIndexForHeads = headNodes.map((h) => layout[h]!);
-  /** The head owning a commit's layout index. */
-  const headOf = (node: number) => {
-    const at = layout[node]!;
-    let lo = 0;
-    let hi = layoutIndexForHeads.length - 1;
-    let found = -1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      const value = layoutIndexForHeads[mid]!;
-      if (value === at) {
-        found = mid;
-        break;
-      }
-      if (value < at) lo = mid + 1;
-      else hi = mid - 1;
-    }
-    // The head whose index is at or below this one.
-    const order = found >= 0 ? found : Math.max(0, lo - 1);
-    return headNodes[order]!;
-  };
-  const owners = commits.map((_, i) => headRefs[headOf(i)] ?? "");
-  return { layout, owners, headNodes, headOf, headRefs, parents, children };
+  const heads = commits.flatMap((c, i) => (!children[i]!.length || c.refs?.length ? [i] : []));
+  const priorities = new Map(heads.map((i) => [i, headPriority(commits[i]!)]));
+  heads.sort((a, b) => priorities.get(a)!.localeCompare(priorities.get(b)!));
+  const { layout, headNodes, headOf, headRefs, owner } = layoutChains(commits, parents, heads);
+  return { layout, owners: commits.map((_, i) => owner(i)), headNodes, headOf, headRefs, parents, children };
 }
 
 /** LinearBek fragment recognition and nested expansion.
