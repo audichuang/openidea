@@ -30,7 +30,9 @@ import { lazyComponent } from "@/ui";
 import { commitWindowFocused, registerVcsActions } from "./actions";
 import { listedGroup } from "./changes";
 import { installChangelists } from "./changelists";
+import { trackStagingContext } from "./changelistsUi";
 import { registerHistoryActions, trackOperationContext } from "./historyActions";
+import { registerClipActions } from "./clip";
 import { registerLogPaneActions } from "./logPaneActions";
 import {
   BRANCH_COMPARISON_KIND,
@@ -475,11 +477,13 @@ export function activate(): () => void {
     ),
     registerVcsActions(),
     registerPerforce(),
+    registerClipActions(),
     activateSettingsPages(),
     registerLocalHistoryActions(),
     installChangelists(),
     installBackendChangelists(),
     trackOperationContext(),
+    trackStagingContext(),
     registerCompareActions(),
     registerMergeActions(),
     registerOverlay({ id: "vcs.dialogs", component: VcsDialogHost }),

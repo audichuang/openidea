@@ -58,6 +58,7 @@ function open(file: Partial<FileStatus> = {}) {
     available: true,
     statusLoaded: true,
     error: null,
+    statusError: null,
     root: "/p",
     repo: "/p",
     roots: ["/p"],
@@ -127,4 +128,10 @@ it("keeps the other changes' checkboxes", async () => {
   useCommit.setState({ checks: new Map([[FILE, "none"]]) });
   await commitHunk(first, "Rename one");
   expect(useCommit.getState().checks.get(FILE)).toBe("none");
+});
+
+it("commits nothing while the status could not be read, whose staged files are unknown", async () => {
+  useVcs.setState({ statusError: "git: index.lock" });
+  expect(await commitHunk(first, "Rename one")).toBeFalsy();
+  expect(git.commit).not.toHaveBeenCalled();
 });

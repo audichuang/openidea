@@ -89,6 +89,11 @@ export interface VcsState {
   repoHasTags: Record<string, boolean>;
   loading: boolean;
   error: string | null;
+  /**
+   * Why the last status read failed (e.g. a repository git cannot read). The
+   * repositories, branches and log stay available; `status` keeps its last value.
+   */
+  statusError: string | null;
   /** A network operation (fetch / pull / push) is running. */
   remoteBusy: string | null;
 }
@@ -123,6 +128,7 @@ const initial: VcsState = {
   repoHasTags: {},
   loading: false,
   error: null,
+  statusError: null,
   remoteBusy: null,
 };
 
@@ -514,6 +520,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
         (values) => ({ values }),
         (error: unknown) => ({ error }),
       );
+      // A status failure must not hide the repositories: roots, branches and log still load.
       const [vcsRoots, status, selected] = await Promise.all([
         call(commands.vcsRoots()),
         call(scopedList ? commands.vcsStatusPaths(scopedList) : commands.vcsStatus()).then(
@@ -582,7 +589,6 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
         void refreshNow();
         return;
       }
-      if ("error" in status) throw status.error;
       const hasRemotes = activeRoots.some((r) => r.hasRemotes === true)
         ? true
         : activeRoots.every((r) => r.hasRemotes === false)
@@ -594,9 +600,12 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
         void refreshNow();
         return;
       }
-      const nextStatus = scopedList
-        ? mergeRepoStatus(currentState.status, roots, scopedList, status.files)
-        : status.files;
+      // fork: a failed status read keeps the last status; roots, branches and log still load.
+      const nextStatus = !("files" in status)
+        ? null
+        : scopedList
+          ? mergeRepoStatus(currentState.status, roots, scopedList, status.files)
+          : status.files;
       const branchRoots = Object.fromEntries(activeRoots.map((r) => [r.root, r.branchRoot]));
       const sameBranchRoots = sameRoots && roots.every((root) => branchRoots[root] === s.branchRoots[root]);
       const kinds = Object.fromEntries(vcsRoots.map((r) => [r.root, r.kind]));
@@ -635,7 +644,8 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
             }
           : currentState.repoRefsVersion;
       const ownership = {
-        rootsSettled: sameRoots && !vcsRoots.some((r) => r.searching),
+        // fork: a failed read kept the status from before; it may not cover a repository found since.
+        rootsSettled: sameRoots && (nextStatus ? !vcsRoots.some((r) => r.searching) : currentState.rootsSettled),
         unavailableRoots: nextUnavailable,
         kinds:
           Object.keys(s.kinds).length === vcsRoots.length && vcsRoots.every((r) => s.kinds[r.root] === r.kind)
@@ -649,7 +659,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       if ("error" in selected) {
         // Publish the successful worktree scan with its repository ownership while keeping the selection.
         useVcs.setState({ ...ownership, roots: sameRoots ? s.roots : roots });
-        applyStatus(nextStatus, currentState.branch, currentState.branchRoot);
+        if (nextStatus) applyStatus(nextStatus, currentState.branch, currentState.branchRoot);
         throw selected.error;
       }
       const [branch, stashes] = selected.values;
@@ -706,7 +716,9 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
           .map((r) => r.root)
           .join("\n"),
       );
-      applyStatus(nextStatus, branch, s.repo ?? roots[0] ?? null);
+      if (nextStatus) applyStatus(nextStatus, branch, s.repo ?? roots[0] ?? null);
+      else useVcs.setState({ branch });
+      const statusError = "error" in status ? errorMessage(status.error) : null;
       const liveState = useVcs.getState();
       const selectedRepo = liveState.repo ?? roots[0] ?? null;
       // Git's branches are local refs. Another system's lines are on its server: they are read
@@ -729,10 +741,11 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
           branches && { branches: sameBranches(state.branches, branches) ? state.branches : branches }),
         ...(current === queriedRepo && stashes && { stashes }),
         error: null,
+        statusError,
       }));
     } catch (e) {
       if (generation === projectGeneration) {
-        useVcs.setState({ error: e instanceof Error ? e.message : String(e) });
+        useVcs.setState({ error: errorMessage(e) });
       }
     } finally {
       if (generation === projectGeneration) {
@@ -896,6 +909,10 @@ function outsideUnlessRenamed(
     list.some((f) => f.staged === kind || f.unstaged === kind);
   const pairs = (has(fresh, "added") && has(outside, "deleted")) || (has(fresh, "deleted") && has(outside, "added"));
   return pairs ? null : outside;
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }
 
 export function applyStatus(
