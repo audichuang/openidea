@@ -33,12 +33,13 @@ vi.mock("@/editor/api", async (importOriginal) => ({
       text,
       contents: () => Text.of(text().split("\n")),
       lineEnding: () => "\n",
-      readOnly: false,
+      // As in the app: a revision's document is read-only, the working copy's is not.
+      readOnly: path !== "/p/a.ts",
       // Attachment API of upstream v0.1.51's DiffEditor.
       subscribeReadOnly: () => () => {},
       subscribeExternalChanges: () => () => {},
       extension: [],
-      context: () => ({ doc: 1, path, language: "plaintext", uiMode: null, readOnly: false }),
+      context: () => ({ doc: 1, path, language: "plaintext", uiMode: null, readOnly: path !== "/p/a.ts" }),
       save: () => Promise.resolve(),
       release: () => {},
     });

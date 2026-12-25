@@ -150,6 +150,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeight);
   Object.defineProperty(Element.prototype, "scrollHeight", scrollHeight);
   Element.prototype.scrollTo = scrollTo;
@@ -643,6 +644,8 @@ describe("the all-in-one diff with many files", () => {
   });
 
   it("reaches, expands, edits, and reads back every one of 5,000 editable files without skipping ranges", () => {
+    // Each of the 10,000 toggles below redraws the overview lane, a mark per pixel: keep the lane short.
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(20);
     const items = files(5_000);
     render(<CombinedDiffTab input={combinedDiffInput({ items })} />);
     expect(screen.getByText("5000 files")).toBeTruthy();
