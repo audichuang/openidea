@@ -6,6 +6,8 @@ import type { FileStatus } from "@/bindings";
 import { ContextMenuHost } from "@/ui";
 
 let working = "a\nB\nc\n";
+/** In the app a revision's document is read-only; an editable one shows what `data.readOnly` alone blocks. */
+let headReadOnly = true;
 const HEAD = "a\nb\nc\n";
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -33,13 +35,18 @@ vi.mock("@/editor/api", async (importOriginal) => ({
       text,
       contents: () => Text.of(text().split("\n")),
       lineEnding: () => "\n",
-      // As in the app: a revision's document is read-only, the working copy's is not.
-      readOnly: path !== "/p/a.ts",
+      readOnly: path !== "/p/a.ts" && headReadOnly,
       // Attachment API of upstream v0.1.51's DiffEditor.
       subscribeReadOnly: () => () => {},
       subscribeExternalChanges: () => () => {},
       extension: [],
-      context: () => ({ doc: 1, path, language: "plaintext", uiMode: null, readOnly: path !== "/p/a.ts" }),
+      context: () => ({
+        doc: 1,
+        path,
+        language: "plaintext",
+        uiMode: null,
+        readOnly: path !== "/p/a.ts" && headReadOnly,
+      }),
       save: () => Promise.resolve(),
       release: () => {},
     });
@@ -57,6 +64,7 @@ const inputOf = (extra: object = {}) =>
 
 beforeEach(() => {
   working = "a\nB\nc\n";
+  headReadOnly = true;
   // Aligned panes put Revert Change in the left gutter without a hover.
   localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", alignChanges: true }));
   useVcs.setState({
@@ -97,6 +105,7 @@ describe("DiffEditor readOnly preview", { timeout: 15_000 }, () => {
   });
 
   it("renders no inclusion checkbox, Revert, Stage or arrows, and leaves useCommit alone", async () => {
+    headReadOnly = false;
     const before = useCommit.getState();
     const { container } = show({ readOnly: true });
     await waitFor(() => expect(container.querySelectorAll(".cm-editor").length).toBeGreaterThan(0), loaded);
@@ -109,6 +118,7 @@ describe("DiffEditor readOnly preview", { timeout: 15_000 }, () => {
     // By label: the gutters stay aria-hidden here, so a role query would miss a button in them.
     expect(container.querySelector("[aria-label='Revert Change']")).toBeNull();
     expect(container.querySelector("[aria-label='Stage Change (git add hunk)']")).toBeNull();
+    expect(container.querySelector("[aria-label^='Apply change to the']")).toBeNull();
     expect(container.querySelector(".cm-diffArrow")).toBeNull();
     expect(screen.queryByRole("button", { name: /^Revert$/ })).toBeNull();
     expect(container.querySelector(".cm-content[contenteditable='true']")).toBeNull();

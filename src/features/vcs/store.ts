@@ -644,7 +644,8 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
             }
           : currentState.repoRefsVersion;
       const ownership = {
-        rootsSettled: sameRoots && !vcsRoots.some((r) => r.searching),
+        // fork: a failed read kept the status from before; it may not cover a repository found since.
+        rootsSettled: sameRoots && (nextStatus ? !vcsRoots.some((r) => r.searching) : currentState.rootsSettled),
         unavailableRoots: nextUnavailable,
         kinds:
           Object.keys(s.kinds).length === vcsRoots.length && vcsRoots.every((r) => s.kinds[r.root] === r.kind)
