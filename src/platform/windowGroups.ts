@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { call, commands, isTauri, onIdeEvent, type WindowTab } from "./ipc";
 import { hasMachineRoute } from "./tauriCore";
-import { startupLaunchedProject, useProject } from "./project";
+import { startupLaunchHandled, startupLaunchedProject, useProject } from "./project";
 import { startupProjectKnown } from "./forkStartupProject";
 import { setContext } from "./context";
 
@@ -42,6 +42,8 @@ export function installWindowGroups(): () => void {
   // groups only when `main` later opens a project would pop them all up then (`restore` runs once).
   const restore = async () => {
     await startupProjectKnown();
+    // Welcome can start before the app feature, and then settles without having waited for the launch.
+    await startupLaunchHandled();
     if (disposed) return;
     // An explicit launch wins over the last session's windows, as in reopenLastProject:
     // starting with a folder restores nothing but that folder's own window.

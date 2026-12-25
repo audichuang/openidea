@@ -521,7 +521,7 @@ export function importLinkedPom() {
   // One-shot: when this reload can't take it (another read overlaps, or the POM is still excluded
   // under an unlinked parent), the link stays as upstream leaves it.
   if (pending?.root === root && !loading && model?.maven?.projects.some((p) => p.pom === pending.pom))
-    requestSync("maven");
+    requestSync("maven", null, true);
 }
 
 /** Skip on the "not loaded" banner: stop offering this project and the ones under it. */

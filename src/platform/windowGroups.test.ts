@@ -97,6 +97,23 @@ describe("installWindowGroups", () => {
     }
   });
 
+  it("waits for a launch installed after welcome already settled the startup project", async () => {
+    startupProjectDecided();
+    let finish!: () => void;
+    provideStartupLaunch(new Promise((resolve) => (finish = resolve)));
+    const dispose = installWindowGroups();
+    try {
+      await new Promise((r) => setTimeout(r, 0));
+      expect(windowGroupRestore).not.toHaveBeenCalled();
+      markStartupLaunchedProject();
+      finish();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(windowGroupRestore).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
   // fork: restores while the window stays on welcome, once its startup project is known (FORK.md,
   // window groups, the user's call 2026-12-13), not when a project opens later as upstream does.
   it("restores them at startup also when the window stays on welcome", async () => {

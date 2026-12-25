@@ -1158,6 +1158,9 @@ async function settingsReload() {
 
 it("links a collapsed folder's own POM like Add as Maven Project and imports it once", async () => {
   vi.useFakeTimers();
+  // Runs on its own after the link's reload, so it saves no editor, as the other automatic imports.
+  const saveAll = vi.fn(async () => {});
+  provideEditorService({ saveAll } as unknown as EditorService);
   try {
     mocks.kind.mockResolvedValue("file");
     const projects = [
@@ -1183,8 +1186,10 @@ it("links a collapsed folder's own POM like Add as Maven Project and imports it 
     await settingsReload();
     await vi.waitFor(() => expect(useBuild.getState().model?.maven?.stale).toBe(false));
     expect(mocks.sync).toHaveBeenCalledTimes(1);
+    expect(saveAll).not.toHaveBeenCalled();
     expect(await folderActions("/p/b")).toEqual([]);
   } finally {
+    provideEditorService(undefined);
     vi.useRealTimers();
   }
 });
