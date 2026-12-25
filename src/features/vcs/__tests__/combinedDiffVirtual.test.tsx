@@ -644,7 +644,8 @@ describe("the all-in-one diff with many files", () => {
   });
 
   it("reaches, expands, edits, and reads back every one of 5,000 editable files without skipping ranges", () => {
-    // Each of the 10,000 toggles below redraws the overview lane, a mark per pixel: keep the lane short.
+    // Each toggle below redraws the overview lane from all 5,000 files, a mark per pixel: keep the lane short and
+    // toggle a screen's files together.
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(20);
     const items = files(5_000);
     render(<CombinedDiffTab input={combinedDiffInput({ items })} />);
@@ -668,6 +669,7 @@ describe("the all-in-one diff with many files", () => {
       const idxs = slots.map((s) => Number(s.dataset.index));
       for (let k = 1; k < idxs.length; k++) expect(idxs[k]).toBe(idxs[k - 1]! + 1);
       if (maxSeen >= 0) expect(idxs[0]!).toBeLessThanOrEqual(maxSeen + 1);
+      const fresh: { idx: number; path: string; block: HTMLElement }[] = [];
       for (let k = 0; k < slots.length; k++) {
         const idx = idxs[k]!;
         const block = slots[k]!.querySelector<HTMLElement>("[data-combined-block]")!;
@@ -676,11 +678,18 @@ describe("the all-in-one diff with many files", () => {
         seenIndexes.add(idx);
         seenPaths.add(path);
         if (idx > maxSeen) maxSeen = idx;
-        if (verified.has(idx)) continue;
-
-        const expandBtn = block.querySelector<HTMLButtonElement>('button[aria-label="Expand File"]');
-        if (expandBtn) act(() => void fireEvent.click(expandBtn));
-        most = Math.max(most, mounted().length);
+        if (!verified.has(idx)) fresh.push({ idx, path, block });
+      }
+      const toggle = (label: string) =>
+        act(() => {
+          for (const { block } of fresh) {
+            const button = block.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+            if (button) fireEvent.click(button);
+          }
+        });
+      toggle("Expand File");
+      most = Math.max(most, mounted().length);
+      for (const { idx, path, block } of fresh) {
         const field = block.querySelector<HTMLInputElement>(`input[aria-label="Edit ${path}"]`)!;
         expect(field).toBeTruthy();
         const marker = `edit-${idx}`;
@@ -690,10 +699,9 @@ describe("the all-in-one diff with many files", () => {
         expect(dirtyDocs.has(docId)).toBe(true);
         // Save so the block unmounts cleanly once scrolled out of view.
         dirtyDocs.delete(docId);
-        const collapseBtn = block.querySelector<HTMLButtonElement>('button[aria-label="Collapse File"]');
-        if (collapseBtn) act(() => void fireEvent.click(collapseBtn));
         verified.add(idx);
       }
+      toggle("Collapse File");
       if (top >= scroller().scrollHeight) break;
     }
 
