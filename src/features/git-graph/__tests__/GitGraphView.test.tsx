@@ -982,6 +982,55 @@ describe("Git Graph PR view", () => {
     expect(sides()).toEqual(["feature", "main"]);
   });
 
+  it("goes into the branch last picked when moving to a repository that has it, else its default", async () => {
+    const roots = [REPO, "/api", "/web", "/old", "/own"];
+    const local: Record<string, Branch[]> = {
+      [REPO]: [branch("feature", { current: true }), branch("main"), branch("develop")],
+      "/api": [branch("feature", { current: true }), branch("master"), branch("develop")],
+      "/web": [branch("feature", { current: true }), branch("master"), branch("origin/develop", { remote: true })],
+      "/old": [branch("feature", { current: true }), branch("master")],
+      "/own": [branch("feature", { current: true }), branch("master"), branch("develop")],
+    };
+    vcsBranches.mockImplementation((repo: string) => ok(local[repo]!));
+    state = {
+      ...state,
+      roots,
+      heads: Object.fromEntries(roots.map((r) => [r, { head: "feature", headCommit: null }])),
+    };
+    useGraphView.setState({
+      pr: { "/own": { base: "refs/heads/master", head: null, tab: "files", file: null } },
+    });
+    await openPr();
+    const go = async (repo: string, base: string) => {
+      act(() => useGraphView.setState({ repo }));
+      await waitFor(() => expect(sides()).toEqual(["feature", base]));
+    };
+    // Seen before anything is picked: only a default, which the pick below replaces.
+    await go("/api", "master");
+    await go(REPO, "main");
+    fireEvent.click(screen.getByRole("button", { name: "Base Branch" }));
+    fireEvent.click(
+      await within(await screen.findByRole("listbox", { name: "Branches and Tags" })).findByText("develop"),
+    );
+    await go("/api", "develop");
+    await go("/web", "origin/develop");
+    await go("/old", "master");
+    // Picked for this repository itself.
+    await go("/own", "master");
+    await go("/api", "develop");
+  });
+
+  it("does not remember a head that is the base itself, so the next checkout is compared", async () => {
+    vcsBranches.mockImplementation(() => ok([branch("feature"), branch("main"), branch("next", { current: true })]));
+    state = { ...state, heads: { [REPO]: { head: "next", headCommit: null } } };
+    useGraphView.setState({ prBase: "refs/heads/next" });
+    render(<GitGraphEditor />);
+    fireEvent.click(screen.getByRole("tab", { name: "PR" }));
+    expect(await screen.findByText("Base and head are the same")).toBeTruthy();
+    await checkout("feature");
+    await waitFor(() => expect(sides()).toEqual(["feature", "next"]));
+  });
+
   it("falls back to the default only for a remembered branch that is gone", async () => {
     useGraphView.setState({
       pr: { [REPO]: { base: "refs/heads/main", head: "refs/heads/merged", tab: "files", file: null } },
@@ -1080,6 +1129,15 @@ describe("Git Graph PR view", () => {
       useGraphView.setState(initialGraphView());
       await open();
       expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    });
+
+    it("shows a commit in its own repository's graph when the graph was on one not compared", async () => {
+      await open();
+      act(() => useGraphView.setState({ prRepos: { [roots[0]!]: roots.slice(0, 2) }, repo: roots[2]! }));
+      fireEvent.click(await screen.findByRole("tab", { name: /Commits/ }));
+      const list = await screen.findByRole("listbox", { name: "Commits" });
+      fireEvent.click(within(list).getAllByRole("option")[0]!);
+      expect(useGraphView.getState()).toMatchObject({ mode: "graph", repo: roots[0], selection: { repo: roots[0] } });
     });
 
     it("adds and removes with the checkbox, and takes one alone with a click on its name", async () => {

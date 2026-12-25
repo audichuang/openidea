@@ -41,6 +41,7 @@ import { usePaneList } from "./panels";
 import { PickerPopup, type PickerItem } from "./PickerPopup";
 import {
   branchRef,
+  rememberPrBase,
   rememberPrDefaults,
   setPrChoice,
   shortRef,
@@ -108,6 +109,15 @@ const PR_COMMIT_PAGE = 300;
 const PR_PREFETCH_MARGIN = 40;
 const EMPTY_PAGES: ReadonlyMap<number, Commit[]> = new Map();
 const EMPTY_PAGE_NUMBERS: readonly number[] = [];
+
+/** `ref` in a repository, or its `origin` branch when the local one was never checked out there. */
+export function refIn(refs: Refs | null, ref: string): string | null {
+  if (ref === "HEAD") return ref;
+  if (!refs) return null;
+  if (hasRef(refs, ref)) return ref;
+  const remote = ref.replace(/^refs\/heads\//, "refs/remotes/origin/");
+  return hasRef(refs, remote) ? remote : null;
+}
 
 export type PrData =
   | { status: "loading" }
@@ -292,16 +302,30 @@ export interface PrTarget {
 
 /**
  * The remembered base and head of `repo`; a side never chosen, or whose branch is gone, gets the default.
- * A default is remembered once shown, so a checkout or another repository does not change what is compared.
+ * A default is remembered once shown, so a checkout does not change what is compared. A base never picked here
+ * is the one last picked in any repository when this one has it: moving on to the next repository keeps it.
+ * `together`: listed with others, where a pick in one row leaves the filled-in base of the rest alone.
  */
-export function usePrTarget(repo: string, current: string | null, version: number, reload: number): PrTarget {
+export function usePrTarget(
+  repo: string,
+  current: string | null,
+  version: number,
+  reload: number,
+  together = false,
+): PrTarget {
   const choice = usePrChoice(repo);
   const refs = useRefs(repo, version);
   const defaults = useMemo(() => defaultPrRefs(refs?.branches ?? [], current), [refs, current]);
   const kept = (ref: string | null) =>
     ref && !(refs?.complete && ref.startsWith("refs/") && !hasRef(refs, ref)) ? ref : null;
   const head = kept(choice.head) ?? defaults.head;
-  const base = kept(choice.base) ?? (refs ? defaults.base : null);
+  const lastBase = useGraphView((s) => s.prBase);
+  const carried = lastBase ? refIn(refs, lastBase) : null;
+  const remembered = kept(choice.base);
+  let base: string | null;
+  if (remembered && (!choice.baseDefault || together || !lastBase)) base = remembered;
+  // Until the branches are known, not a base that is about to change.
+  else base = refs ? (carried ?? remembered ?? defaults.base) : null;
   const { tab, file } = choice;
   useEffect(() => {
     // No current branch: detached, or its repository's state has not loaded.
@@ -413,7 +437,10 @@ export function PrView(p: {
         <PickerPopup
           anchor={picker.anchor}
           items={refItems(refs, picker.side === "base" ? base : head)}
-          onPick={(value) => setPrChoice(repo, { [picker.side]: value, file: null })}
+          onPick={(value) => {
+            setPrChoice(repo, { [picker.side]: value, file: null });
+            if (picker.side === "base") rememberPrBase(value);
+          }}
           onClose={() => setPicker(null)}
           label="Branches and Tags"
           placeholder="Search branches and tags"
@@ -700,7 +727,8 @@ function PrCommitList({
   }
 
   const reveal = useCallback(
-    (id: string) => useGraphView.setState({ mode: "graph", selection: { repo, ids: [id] }, panel: "details" }),
+    // The repository too: comparing several, the one highlighted may not be the graph's.
+    (id: string) => useGraphView.setState({ mode: "graph", repo, selection: { repo, ids: [id] }, panel: "details" }),
     [repo],
   );
   const { scrollRef, rows, height, listProps, rowProps } = usePaneList({

@@ -22,6 +22,8 @@ export interface GraphViewState {
   pr: Record<string, PrChoice>;
   /** Project root → the repositories the PR view compares together; fewer than two: only the toolbar's. */
   prRepos: Record<string, string[]>;
+  /** The branch last picked to go into, in any repository: one where none was picked goes into it too if it has it. */
+  prBase: string | null;
 }
 
 export type GraphMode = "graph" | "pr";
@@ -29,6 +31,8 @@ export type GraphMode = "graph" | "pr";
 export interface PrChoice {
   /** Full ref (`refs/heads/…`, `refs/remotes/…`, `refs/tags/…`) or `HEAD` the pull request goes into; null: the default base. */
   base: string | null;
+  /** `base` was filled in, not picked: another repository's pick replaces it. */
+  baseDefault?: boolean;
   /** Full ref or `HEAD` the pull request comes from; null: the current branch. */
   head: string | null;
   tab: "files" | "commits";
@@ -37,6 +41,8 @@ export interface PrChoice {
 }
 
 export type GraphPanel = "details" | "tree" | "reflog" | "stats";
+
+const PR_BASE_KEY = "openidea.gitGraph.prBase.v1";
 
 export const initialGraphView = (): GraphViewState => ({
   repo: null,
@@ -50,6 +56,7 @@ export const initialGraphView = (): GraphViewState => ({
   mode: "graph",
   pr: {},
   prRepos: {},
+  prBase: storedPrBase(),
 });
 
 export const useGraphView = create<GraphViewState>(initialGraphView);
@@ -101,7 +108,25 @@ function storedPrChoice(repo: string): PrChoice {
   const v = readStored(prKey(repo)) as Partial<Record<keyof PrChoice, unknown>> | null;
   if (!v || typeof v !== "object") return NO_PR_CHOICE;
   const ref = (x: unknown) => (typeof x === "string" && x ? x : null);
-  return { base: ref(v.base), head: ref(v.head), tab: v.tab === "commits" ? "commits" : "files", file: null };
+  return {
+    base: ref(v.base),
+    baseDefault: v.baseDefault === true,
+    head: ref(v.head),
+    tab: v.tab === "commits" ? "commits" : "files",
+    file: null,
+  };
+}
+
+function storedPrBase(): string | null {
+  const v = readStored(PR_BASE_KEY);
+  return typeof v === "string" && v ? v : null;
+}
+
+/** Remembers a branch picked to go into for the repositories where none was; `HEAD` and tags belong to one repository. */
+export function rememberPrBase(ref: string) {
+  if (!/^refs\/(heads|remotes)\//.test(ref)) return;
+  useGraphView.setState({ prBase: ref });
+  store(PR_BASE_KEY, ref);
 }
 
 export function usePrChoice(repo: string): PrChoice {
@@ -111,15 +136,20 @@ export function usePrChoice(repo: string): PrChoice {
 
 /** Updates `repo`'s PR view choices and remembers them. */
 export function setPrChoice(repo: string, patch: Partial<PrChoice>) {
-  const next = { ...(useGraphView.getState().pr[repo] ?? storedPrChoice(repo)), ...patch };
+  const now = useGraphView.getState().pr[repo] ?? storedPrChoice(repo);
+  const next = { ...now, ...(patch.base ? { baseDefault: undefined } : {}), ...patch };
   useGraphView.setState((s) => ({ pr: { ...s.pr, [repo]: next } }));
-  store(prKey(repo), { base: next.base, head: next.head, tab: next.tab });
+  store(prKey(repo), { base: next.base, baseDefault: next.baseDefault, head: next.head, tab: next.tab });
 }
 
 /** Remembers `base` and `head` for a side nothing was chosen for, as of now: a pick just made stays. */
 export function rememberPrDefaults(repo: string, base: string, head: string) {
+  // On the base branch itself there is nothing to compare: the next checkout still sets the head.
+  if (base === head) return;
   const now = useGraphView.getState().pr[repo] ?? storedPrChoice(repo);
-  if (!now.base || !now.head) setPrChoice(repo, { base: now.base ?? base, head: now.head ?? head });
+  const fill = !now.base || !!now.baseDefault;
+  if ((fill && now.base !== base) || !now.head)
+    setPrChoice(repo, { ...(fill ? { base, baseDefault: true } : {}), head: now.head ?? head });
 }
 
 function storedPrRepos(project: string): string[] {

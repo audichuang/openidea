@@ -10,20 +10,11 @@ import { fileCount } from "@/features/vcs/model";
 import { notifications } from "@/workbench/contributions";
 import { gitGraphBridge } from "@/workbench/gitGraphBridge";
 import { PickerPopup, type PickerItem } from "./PickerPopup";
-import { hasRef, PrBody, PrHeader, RefButton, refItems, usePrTarget, type PrTarget, type Refs } from "./PrView";
-import { repoName, setPrChoice, shortRef } from "./viewState";
+import { PrBody, PrHeader, RefButton, refIn, refItems, usePrTarget, type PrTarget, type Refs } from "./PrView";
+import { rememberPrBase, repoName, setPrChoice, shortRef } from "./viewState";
 import styles from "./GitGraph.module.css";
 
 type Side = "base" | "head";
-
-/** `ref` in a repository, or its `origin` branch when the local one was never checked out there. */
-function refIn(refs: Refs | null, ref: string): string | null {
-  if (ref === "HEAD") return ref;
-  if (!refs) return null;
-  if (hasRef(refs, ref)) return ref;
-  const remote = ref.replace(/^refs\/heads\//, "refs/remotes/origin/");
-  return hasRef(refs, remote) ? remote : null;
-}
 
 /** Every ref of the repositories, those most of them have first; one that some lack says how many have it. */
 function sharedRefItems(all: readonly (Refs | null)[], checked: string | null): PickerItem[] {
@@ -95,6 +86,7 @@ export function PrMultiView(p: {
   const pick = (value: string) => {
     if (!picker) return;
     const { side, repo: only } = picker;
+    if (side === "base" && !only) rememberPrBase(value);
     for (const repo of only ? [only] : repos) {
       const ref = only ? value : refIn(targets[repo]?.refs ?? null, value);
       // A repository without that branch keeps what it compares.
@@ -208,7 +200,7 @@ function PrRepoRow(p: {
   onPick: (repo: string, side: Side, anchor: HTMLElement) => void;
 }) {
   const { repo, onReport } = p;
-  const target = usePrTarget(repo, p.current, p.version, p.reload);
+  const target = usePrTarget(repo, p.current, p.version, p.reload, true);
   useEffect(() => onReport(repo, target), [repo, target, onReport]);
   const name = repoName(repo);
   const { base, head } = target;
