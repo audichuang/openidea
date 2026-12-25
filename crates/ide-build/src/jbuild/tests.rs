@@ -3467,7 +3467,8 @@ fn maven_build_without_declared_encoding_falls_back_to_project_encoding() {
 
     // Switching fallback to GBK invalidates the stamp and compiles cleanly.
     let gbk_out = build_with(Some("GBK"));
-    assert_eq!(gbk_out.failure, None, "{:?}", gbk_out.messages);
+    let maven = tools().map(|(_, mvn)| (crate::maven::maven_version(&mvn.to_string_lossy()), mvn));
+    assert_eq!(gbk_out.failure, None, "{:?} (Maven {maven:?})", gbk_out.messages);
     assert!(f.out("t.app/classes/app/GbkOnly.class").is_file());
 
     // Switching fallback back to UTF-8 invalidates the cached GBK build and fails again.
