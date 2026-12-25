@@ -74,6 +74,12 @@ newest=$(gh api repos/l0ng-ai/openidea/releases/latest --jq .tag_name) || skip "
 base=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-fork*' fork/develop)
 echo "upstream=$newest develop-base=$base"
 newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
+# Why: v0.1.63 was tagged on a side branch, so a develop on a later upstream main never has that tag as an ancestor;
+# the fork release of that version proves it caught up.
+if newer "$newest" "$base"; then
+  shipped=$(git ls-remote --tags fork "refs/tags/${newest}-fork.*") || skip "git ls-remote fork tags failed"
+  [ -z "$shipped" ] || base=$newest
+fi
 locks=$(git ls-remote fork 'refs/heads/rebase/*') || skip "git ls-remote fork failed"
 lock=$(head -1 <<<"$locks")
 if [ -n "$lock" ]; then
