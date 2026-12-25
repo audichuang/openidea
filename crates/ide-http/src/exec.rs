@@ -681,7 +681,8 @@ impl RedirectWriter {
             tokio::fs::rename(&temp, &self.final_path).await.map_err(IdeError::from)?;
         }
         self.cleanup.disarm();
-        Ok(self.final_path)
+        // Written under Windows' `\\?\` prefix, reported without it where that names the same file.
+        Ok(dunce::simplified(&self.final_path).to_path_buf())
     }
 }
 
