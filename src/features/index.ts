@@ -10,6 +10,7 @@
  * Their activation order still follows the list below.
  */
 import { activate as projectTree } from "./project-tree";
+import { forkFeatures } from "./fork";
 import { prefetchLazyComponents } from "@/ui/lazy";
 import {
   beginFeaturesReady,
@@ -55,9 +56,6 @@ const settingsPages: Feature[] = [
     load: () => import("./account/settingsPages").then((m) => ({ activate: m.activateSettingsPages })),
   },
 ];
-// Fork-owned features: src/features/fork.ts.
-import { forkFeatures } from "./fork";
-features.push(...forkFeatures);
 
 const deferred: Feature[] = [
   { name: "project-trust", load: () => import("./project-trust") },
@@ -136,6 +134,8 @@ const deferred: Feature[] = [
   { name: "lsp-messages", load: () => import("./lsp-messages") },
   { name: "remote-dev", load: () => import("./remote-dev") },
   { name: "mobile-pairing", load: () => import("./mobile-pairing") },
+  // Fork-owned features: src/features/fork.ts.
+  ...forkFeatures,
 ];
 
 function activateOne(what: string, name: string, activate: Activate, push: (d: () => void) => void): void {

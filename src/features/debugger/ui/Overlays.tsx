@@ -50,7 +50,16 @@ import {
   updateBreakpoint,
   useBreakpoints,
 } from "../breakpoints/store";
-import { activeSession, addWatch, evaluate, isLive, isLiveSession, selectedFrame, startSession, useDebug } from "../state";
+import {
+  activeSession,
+  addWatch,
+  evaluate,
+  isLive,
+  isLiveSession,
+  selectedFrame,
+  startSession,
+  useDebug,
+} from "../state";
 import { markObject } from "../objectMarks";
 import { cancelSmartStep, chooseStepTarget, smartStepAnchor } from "../editor/smartStep";
 import { AmbiguousClassError, rememberImport } from "../classImports";
