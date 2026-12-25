@@ -38,6 +38,8 @@ globs = [
   "src/platform/keymaps/*",
   "src/features/index.ts",
   "src/features/fork.ts",
+  "src/features/phone.ts",
+  "src/features/phoneSettings.test.ts",
   "src/workbench/contributions.ts",
   "crates/ide-workspace/src/history.rs",
   "crates/ide-host/tests/integration/mcp_secrets.rs",
@@ -208,7 +210,7 @@ globs = [
 [[topic]]
 name = "Java 工具鏈"
 about = "Project JDK pin, Java run command line."
-globs = [ "crates/ide-build/src/maven.rs", "crates/ide-build/src/maven/*", "crates/ide-build/src/jbuild/tests.rs", "crates/ide-build/src/sync.rs", "crates/ide-lsp/tests/integration/mock_server.rs","crates/ide-sdk/*", "crates/ide-run/*", "src/features/settings/languages/*"]
+globs = [ "crates/ide-build/src/maven.rs", "crates/ide-build/src/maven/*", "crates/ide-build/src/jbuild/tests.rs", "crates/ide-build/src/sync.rs", "crates/ide-host/tests/integration/copy_java_package.rs", "crates/ide-host/tests/integration/maven_reload_all.rs", "crates/ide-lsp/tests/integration/mock_server.rs","crates/ide-sdk/*", "crates/ide-run/*", "src/features/settings/languages/*"]
 
 [[topic]]
 name = "輸入法與文字欄位"
