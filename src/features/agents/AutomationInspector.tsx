@@ -346,11 +346,17 @@ export function AutomationInspector(props: AutomationInspectorProps) {
 
   const handleCopyPrompt = () => {
     const id = automation.id;
-    void copyText(automation.prompt.text).then(() => {
-      setCopiedForId(id);
-      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
-      copiedTimerRef.current = setTimeout(() => setCopiedForId((cur) => (cur === id ? null : cur)), COPIED_FEEDBACK_MS);
-    });
+    void copyText(automation.prompt.text).then(
+      () => {
+        setCopiedForId(id);
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = setTimeout(
+          () => setCopiedForId((cur) => (cur === id ? null : cur)),
+          COPIED_FEEDBACK_MS,
+        );
+      },
+      () => {},
+    ); // fork: copyText rejects when the write is refused (FORK.md); no "Copied" then
   };
 
   const startDrawerResize = (e: ReactPointerEvent<HTMLDivElement>) => {
