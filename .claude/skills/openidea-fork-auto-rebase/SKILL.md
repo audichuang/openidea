@@ -381,6 +381,7 @@ app 下次啟動會提示更新，按更新即可
 ## 限制
 
 - 不 push `origin`、不對上游開 PR。`main` 與 tag 只在第 6 步動；`develop` 只在第 4 步那一次 lease 推送動。
+- 收尾（任何結局）刪外掛測試的編譯產物：`rm -rf "$MAIN"/crates/ide-plugin/tests/fixtures/*/target`，git 忽略、要用時會重編（12-25 累積約 16 GB，觸發磁碟告警）。
 - 不刪 `backup/*`；不動 `~/Project/openidea` 主 checkout（只在它的 `.agent-work/` 存盤點與交接檔，不碰 git 狀態）；暫時 worktree 只用 `../ar-$RUN-*`，用完刪。
 - 不放寬的三條，任何例外與 Fable 的裁定都不能越過：fork 造成的紅不放行；fork 造成的資料遺失要擋（NT 重現但歸因不明也算）；ClipCode 格式與更新鏈交人（留 needs-human，由主線經 Fable 預審後核可，run 自己不核可）。
 - 不在本機編 Rust（Mac mini 磁碟），不安裝或更新 app、不開 app。唯一例外是第 3c 步的 `pnpm dev:app`，做完照它的收尾清掉。
