@@ -149,6 +149,8 @@ Dev build only, since Vite serves `/src/...`. Internal imports are for setup: dr
 - **Open a fixture project + file**:
   `webview_execute_js windowId=main script=import("/src/features/app/windows.ts").then(m => m.openProjectInWindow("<S>/repo", true, ["<S>/repo/app.txt"])).then(() => "ok")`.
   A path not trusted before shows **"Trust and Open Project?"** in the window that made the call, and the call does not return until it is answered, so don't await it through `bridge-js.mjs`: snapshot `[role=dialog]`, click the `Trust Project` ref. A path trusted in an earlier run opens without it (the dev data dir persists).
+- **A window with several projects**: open the first one, then `commands.projectTrustSet("<path>", true, false)` and `commands.workspaceAttach("<path>")` from `/src/platform/ipc.ts`, and reload the webview.
+- **Completion**: set the caret through the view and dispatch a Ctrl+Space `keydown` on its `contentDOM`. `startCompletion` imported from Vite's `deps` returns `false` and shows nothing, which looks like missing completion. Try it first where completion is known to work.
 - **Settings** through the same call the Settings page makes:
   `import("/src/bindings.ts").then(m => m.commands.settingsSet("global", "appearance.theme", JSON.stringify("dark"))).then(r => r.status)`.
   Keys and defaults live in `src/features/settings/model/schema.ts` (appearance, general, files …) and `src/platform/workflowSettings.ts` (`vcs.*`). Restore them afterwards.
