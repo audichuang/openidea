@@ -356,6 +356,29 @@ fn headers_are_the_same_objects_and_the_first_duplicate_wins() {
 }
 
 #[test]
+fn jobs_queued_behind_one_that_throws_still_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "< {%\nqueueMicrotask(() => { throw new Error(\"boom\"); });\nqueueMicrotask(() => request.variables.set(\"late\", \"1\"));\n%}\nGET https://example.test/?l={{late}}\n";
+    assert_eq!(prepare_in(dir.path(), text, 0).unwrap().url, "https://example.test/?l=1");
+}
+
+#[test]
+fn microtasks_that_keep_queueing_themselves_time_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "< {%\nconst f = () => queueMicrotask(f); f();\n%}\nGET https://example.test/\n";
+    let message = prepare_error(dir.path(), text);
+    assert!(message.contains("timed out after 500 ms"), "{message}");
+}
+
+#[test]
+fn a_microtask_queued_after_exit_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "< {%\ntry { client.exit(); } catch (e) {}\nqueueMicrotask(() => request.variables.set(\"late\", \"1\"));\n%}\nGET https://example.test/?l={{late}}\n";
+    let message = prepare_error(dir.path(), text);
+    assert!(message.contains("unresolved variable(s): late"), "{message}");
+}
+
+#[test]
 fn client_exit_holds_even_when_the_script_catches_it() {
     let dir = tempfile::tempdir().unwrap();
     for after in ["request.variables.set(\"late\", \"1\");", "while (true) {}", "throw new Error(\"after\");"] {
