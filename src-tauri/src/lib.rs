@@ -8,6 +8,8 @@
 
 mod app_icon;
 mod application_focus;
+#[cfg(target_os = "macos")]
+mod background_tab;
 mod built_in_server;
 mod cli;
 mod commands;
