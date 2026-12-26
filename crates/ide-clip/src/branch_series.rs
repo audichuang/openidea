@@ -55,7 +55,7 @@ const COPY_OPTIONS: [&str; 26] = [
 
 /// Settings of the user's that would change what a restore commits, start a background process on the
 /// scratch folder, or write to the repository.
-const RESTORE_CONFIG: [&str; 28] = [
+const RESTORE_CONFIG: [&str; 30] = [
     "-c",
     "i18n.commitEncoding=UTF-8",
     "-c",
@@ -80,6 +80,8 @@ const RESTORE_CONFIG: [&str; 28] = [
     "-c",
     "am.messageId=false",
     "-c",
+    "mailinfo.quotedCr=nowarn",
+    "-c",
     "submodule.recurse=false",
     "-c",
     "merge.renames=true",
@@ -88,13 +90,15 @@ const RESTORE_CONFIG: [&str; 28] = [
     "index.skipHash=true",
 ];
 
-/// Operations a branch switch would pull the rug from under.
-const IN_PROGRESS: [(&str, &str); 5] = [
+/// What a branch switch would cancel or fail halfway through.
+const IN_PROGRESS: [(&str, &str); 7] = [
     ("rebase-apply", "git am or rebase"),
     ("rebase-merge", "rebase"),
     ("MERGE_HEAD", "merge"),
     ("CHERRY_PICK_HEAD", "cherry-pick"),
     ("REVERT_HEAD", "revert"),
+    ("BISECT_LOG", "bisect"),
+    ("HEAD.lock", "Git command"),
 ];
 
 /// What Git said, without its advice: that names commands for a state the user is not in.
@@ -175,6 +179,9 @@ fn mbox(text: &str) -> (String, bool) {
     let (mut out, mut any_empty) = (String::with_capacity(text.len()), false);
     for mail in mails(&text) {
         let empty = !mail.contains("\ndiff --git ");
+        if empty && split_subject(mail).is_some_and(|(_, s)| split_number(s).0 == Some(0)) {
+            continue; // A cover letter: `[PATCH 0/m]`.
+        }
         any_empty |= empty;
         // Without a patch, the text after the message would become part of it.
         let mail = if empty { without_trailer(mail) } else { mail };
@@ -182,7 +189,7 @@ fn mbox(text: &str) -> (String, bool) {
             Some((head, rest)) => {
                 out.push_str(head);
                 out.push(' ');
-                out.push_str(without_number(rest));
+                out.push_str(split_number(rest).1);
             }
             None => out.push_str(mail),
         }
@@ -193,19 +200,17 @@ fn mbox(text: &str) -> (String, bool) {
     (out, any_empty)
 }
 
-/// A subject without the `[PATCH n/m] ` that `git format-patch` puts before it.
-fn without_number(subject: &str) -> &str {
-    let tag = subject.strip_prefix('[').and_then(|s| s.split_once(']'));
-    let numbered = |tag: &str| {
-        let last = tag.rsplit(' ').next().unwrap_or(tag);
-        last.split_once('/').is_some_and(|(n, m)| n.parse::<u32>().is_ok() && m.parse::<u32>().is_ok())
+/// The n of the `[PATCH n/m] ` that `git format-patch` puts before a subject, and the subject without it.
+fn split_number(subject: &str) -> (Option<u32>, &str) {
+    let Some((tag, rest)) = subject.strip_prefix('[').and_then(|s| s.split_once(']')) else {
+        return (None, subject);
     };
-    match tag {
-        Some((tag, rest)) if !tag.contains('\n') && (tag.contains("PATCH") || numbered(tag)) => {
-            rest.strip_prefix(' ').unwrap_or(rest)
-        }
-        _ => subject,
+    let last = tag.rsplit(' ').next().unwrap_or(tag).split_once('/');
+    let number = last.and_then(|(n, m)| m.parse::<u32>().ok().and(n.parse().ok()));
+    if tag.contains('\n') || (number.is_none() && !tag.contains("PATCH")) {
+        return (None, subject);
     }
+    (number, rest.strip_prefix(' ').unwrap_or(rest))
 }
 
 /// A mail without the `base-commit:` lines and the signature that end it.
@@ -232,11 +237,13 @@ struct Scratch {
     // Before `dir`: Windows cannot delete a folder holding an open file.
     _lock: File,
     dir: tempfile::TempDir,
+    /// The repository's own `-c` settings: those it includes for its folder do not reach the scratch folder.
+    config: Vec<String>,
 }
 
 impl Scratch {
     /// On the commit `start`, or on a ref only this Git folder has, which does not exist yet.
-    fn create(git: &Git, common_dir: &Path, start: Option<&str>) -> Result<Self, String> {
+    fn create(git: &Git, common_dir: &Path, start: Option<&str>, config: &[String]) -> Result<Self, String> {
         let io = |e: std::io::Error| e.to_string();
         let dir = tempfile::Builder::new().prefix(SCRATCH_PREFIX).tempdir().map_err(io)?;
         let lock = File::create(dir.path().join("lock")).map_err(io)?;
@@ -248,7 +255,7 @@ impl Scratch {
         fs::write(at("git/commondir"), common_dir.as_os_str().as_encoded_bytes()).map_err(io)?;
         let head = start.map_or("ref: refs/worktree/restore\n".to_string(), |id| format!("{id}\n"));
         fs::write(at("git/HEAD"), head).map_err(io)?;
-        let scratch = Self { _lock: lock, dir };
+        let scratch = Self { _lock: lock, dir, config: config.to_vec() };
         if common_dir.join("reftable").is_dir() {
             // There HEAD is a record of the table, and the file only marks a Git folder.
             let at = |p: &str| scratch.dir.path().join(p);
@@ -269,7 +276,9 @@ impl Scratch {
         hooks.push(at("hooks"));
         let mut cmd = git.command();
         cmd.current_dir(at("tree")).env("GIT_DIR", at("git")).env("GIT_WORK_TREE", at("tree"));
-        cmd.args(RESTORE_CONFIG).arg("-c").arg(hooks).args(args);
+        // Inherited from whatever started the application, it would name the user's index.
+        cmd.env("GIT_INDEX_FILE", at("git/index")).env_remove("GIT_COMMON_DIR");
+        cmd.args(&self.config).args(RESTORE_CONFIG).arg("-c").arg(hooks).args(args);
         let out = git.exec(cmd, args[0], input, &options()).map_err(message)?;
         Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
     }
@@ -291,6 +300,45 @@ fn sweep(folder: &Path) {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
+}
+
+/// The repository's settings on who commits and how a commit is signed, as `-c` options.
+fn identity(git: &Git) -> Result<Vec<String>, String> {
+    let args = ["config", "-z", "--get-regexp", r"^(user|author|committer|commit|gpg)\."];
+    let found = match git.run_with(&args, &options()) {
+        Ok(found) => found.stdout,
+        Err(GitError::Failed { code: Some(1), .. }) => Vec::new(), // none
+        Err(e) => return Err(message(e)),
+    };
+    let found = String::from_utf8_lossy(&found);
+    // `key\nvalue`, or only `key` for a setting written without a value (true).
+    let entries = found.split_terminator('\0').map(|entry| entry.replacen('\n', "=", 1));
+    Ok(entries.flat_map(|entry| ["-c".to_string(), entry]).collect())
+}
+
+/// Applies `mbox` on `start` out of the user's sight; the new commit.
+///
+/// The index alone is enough for patches that apply as they are: `git am` writes the files it changes. A
+/// patch that has to be merged reads them from the folder, so `full` writes every file first.
+fn apply(
+    git: &Git,
+    scratch: &Scratch,
+    start: Option<&str>,
+    am: &[&str],
+    mbox: &str,
+    full: bool,
+) -> Result<String, String> {
+    if start.is_some() {
+        let read: &[&str] = if full { &["read-tree", "--reset", "-u", "HEAD"] } else { &["read-tree", "HEAD"] };
+        scratch.run(git, read, None)?;
+    }
+    scratch.run(git, am, Some(mbox.as_bytes())).map_err(|e| {
+        if e.contains("unknown option `empty") {
+            return "One of the commits changes no file; restoring it needs Git 2.35 or later".to_string();
+        }
+        format!("The commits did not apply; nothing was restored: {e}")
+    })?;
+    scratch.run(git, &["rev-parse", "HEAD"], None)
 }
 
 /// Restores `text` as the new branch `name` and switches to it: on `base`, or on the current commit
@@ -330,28 +378,39 @@ pub fn restore(git: &Git, text: &str, name: &str, base: Option<&str>, on_head: b
     };
 
     sweep_scratch();
-    let scratch = Scratch::create(git, &common_dir, start.as_deref())?;
-    if start.is_some() {
-        // Only the index: `git am` writes the files it changes, and the rest of a large tree is not needed.
-        scratch.run(git, &["read-tree", "HEAD"], None)?;
-    }
     let mut am =
         vec!["am", "--quiet", "--3way", "--keep", "--keep-cr", "--whitespace=nowarn", "--no-scissors", "--no-signoff"];
     if any_empty {
-        // Git 2.34 or later.
         am.push("--empty=keep");
     }
-    scratch
-        .run(git, &am, Some(mbox.as_bytes()))
-        .map_err(|e| format!("The commits did not apply; nothing was restored: {e}"))?;
-    let tip = scratch.run(git, &["rev-parse", "HEAD"], None)?;
-    drop(scratch);
+    let config = identity(git)?;
+    let attempt = |full| {
+        let scratch = Scratch::create(git, &common_dir, start.as_deref(), &config)?;
+        apply(git, &scratch, start.as_deref(), &am, &mbox, full)
+    };
+    let tip = match attempt(false) {
+        Err(_) if start.is_some() => attempt(true)?,
+        done => done?,
+    };
 
-    // One command, so a refused switch leaves no branch. It names the files in the way.
-    if let Err(e) = out(git, &["checkout", "-q", "--no-overwrite-ignore", "-b", name, &tip, "--"]) {
+    // A name below or above another branch's fails only after a switch wrote the files, so try it first.
+    let ask = format!("start\ncreate {branch} {tip}\nprepare\nabort\n");
+    let mut cmd = git.command();
+    cmd.args(["update-ref", "--stdin"]);
+    git.exec(cmd, "update-ref", Some(ask.as_bytes()), &options())
+        .map_err(|e| format!("Nothing was restored: {}", message(e)))?;
+    // One command, so a refused switch leaves no branch. It names the files in the way, and refuses while a
+    // merge, rebase or `git am` that began in the meantime runs.
+    let switch = ["switch", "-q", "--no-overwrite-ignore", "--no-recurse-submodules", "-c", name, &tip];
+    if let Err(e) = out(git, &switch) {
         // A failing post-checkout hook also fails the command, after the switch.
-        if out(git, &["rev-parse", "--verify", "--quiet", &branch]).ok().as_ref() != Some(&tip) {
-            return Err(format!("Nothing was restored: {e}"));
+        if out(git, &["symbolic-ref", "--quiet", "HEAD"]).ok().as_ref() != Some(&branch) {
+            return Err(match out(git, &["rev-parse", "--verify", "--quiet", &branch]) {
+                Ok(_) => {
+                    format!("The commits are on the new branch {name}, but Git could not finish switching to it: {e}")
+                }
+                Err(_) => format!("Nothing was restored: {e}"),
+            });
         }
     }
     let range = start.map_or_else(|| tip.clone(), |s| format!("{s}..{tip}"));
@@ -381,11 +440,13 @@ mod tests {
 
     #[test]
     fn only_git_numbers_leave_a_subject() {
+        let without_number = |s| split_number(s).1;
         assert_eq!(without_number("[PATCH 01/10] [FIX] a"), "[FIX] a");
         assert_eq!(without_number("[PATCH] Re: a"), "Re: a");
         assert_eq!(without_number("[TEAM 1/2] a"), "a");
         assert_eq!(without_number("[FIX] a"), "[FIX] a");
         assert_eq!(without_number("a [PATCH]"), "a [PATCH]");
+        assert_eq!(split_number("[PATCH 00/11] cover").0, Some(0));
     }
 
     #[test]

@@ -216,6 +216,124 @@ fn subjects_keep_their_tags_and_lines() {
 }
 
 #[test]
+fn a_restore_leaves_an_ignored_file_of_a_submodule_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sub = init(&tmp.path().join("lib"));
+    commit(&sub, "a.txt", "a\n", "one");
+    let r = start(&tmp.path().join("app"));
+    git(&r, &["checkout", "-q", "main"]);
+    git(&r, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", sub.to_str().unwrap(), "lib"]);
+    git(&r, &["commit", "-q", "-m", "submodule"]);
+    git(&r, &["branch", "-f", "topic"]);
+    git(&r, &["checkout", "-q", "topic"]);
+    let lib = configure(&r.join("lib"));
+    commit(&lib, "output", "incoming\n", "track output");
+    git(&r, &["commit", "-q", "-am", "update"]);
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    git(&lib, &["checkout", "-q", "HEAD~1"]);
+    git(&lib, &["config", "core.excludesFile", ""]);
+    let info = PathBuf::from(git(&lib, &["rev-parse", "--absolute-git-dir"])).join("info");
+    fs::create_dir_all(&info).unwrap();
+    fs::write(info.join("exclude"), "output\n").unwrap();
+    fs::write(lib.join("output"), "only local copy\n").unwrap();
+    git(&r, &["config", "submodule.recurse", "true"]);
+    paste(&r, &text).unwrap();
+    assert_eq!(read(&lib, "output"), "only local copy\n");
+}
+
+#[test]
+fn a_name_below_another_branch_changes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "a.txt", "a\n", "a");
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    let before = state(&r);
+    paste_branch_series(&r, &text, "topic/restored", false).unwrap_err();
+    assert_eq!(state(&r), before);
+    paste_branch_series(&r, &text, "topic", false).unwrap_err();
+    assert_eq!(state(&r), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_checkout_hook_does_not_hide_the_restore() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "a.txt", "a\n", "a");
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    let hook = r.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(paste(&r, &text).unwrap().commits, 1);
+    assert_eq!(git(&r, &["rev-parse", "--abbrev-ref", "HEAD"]), "restored");
+}
+
+#[test]
+fn a_locked_head_changes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "a.txt", "a\n", "a");
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    fs::write(r.join(".git/HEAD.lock"), "").unwrap();
+    let before = state(&r);
+    paste(&r, &text).unwrap_err();
+    assert_eq!(state(&r), before);
+}
+
+/// The base commit is missing and HEAD changed the same file elsewhere: `git am` merges, which reads files.
+#[test]
+fn a_patch_that_needs_a_merge_restores_on_head() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = init(tmp.path());
+    let lines = |third: &str, fifth: &str| format!("1\n2\n{third}\n4\n{fifth}\n6\n7\n8\n9\n10\n");
+    commit(&r, "a.txt", &lines("3", "5"), "root");
+    git(&r, &["checkout", "-q", "-b", "topic"]);
+    commit(&r, "a.txt", &lines("three", "5"), "third");
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    commit(&r, "a.txt", &lines("3", "five"), "fifth");
+    paste_branch_series(&r, &text, "restored", true).unwrap();
+    assert_eq!(read(&r, "a.txt"), lines("three", "five"));
+}
+
+/// Settings a user keeps per folder (`includeIf "gitdir:"`) or per worktree hold for a restore too.
+#[test]
+fn the_committer_is_the_one_of_the_repository() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "a.txt", "a\n", "a");
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    git(&r, &["config", "extensions.worktreeConfig", "true"]);
+    git(&r, &["config", "--worktree", "user.email", "work@example.com"]);
+    git(&r, &["config", "--worktree", "user.name", "At Work"]);
+    paste(&r, &text).unwrap();
+    assert_eq!(
+        git(&r, &["log", "-1", "--format=%cn <%ce> %an <%ae>"]),
+        "At Work <work@example.com> Tester <t@example.com>"
+    );
+}
+
+#[test]
+fn a_cover_letter_is_not_a_commit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "a.txt", "a\n", "a");
+    git(&r, &["commit", "-q", "--allow-empty", "-m", "nothing"]);
+    let base = format!("--base={}", git(&r, &["rev-parse", "main"]));
+    let text = git(&r, &["format-patch", "--stdout", "--cover-letter", &base, "main..topic"]) + "\n";
+    git(&r, &["checkout", "-q", "main"]);
+    assert_eq!(paste(&r, &text).unwrap().commits, 2);
+    assert_eq!(commits(&r, "restored"), commits(&r, "topic"));
+}
+
+#[test]
 fn the_users_git_config_does_not_change_the_result() {
     for (key, value) in [
         ("format.noprefix", "true"),
@@ -234,19 +352,21 @@ fn the_users_git_config_does_not_change_the_result() {
         ("diff.context", "0"),
         ("diff.submodule", "log"),
         ("mailinfo.scissors", "true"),
+        ("mailinfo.quotedCR", "strip"),
         ("am.threeWay", "false"),
         ("core.autocrlf", "true"),
         ("i18n.commitEncoding", "ISO-8859-1"),
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let r = start(tmp.path());
+        commit(&r, "crlf.txt", "a\r\nb\r\n", "crlf");
         commit(&r, "inner/test.txt", "line  \n", "file\n\ntext\n\n-- >8 --\n\nmore");
         commit(&r, "base.txt", "one\ntwo\nthree\nFOUR\nfive\nsix\nseven\n", "修正 middle");
         git(&r, &["config", key, value]);
         let text = copy(&r);
         git(&r, &["checkout", "-q", "main"]);
         let done = paste(&r, &text).unwrap_or_else(|e| panic!("{key}: {e}"));
-        assert_eq!(done.commits, 2, "{key}");
+        assert_eq!(done.commits, 3, "{key}");
         git(&r, &["config", "--unset", key]);
         assert_eq!(commits(&r, "restored"), commits(&r, "topic"), "{key}");
     }
