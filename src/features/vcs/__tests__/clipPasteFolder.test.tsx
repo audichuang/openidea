@@ -1,0 +1,218 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ClipPasteFile, ClipPastePreview } from "@/bindings";
+import { commands } from "@/platform/ipc";
+import { folderRemaps, PastePreviewDialog, remapsAll } from "../clip";
+import { DestinationDialog } from "../ClipDestinationDialog";
+
+const file = (path: string, action = "create", index = 0, source: string | null = path): ClipPasteFile => ({
+  index,
+  path,
+  source,
+  target: `/p/${path}`,
+  action,
+  reason: null,
+  nonText: null,
+});
+
+const preview = (id: number, files: ClipPasteFile[], more: Partial<ClipPastePreview> = {}): ClipPastePreview => ({
+  id,
+  mode: "files",
+  destination: "/p",
+  files,
+  commits: [],
+  suggestion: null,
+  suggestionFolder: null,
+  adjusted: false,
+  ...more,
+});
+
+beforeEach(() => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  vi.spyOn(commands, "clipPastePreviewFile").mockResolvedValue({
+    status: "ok",
+    data: { incoming: "new\n", current: null, note: null, nonText: null },
+  });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("folderRemaps", () => {
+  it("puts the payload under the clicked folder, deletions aside", () => {
+    expect(folderRemaps([file("web/src/a.ts"), file("web/old.ts", "delete", 0, null)], "demo")).toEqual([
+      ["web/src/a.ts", "demo/web/src/a.ts"],
+    ]);
+  });
+
+  it("does not wrap a payload that is already inside the folder", () => {
+    const absent = { ...file("docs/gone.md", "skip"), reason: "ALREADY_ABSENT" };
+    expect(folderRemaps([file("web/src/a.ts"), file("web/b.ts", "overwrite"), absent], "web")).toEqual([]);
+    expect(folderRemaps([file("web/a.ts"), file("webapp/b.ts")], "web")).toEqual([
+      ["web/a.ts", "web/web/a.ts"],
+      ["webapp/b.ts", "web/webapp/b.ts"],
+    ]);
+  });
+
+  it("keeps the label of a file that belongs to another project root", () => {
+    expect(folderRemaps([file("src/a.ts", "create", 0, "ext/src/a.ts")], "src")).toEqual([
+      ["ext/src/a.ts", "src/ext/src/a.ts"],
+    ]);
+  });
+
+  it("leaves out a path that climbs, which would refuse the whole paste", () => {
+    const climbing = { ...file("../x.ts", "skip"), reason: "UNRESOLVED_PATH" };
+    expect(remapsAll([climbing, file("a.ts")], "", "demo")).toEqual([["a.ts", "demo/a.ts"]]);
+  });
+});
+
+describe("Paste and Restore on a folder", () => {
+  const moved = preview(7, [file("demo/web/src/a.ts", "create", 0, "web/src/a.ts"), file("old.ts", "delete", 0, null)]);
+  const start = { folder: "demo", remaps: [["web/src/a.ts", "demo/web/src/a.ts"]] as [string, string][] };
+  const show = (initial: ClipPastePreview) =>
+    render(
+      <PastePreviewDialog
+        text="payload"
+        target={{ dest: "/p", repo: null }}
+        initial={initial}
+        start={start}
+        onClose={() => {}}
+      />,
+    );
+
+  it("starts there with deletions off, and Reset Destinations goes back to the root", async () => {
+    const again = vi
+      .spyOn(commands, "clipPastePreview")
+      .mockResolvedValue({ status: "ok", data: preview(8, [file("web/src/a.ts")]) });
+    show(moved);
+    expect(screen.getByText("/p/demo")).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Restore old.ts" }).getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "Reset Destinations" }));
+    await waitFor(() => expect(screen.getByText("/p")).toBeTruthy());
+    expect(again.mock.calls[0]!.slice(3)).toEqual([false, [], []]);
+    expect(screen.queryByRole("button", { name: "Reset Destinations" })).toBeNull();
+  });
+
+  it("restores under the suggested folder instead of the clicked one, not below both", async () => {
+    const suggestion = { suggestion: '"bbb/web/" instead of "web/"', suggestionFolder: "bbb/web" };
+    const again = vi.spyOn(commands, "clipPastePreview").mockResolvedValue({
+      status: "ok",
+      data: preview(8, [file("bbb/web/src/a.ts", "create", 0, "web/src/a.ts")], { ...suggestion, adjusted: true }),
+    });
+    show({ ...moved, ...suggestion });
+    fireEvent.click(screen.getByRole("checkbox", { name: /bbb\/web/ }));
+    await waitFor(() => expect(screen.getByText("/p/bbb/web")).toBeTruthy());
+    expect(again.mock.calls[0]!.slice(3)).toEqual([true, [], []]);
+  });
+});
+
+describe("Change Destination folder list", () => {
+  const FOLDERS: Record<string, { name: string; dir: boolean }[]> = {
+    "./": [
+      { name: "docs", dir: true },
+      { name: "web", dir: true },
+      { name: "100%", dir: true },
+      { name: "README.md", dir: false },
+    ],
+    "./.": [
+      { name: ".git", dir: true },
+      { name: ".github", dir: true },
+    ],
+    "./web/": [{ name: "src", dir: true }],
+    "./100%25/": [{ name: "deep", dir: true }],
+  };
+  let listed: ReturnType<typeof vi.spyOn>;
+  const onDone = vi.fn();
+  const field = () => screen.getByRole<HTMLInputElement>("combobox");
+  const options = () => screen.queryAllByRole("option").map((o) => o.textContent);
+  const type = (value: string) => fireEvent.change(field(), { target: { value } });
+  const open = async (current = "") => {
+    render(<DestinationDialog root="/p" current={current} onDone={onDone} />);
+    await waitFor(() => expect(options()).toHaveLength(3));
+  };
+
+  beforeEach(() => {
+    onDone.mockClear();
+    listed = vi
+      .spyOn(commands, "pathCompletions")
+      .mockImplementation(async (_from, prefix) => ({ status: "ok", data: FOLDERS[prefix] ?? [] }) as never);
+    vi.spyOn(commands, "fsEntryKind").mockImplementation(async (path) =>
+      ["/p/web", "/p/docs", "/p/web/src"].includes(path)
+        ? ({ status: "ok", data: "dir" } as never)
+        : ({ status: "error", error: { kind: "notFound", message: "", data: null } } as never),
+    );
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(240);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(400);
+  });
+
+  it("opens with the first-level folders of the root, whatever folder is set now", async () => {
+    await open("web");
+    expect(options()).toEqual(["docs", "web", "100%"]);
+  });
+
+  it("filters while typing without reading the folder again, and goes one level down on a choice", async () => {
+    await open();
+    type("w");
+    expect(options()).toEqual(["web"]);
+    expect(listed).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("option"));
+    expect(field().value).toBe("web/");
+    await waitFor(() => expect(options()).toEqual(["src"]));
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it("chooses with the arrows and Enter, then Enter confirms the path", async () => {
+    await open();
+    type("we");
+    fireEvent.keyDown(field(), { key: "ArrowDown" });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(field().value).toBe("web/");
+    expect(onDone).not.toHaveBeenCalled();
+    fireEvent.submit(field().form!);
+    expect(onDone).toHaveBeenCalledWith("web");
+  });
+
+  it("closes the list on Escape before the dialog", async () => {
+    await open();
+    fireEvent.keyDown(field(), { key: "Escape" });
+    await waitFor(() => expect(options()).toEqual([]));
+    expect(onDone).not.toHaveBeenCalled();
+    fireEvent.keyDown(field(), { key: "Escape" });
+    expect(onDone).toHaveBeenCalledWith(null);
+  });
+
+  it("ignores the Enter that ends an input method composition", async () => {
+    await open();
+    fireEvent.keyDown(field(), { key: "ArrowDown" });
+    fireEvent.keyDown(field(), { key: "Enter", keyCode: 229 });
+    expect(field().value).toBe("");
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it("says the folder will be created when none matches, and names the root when cleared", async () => {
+    await open("web");
+    type("nope");
+    expect(options()).toEqual([]);
+    expect(await screen.findByText("Will create the folder nope")).toBeTruthy();
+    type("");
+    expect(screen.getByText("Restores in the destination root /p")).toBeTruthy();
+    fireEvent.submit(field().form!);
+    expect(onDone).toHaveBeenCalledWith("");
+  });
+
+  it("lists hidden folders only when asked, never .git, and a name with a percent sign", async () => {
+    await open();
+    type(".");
+    await waitFor(() => expect(options()).toEqual([".github"]));
+    type("100%/");
+    await waitFor(() => expect(options()).toEqual(["deep"]));
+  });
+
+  it("lists nothing for a path outside the destination", async () => {
+    await open();
+    await act(async () => type("../"));
+    expect(options()).toEqual([]);
+    expect(listed).toHaveBeenCalledTimes(1);
+  });
+});

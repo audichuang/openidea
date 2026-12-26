@@ -338,8 +338,7 @@ export function contextMenuItems(
         "clip.copyFiles",
         nodes.map((n) => n.path),
       ),
-    // Restores under the project root, not the clicked folder (ClipCode resolves from the project).
-    !!folder && act("clip.paste"),
+    !!folder && act("clip.paste", folder),
     jump.length > 0 && {
       id: "jumpToSource",
       label: "Jump to Source",

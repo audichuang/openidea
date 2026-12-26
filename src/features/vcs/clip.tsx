@@ -40,7 +40,7 @@ import { compressionSummary } from "./clipCompression";
 import { ClipPastePane } from "./ClipPastePane";
 import { CheckMark } from "./ClipCheckMark";
 import { openCommitPicker, openCopyPicker, type ConfirmedPick } from "./ClipCopyPicker";
-import { askDestination } from "./ClipDestinationDialog";
+import { askDestination, chosenFolder } from "./ClipDestinationDialog";
 import {
   askNonText,
   errorLineText,
@@ -378,9 +378,8 @@ export function logChangesSource(commits: readonly Commit[], changes: readonly L
 // Paste
 
 /**
- * Where a paste lands: files restore under the project root wherever the paste was
- * invoked (ClipCode's PasteAndRestoreFilesAction always resolves from the project, and
- * copies are spelled relative to it), commits replay into the selected repository.
+ * Where a paste lands: files resolve from the project root (as ClipCode's PasteAndRestoreFilesAction,
+ * and copies are spelled relative to it), commits replay into the selected repository.
  */
 export interface PasteTarget {
   dest: string | null;
@@ -392,8 +391,17 @@ export const pasteTarget = (): PasteTarget => ({
   repo: currentRepoPath() || null,
 });
 
-/** ClipCode: Paste and Restore Files — previews the clipboard payload, then writes what is confirmed. */
-export async function pasteClip(target: PasteTarget = pasteTarget()) {
+/** The folder a paste starts in, relative to the destination root, and the remaps that put it there. */
+interface PasteStart {
+  folder: string;
+  remaps: [string, string][];
+}
+
+/**
+ * ClipCode: Paste and Restore Files — previews the clipboard payload, then writes what is confirmed.
+ * Invoked on a `folder`, the preview opens with the files moved there, as Move All To would.
+ */
+export async function pasteClip(target: PasteTarget = pasteTarget(), folder: string | null = null) {
   const text = await readClipboardText();
   if (!text.trim()) {
     notifications().notify({ group: "clipcode", level: "info", title: "The clipboard is empty" });
@@ -403,13 +411,26 @@ export async function pasteClip(target: PasteTarget = pasteTarget()) {
   // Save dirty editors first: the preview snapshots the targets' freshness, and the blur autosave
   // when the dialog takes focus would otherwise change them and fail Restore's revalidation.
   await saveAll();
-  const preview = await preparing(tx("Preparing paste preview…"), () => loadPreview(text, target, false, []));
+  let start: PasteStart | undefined;
+  const preview = await preparing(tx("Preparing paste preview…"), async () => {
+    const atRoot = await loadPreview(text, target, false, []);
+    const to = folder && target.dest ? chosenFolder(folder, target.dest) : null;
+    const remaps = atRoot && to ? folderRemaps(atRoot.files, to) : [];
+    if (!to || !remaps.length) return atRoot;
+    start = { folder: to, remaps };
+    return loadPreview(text, target, false, asRemaps(remaps));
+  });
   if (!preview) return;
-  openDialog((close) => <PastePreviewDialog text={text} target={target} initial={preview} onClose={close} />);
+  openDialog((close) => (
+    <PastePreviewDialog text={text} target={target} initial={preview} start={start} onClose={close} />
+  ));
 }
 
 /** A row across previews: a write stays one when its target appears or vanishes; roots sharing a path stay apart. */
 const refreshKey = (f: ClipPasteFile) => `${f.action === "delete" ? "delete" : "write"}:${f.target ?? f.path}`;
+
+const asRemaps = (entries: Iterable<[string, string]>): ClipPasteRemap[] =>
+  [...entries].map(([from, to]) => ({ from, to }));
 
 async function loadPreview(
   text: string,
@@ -486,14 +507,27 @@ const defaultChecks = (files: readonly ClipPasteFile[], moved: boolean) =>
 
 /**
  * The remaps that put the whole paste under `to` (relative to the destination root): each entry keeps its path
- * below `from`, the folder the paste was moved to before (`""` at first). Deletions have no source and stay.
+ * below `from`, the folder the paste was moved to before (`""` at first). Deletions stay, and so does a path
+ * that climbs: the backend refuses the whole paste for one.
  */
 export function remapsAll(files: readonly ClipPasteFile[], from: string, to: string): [string, string][] {
   return files.flatMap((f): [string, string][] => {
-    if (!f.source || f.action === "delete") return [];
+    if (!f.source || f.action === "delete" || f.reason === "ALREADY_ABSENT") return [];
+    if (f.path.split(/[\\/]/).includes("..")) return [];
     const rest = from && f.path.startsWith(`${from}/`) ? f.path.slice(from.length + 1) : f.path;
     return [[f.source, to ? `${to}/${rest}` : rest]];
   });
+}
+
+/** The remaps of a paste invoked on `folder`: none when the whole payload is inside it already. */
+export function folderRemaps(files: readonly ClipPasteFile[], folder: string): [string, string][] {
+  // A file of another project root shows its path there; as the payload spells it, it keeps that root's label.
+  const labelled = files.map((f) =>
+    f.source?.endsWith(`/${f.path}`) && !isFilesystemPath(f.source) ? { ...f, path: f.source } : f,
+  );
+  const remaps = remapsAll(labelled, "", folder);
+  // The folder twice in every new path: the payload had it already.
+  return remaps.every(([, to]) => to.startsWith(`${folder}/${folder}/`)) ? [] : remaps;
 }
 
 /** Folders open, and the first file to restore selected, so the pane shows something at once. */
@@ -510,20 +544,23 @@ export function PastePreviewDialog({
   text,
   target,
   initial,
+  start,
   onClose,
 }: {
   text: string;
   target: PasteTarget;
   initial: ClipPastePreview;
+  /** Already applied to `initial`. */
+  start?: PasteStart;
   onClose: () => void;
 }) {
   const [preview, setPreview] = useState(initial);
   // Overwrites are off until chosen, as in ClipCode; new files and deletions are on.
-  const [checked, setChecked] = useState<Set<string>>(() => defaultChecks(initial.files, false));
-  // Payload entry → destination path (Move All To).
-  const [remaps, setRemaps] = useState<ReadonlyMap<string, string>>(new Map());
-  // The folder Move All To put the whole paste in, relative to the destination root.
-  const [base, setBase] = useState("");
+  const [checked, setChecked] = useState<Set<string>>(() => defaultChecks(initial.files, !!start));
+  // Payload entry → destination path (Move All To, or the folder the paste was invoked on).
+  const [remaps, setRemaps] = useState<ReadonlyMap<string, string>>(() => new Map(start?.remaps));
+  // The folder the whole paste was put in, relative to the destination root.
+  const [base, setBase] = useState(start?.folder ?? "");
   const [allowOverwrite, setAllowOverwrite] = useState(false);
   const [busy, setBusy] = useState<"preview" | "apply" | null>(null);
   const tree = useMemo(() => buildPasteTree(preview.files), [preview.files]);
@@ -556,13 +593,7 @@ export function PastePreviewDialog({
   ): Promise<boolean> => {
     // Restore stays off until the new plan is shown: the old one must not be applied meanwhile.
     setBusy("preview");
-    const next = await loadPreview(
-      text,
-      target,
-      on,
-      [...nextRemaps].map(([from, to]) => ({ from, to })),
-      !!kept,
-    );
+    const next = await loadPreview(text, target, on, asRemaps(nextRemaps), !!kept);
     setBusy(null);
     if (!next) return false;
     setPreview(next);
@@ -582,7 +613,8 @@ export function PastePreviewDialog({
     setChecked(checks);
     return true;
   };
-  const adjust = (on: boolean) => replan(on, remaps);
+  // The suggestion replaces a chosen folder: remaps win over it, so ticking it would move only the deletions.
+  const adjust = (on: boolean) => replan(on, on ? new Map() : remaps);
 
   const moveAll = async () => {
     const to = await askDestination(preview.destination, base);
@@ -1108,9 +1140,8 @@ export function registerClipActions(): () => void {
       category: "Git",
       icon: "paste",
       description: "Restore files or replay commits copied by ClipCode or snip-sync",
-      // Files restore under the project root wherever this is invoked (a Project view
-      // folder included), as in ClipCode; commits replay into the selected repository.
-      run: () => void pasteClip(),
+      // The Project view passes the clicked folder; the shortcut and the editor menu start at the project root.
+      run: ({ arg }) => void pasteClip(pasteTarget(), typeof arg === "string" ? arg : null),
     },
   ];
   const unregister = [
