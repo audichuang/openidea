@@ -43,6 +43,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       clipCopyCommitsLog: (...log: unknown[]) => ({ log }),
       clipCopyRangeLog: (...log: unknown[]) => ({ log }),
       clipPastePreview: (...preview: unknown[]) => ({ preview }),
+      clipPasteDiscard: (discard: number) => ({ discard }),
       fsEntryKind: (entryKind: string) => ({ entryKind }),
     },
   };
@@ -197,7 +198,7 @@ describe("ClipCode: Paste and Restore Files destination", () => {
 
   it("starts from the folder it was invoked on, keeping the project root as the destination", async () => {
     const file = { index: 0, path: "repo/src/a.ts", source: "repo/src/a.ts", action: "create", reason: null };
-    call.mockResolvedValueOnce({ mode: "files", files: [file] });
+    call.mockResolvedValue({ mode: "files", files: [file] });
     await executeAction("clip.paste", "/m/demo");
     const remaps = [{ from: "repo/src/a.ts", to: "demo/repo/src/a.ts" }];
     await vi.waitFor(() =>
@@ -205,6 +206,14 @@ describe("ClipCode: Paste and Restore Files destination", () => {
         preview: [expect.any(String), "/m", "/m/other", false, ["/m/repo", "/m/other"], remaps],
       }),
     );
+  });
+
+  it("releases the first preview when planning it in the folder fails", async () => {
+    const file = { index: 0, path: "repo/src/a.ts", source: "repo/src/a.ts", action: "create", reason: null };
+    call.mockResolvedValueOnce({ id: 3, mode: "files", files: [file] }).mockRejectedValueOnce(new Error("refused"));
+    await executeAction("clip.paste", "/m/demo");
+    await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith({ discard: 3 }));
+    expect(openDialog).not.toHaveBeenCalled();
   });
 
   it.each(["/m", "/elsewhere/x", "/m/repo"])("previews once, at the root, for %s", async (folder) => {

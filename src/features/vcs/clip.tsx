@@ -421,10 +421,12 @@ export async function pasteClip(target: PasteTarget = pasteTarget(), folder: str
     const remaps = folderRemaps(atRoot.files, to, target.dest);
     start = { folder: remaps.length ? to : "", remaps };
     if (!remaps.length) return atRoot;
-    return (planned = await loadPreview(text, target, false, asRemaps(remaps)));
+    const moved = await loadPreview(text, target, false, asRemaps(remaps));
+    planned = moved ?? atRoot;
+    return moved;
   });
   if (!preview) {
-    // Discarded while it was being prepared.
+    // Discarded while it was being prepared, or planning it in the folder failed.
     if (planned) discardPreview(planned);
     return;
   }
