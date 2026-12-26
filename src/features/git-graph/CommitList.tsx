@@ -521,7 +521,7 @@ const RefPills = memo(function RefPills(p: {
             if (l.kind !== "head")
               startPointerDrag(e, e.currentTarget, {
                 type: GRAPH_DRAG,
-                payload: JSON.stringify({ kind: "ref", ref: l } satisfies DragItem),
+                payload: JSON.stringify({ kind: "ref", ref: l, at: p.commit } satisfies DragItem),
               });
           }}
         >

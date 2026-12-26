@@ -149,6 +149,20 @@ describe("drop menu", () => {
     expect(bridge.mergeIntoCurrent).toHaveBeenLastCalledWith("feature", REPO, "feature");
   });
 
+  it("takes the branch the label was dragged from when a local one is named like a remote one", async () => {
+    const branches = [branch("origin/x", { remote: true, commit: "r" }), branch("origin/x", { commit: "l" })];
+    // Both labels read as remote: the kind is told by the name.
+    const ref: GraphRefLabel = { kind: "remote", name: "origin/x" };
+    const drop = async (at: string) => {
+      const items = dropMenu({ kind: "ref", ref, at }, headEntry, REPO, head, branches);
+      await runLabel(items, "Merge 'origin/x' into 'main'");
+    };
+    await drop("l");
+    expect(bridge.mergeIntoCurrent).toHaveBeenLastCalledWith("origin/x", REPO, "refs/heads/origin/x");
+    await drop("r");
+    expect(bridge.mergeIntoCurrent).toHaveBeenLastCalledWith("origin/x", REPO, "refs/remotes/origin/x");
+  });
+
   it("rebases or resets the current branch dropped on another commit", async () => {
     const items = dropMenu({ kind: "ref", ref: { kind: "local", name: "main" } }, other, REPO, head);
     expect(labels(items)[0]).toBe("Rebase 'main' onto o");
