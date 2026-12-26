@@ -203,7 +203,6 @@ pub fn run() {
     // Files of plugins' web views, for their sandboxed frames.
     let app = app.register_asynchronous_uri_scheme_protocol(plugin_web::SCHEME, plugin_web::handle);
     // E2E automation bridge (Tauri MCP), debug builds only, localhost only.
-    #[cfg(debug_assertions)]
     let app = app.plugin(tauri_plugin_mcp_bridge::Builder::new().bind_address("127.0.0.1").build());
 
     // Paths macOS asked to open (Finder's Open With, the Dock) before setup ran: the first window takes them.

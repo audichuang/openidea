@@ -1,0 +1,24 @@
+name: Release binary for a measurement
+on:
+  push:
+    branches: [ci/bg-graphics-release]
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@v5
+        with: { version: 11 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: pnpm }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-apple-darwin }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tauri build --no-bundle --target aarch64-apple-darwin --config '{"identifier":"ai.l0ng.openidea.dev.bgmeasure","app":{"withGlobalTauri":true}}'
+      - run: tar czf openidea-release.tgz -C target/aarch64-apple-darwin/release openidea && shasum -a 256 openidea-release.tgz
+      - uses: actions/upload-artifact@v4
+        with: { name: openidea-release, path: openidea-release.tgz, retention-days: 7 }
