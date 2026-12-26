@@ -43,11 +43,13 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
         const on = rev === "HEAD" ? history.head : rev === "@{u}" ? history.upstream : null;
         return { status: "ok", data: on?.includes(id) ? id : null };
       },
-      vcsBranchInfo: () =>
-        Promise.resolve({
+      vcsBranchInfo: async (repo: string) => {
+        history.asked.push(repo);
+        return {
           status: "ok",
           data: { head: history.branch, headCommit: "a", upstream: null, ahead: 0, behind: 0, operation: null },
-        }),
+        };
+      },
       vcsMerge: (repo: string, ref: string) => gitCall("merge", repo, ref, { kind: "done" }),
       vcsRebase: (repo: string, ref: string) => gitCall("rebase", repo, ref, null),
       vcsConfigGet: () => Promise.resolve({ status: "ok", data: null }),
@@ -348,7 +350,7 @@ describe("git graph bridge", () => {
     const local = commit("l".repeat(40), ["p".repeat(40)]);
     const pushed = commit("p".repeat(40), []);
     const other = commit("o".repeat(40), []);
-    /** Whether the entry is enabled once both answers are in. */
+    /** Whether the entry is enabled once the answers are in. */
     const enabled = async (c: GraphCommit, selection = [c]) => {
       const items = await bridge().commitMenu(c, selection);
       await settle();
@@ -375,6 +377,7 @@ describe("git graph bridge", () => {
     it("stays disabled for several commits and on a detached HEAD", async () => {
       history.head = [local.id, pushed.id];
       expect(await enabled(local, [local, pushed])).toBe(false);
+      useVcs.setState({ heads: { [REPO]: { head: null, headCommit: "a" } } });
       history.branch = null;
       expect(await enabled(local)).toBe(false);
     });

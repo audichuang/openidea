@@ -62,13 +62,10 @@ export function withoutLogNavigation(items: MenuItem[]): MenuItem[] {
  */
 async function enablePush(push: MenuItem & { kind: "action" }, commit: GraphCommit) {
   const isOn = async (rev: string) => (await call(commands.vcsMergeBase(commit.repo, commit.id, rev))) === commit.id;
-  const [info, onHead, onUpstream] = await Promise.all([
-    // Not the store's head: right after a checkout in a terminal that is still the old one.
-    call(commands.vcsBranchInfo(commit.repo)),
-    isOn("HEAD"),
-    isOn("@{u}"),
-  ]);
-  if (!info.head || !onHead || onUpstream) return;
+  const [onHead, onUpstream] = await Promise.all([isOn("HEAD"), isOn("@{u}")]);
+  if (!onHead || onUpstream) return;
+  // Right after a checkout in a terminal the store can still say detached. Asked only then: it counts every unpushed commit.
+  if (!useVcs.getState().heads[commit.repo]?.head && !(await call(commands.vcsBranchInfo(commit.repo))).head) return;
   push.disabled = false;
   useContextMenuStore.setState((s) =>
     s.menu?.items.includes(push) ? { menu: { ...s.menu, items: [...s.menu.items] } } : s,
