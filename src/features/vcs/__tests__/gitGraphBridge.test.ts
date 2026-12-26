@@ -5,9 +5,15 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Branch, Commit, FileStatus } from "@/bindings";
-import type { MenuItem } from "@/ui";
+import { hideContextMenu, showContextMenu, useContextMenuStore, type MenuItem } from "@/ui";
 
-const upstream = { name: null as string | null, outgoing: [] as string[] };
+/** Ids on HEAD and on its upstream (null: none), as `git merge-base` sees them; `gate` holds its answers back. */
+const history = {
+  head: [] as string[],
+  upstream: null as string[] | null,
+  gate: null as Promise<void> | null,
+  asked: [] as string[],
+};
 /** Repository roots the backend reports, with the operation each stopped in. */
 const backend = {
   roots: [] as Array<{ root: string; operation: string | null; kind?: string }>,
@@ -20,15 +26,16 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       vcsTags: () => Promise.resolve({ status: "ok", data: [] }),
-      vcsLog: (_repo: string, q: { range?: string | null }) =>
-        Promise.resolve({
-          status: "ok",
-          data: q.range === "@{u}..HEAD" ? upstream.outgoing.map((id) => ({ id, parents: [], refs: [] })) : [],
-        }),
+      vcsMergeBase: async (repo: string, id: string, rev: string) => {
+        history.asked.push(repo);
+        await history.gate;
+        const on = rev === "HEAD" ? history.head : rev === "@{u}" ? history.upstream : null;
+        return { status: "ok", data: on?.includes(id) ? id : null };
+      },
       vcsBranchInfo: () =>
         Promise.resolve({
           status: "ok",
-          data: { head: "main", headCommit: "a", upstream: upstream.name, ahead: 0, behind: 0, operation: null },
+          data: { head: "main", headCommit: "a", upstream: null, ahead: 0, behind: 0, operation: null },
         }),
       vcsConfigGet: () => Promise.resolve({ status: "ok", data: null }),
       vcsRoots: () =>
@@ -128,8 +135,7 @@ const disabledOf = (items: MenuItem[], id: string) => {
 let dispose: () => void;
 
 beforeEach(() => {
-  upstream.name = null;
-  upstream.outgoing = [];
+  Object.assign(history, { head: [], upstream: null, gate: null, asked: [] });
   backend.roots = [{ root: REPO, operation: null }];
   dispose = activate();
   useVcs.setState({
@@ -295,8 +301,8 @@ describe("git graph bridge", () => {
   it("keeps history rewrites enabled on commits already on the upstream", async () => {
     const local = commit("l".repeat(40), ["p".repeat(40)]);
     const pushed = commit("p".repeat(40), []);
-    upstream.name = "origin/main";
-    upstream.outgoing = [local.id];
+    history.head = [local.id, pushed.id];
+    history.upstream = [pushed.id];
     const state = (items: MenuItem[], id: string) => disabledOf(items, id);
     const onPushed = await bridge().commitMenu(pushed, [pushed]);
     for (const id of [
@@ -307,21 +313,85 @@ describe("git graph bridge", () => {
       "vcs.log.interactiveRebase",
     ])
       expect(state(onPushed, id)).toBe(false);
-    expect(state(onPushed, "vcs.log.pushUpToHere")).toBe(true);
     const onLocal = await bridge().commitMenu(local, [local]);
     expect(state(onLocal, "vcs.log.dropCommit")).toBe(false);
-    expect(state(onLocal, "vcs.log.pushUpToHere")).toBe(false);
     const both = await bridge().commitMenu(local, [local, pushed]);
     expect(state(both, "vcs.log.squashCommits")).toBe(false);
     expect(state(both, "vcs.log.dropCommit")).toBe(false);
   });
 
-  it("allows rewrites and push-up-to-here without an upstream", async () => {
-    const c = commit("c".repeat(40), []);
-    const items = await bridge().commitMenu(c, [c]);
-    const state = (id: string) => disabledOf(items, id);
-    expect(state("vcs.log.dropCommit")).toBe(false);
-    expect(state("vcs.log.pushUpToHere")).toBe(false);
+  describe("Push up to Here", () => {
+    const PUSH = "vcs.log.pushUpToHere";
+    const local = commit("l".repeat(40), ["p".repeat(40)]);
+    const pushed = commit("p".repeat(40), []);
+    const other = commit("o".repeat(40), []);
+    /** Whether the entry is enabled once both answers are in. */
+    const enabled = async (c: GraphCommit, selection = [c]) => {
+      const items = await bridge().commitMenu(c, selection);
+      await settle();
+      return !disabledOf(items, PUSH);
+    };
+    const settle = () => new Promise((done) => setTimeout(done));
+    afterEach(() => hideContextMenu());
+
+    it("is enabled on commits of HEAD that are not on its upstream", async () => {
+      history.head = [local.id, pushed.id];
+      history.upstream = [pushed.id];
+      expect(await enabled(local)).toBe(true);
+      expect(await enabled(pushed)).toBe(false);
+      expect(await enabled(other)).toBe(false);
+    });
+
+    it("is enabled on every commit of HEAD without an upstream, and on no other", async () => {
+      history.head = [local.id, pushed.id];
+      expect(await enabled(pushed)).toBe(true);
+      expect(await enabled(other)).toBe(false);
+    });
+
+    it("stays disabled for several commits and on a detached HEAD", async () => {
+      history.head = [local.id, pushed.id];
+      expect(await enabled(local, [local, pushed])).toBe(false);
+      useVcs.setState({ heads: { [REPO]: { head: null, headCommit: "a" } } });
+      expect(await enabled(local)).toBe(false);
+    });
+
+    it("asks the commit's own repository", async () => {
+      history.head = [local.id];
+      useVcs.setState({
+        heads: { [REPO]: { head: null, headCommit: "a" }, "/other": { head: "dev", headCommit: "b" } },
+      });
+      expect(await enabled({ ...local, repo: "/other" })).toBe(true);
+      expect(new Set(history.asked)).toEqual(new Set(["/other"]));
+    });
+
+    it("does not hold the menu back: the open menu's entry is enabled when the answer arrives", async () => {
+      let answer = () => {};
+      history.gate = new Promise((done) => (answer = done));
+      history.head = [local.id];
+      const items = await bridge().commitMenu(local, [local]);
+      showContextMenu({ x: 0, y: 0 }, [...items, { label: "Extra" }]);
+      const shown = () => useContextMenuStore.getState().menu!.items;
+      const before = shown();
+      expect(disabledOf(before, PUSH)).toBe(true);
+      answer();
+      await settle();
+      expect(disabledOf(shown(), PUSH)).toBe(false);
+      // A new list, so the open menu renders again; the graph's own entries stay.
+      expect(shown()).not.toBe(before);
+      expect(shown()).toHaveLength(before.length);
+    });
+
+    it("leaves a menu opened meanwhile alone", async () => {
+      let answer = () => {};
+      history.gate = new Promise((done) => (answer = done));
+      history.head = [local.id];
+      await bridge().commitMenu(local, [local]);
+      showContextMenu({ x: 0, y: 0 }, [{ label: "Another" }]);
+      const menu = useContextMenuStore.getState().menu;
+      answer();
+      await settle();
+      expect(useContextMenuStore.getState().menu).toBe(menu);
+    });
   });
 
   it("offers the multi-commit operations for a selection", async () => {

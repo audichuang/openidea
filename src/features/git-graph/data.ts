@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import type { Branch, GraphStash, GraphWorkingState } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { gitGraphBridge, type GitGraphRepoState, type GraphCommit } from "@/workbench/gitGraphBridge";
+import { branchRef } from "./viewState";
 
 export const PAGE = 300;
 
@@ -62,11 +63,17 @@ export function useRepoState(): GitGraphRepoState {
   return useSyncExternalStore(subscribeState, readState, readState);
 }
 
-/** Branch names the log walks from: none for every branch (HEAD, locals and remotes). */
+/** What the log walks from, branches as full refs: none for every branch (HEAD, locals and remotes). */
 export function logBranches(filters: GraphFilters, branches: readonly Branch[]): string[] {
-  if (filters.branches.length) return filters.branches;
+  const locals = branches.filter((b) => !b.remote);
+  if (filters.branches.length)
+    return filters.branches.map((name) => {
+      const b = locals.find((l) => l.name === name) ?? branches.find((r) => r.name === name);
+      // Anything else typed into the filter (HEAD, a range, a pattern) is left for the log to resolve.
+      return b ? branchRef(b.name, b.remote) : name;
+    });
   if (filters.showRemotes) return [];
-  return ["HEAD", ...branches.filter((b) => !b.remote).map((b) => b.name)];
+  return ["HEAD", ...locals.map((b) => branchRef(b.name, false))];
 }
 
 const emptyLoaded = (key: string): Loaded => ({

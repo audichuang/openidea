@@ -356,14 +356,14 @@ describe("Git Graph view", () => {
     await screen.findByText("subject a");
     fireEvent.click(screen.getByRole("button", { name: "Branches" }));
     fireEvent.click(await screen.findByRole("button", { name: "pick main" }));
-    await waitFor(() => expect(lastLog()).toEqual([app, expect.objectContaining({ branches: ["main"] })]));
+    await waitFor(() => expect(lastLog()).toEqual([app, expect.objectContaining({ branches: ["refs/heads/main"] })]));
     // The other repository starts unfiltered.
     act(() => useGraphView.setState({ repo: lib }));
     await waitFor(() => expect(lastLog()).toEqual([lib, expect.objectContaining({ branches: [] })]));
     expect(screen.getByRole("button", { name: "Branches" }).textContent).toBe("All branches");
     // Back on the first one, its filter is as it was left.
     act(() => useGraphView.setState({ repo: app }));
-    await waitFor(() => expect(lastLog()).toEqual([app, expect.objectContaining({ branches: ["main"] })]));
+    await waitFor(() => expect(lastLog()).toEqual([app, expect.objectContaining({ branches: ["refs/heads/main"] })]));
     expect(screen.getByRole("button", { name: "Branches" }).textContent).toBe("main");
   });
 
@@ -1208,8 +1208,27 @@ describe("graph data helpers", () => {
   it("walks local branches only when remotes are hidden", () => {
     const branches = [branch("main"), branch("origin/main", { remote: true })];
     expect(logBranches({ branches: [], showRemotes: true }, branches)).toEqual([]);
-    expect(logBranches({ branches: [], showRemotes: false }, branches)).toEqual(["HEAD", "main"]);
+    expect(logBranches({ branches: [], showRemotes: false }, branches)).toEqual(["HEAD", "refs/heads/main"]);
     expect(logBranches({ branches: ["dev"], showRemotes: false }, branches)).toEqual(["dev"]);
+  });
+
+  it("filters by full refs, so a tag of the same name is not walked instead", () => {
+    // A local branch may be named like a remote one: git resolves the short name to the local one too.
+    const branches = [
+      branch("origin/x", { remote: true }),
+      branch("origin/x"),
+      branch("main"),
+      branch("origin/main", { remote: true }),
+    ];
+    const picked = ["main", "origin/main", "origin/x", "HEAD", "v1..main", "-topic/.*"];
+    expect(logBranches({ branches: picked, showRemotes: true }, branches)).toEqual([
+      "refs/heads/main",
+      "refs/remotes/origin/main",
+      "refs/heads/origin/x",
+      "HEAD",
+      "v1..main",
+      "-topic/.*",
+    ]);
   });
 
   it("matches message, author and hash prefix", () => {
