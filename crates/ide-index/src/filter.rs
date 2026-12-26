@@ -7,7 +7,8 @@
 //! (including project-model outputs and dependencies) are not walked at all.
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-use ignore::{IncrementalIgnore, WalkBuilder, WalkState};
+use ide_core::outer_rules::{IgnoreMatcher, hidden_repositories, on_one_path};
+use ignore::{WalkBuilder, WalkState};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -445,6 +446,9 @@ impl PathFilter {
         for root in self.roots() {
             let Some(mut builder) = self.walker(root) else { continue };
             builder.standard_filters(true).hidden(false).require_git(ide_core::ignored::inside_git_repo(root));
+            for repository in self.hidden_repositories(root, |_| true) {
+                builder.add(repository);
+            }
             let matches = &matches;
             builder.build_parallel().run(|| {
                 Box::new(move |entry| {
@@ -500,7 +504,7 @@ impl PathFilter {
         let mut found = Vec::new();
         for (root, dirs) in by_root {
             let excludes = self.excludes_of(root);
-            let fresh = Self::matcher(root);
+            let fresh = self.matcher(root, |folder| dirs.iter().any(|dir| dir.starts_with(folder)));
             for dir in dirs {
                 let Ok(entries) = std::fs::read_dir(dir) else { continue };
                 // A matcher keeps every ignore file it compiles, so each folder starts from an
@@ -513,9 +517,8 @@ impl PathFilter {
                         && !glob_excluded(excludes, root, &path)
                         && keep(&path)
                         && let Ok(meta) = entry.metadata()
-                        && let Ok(rel) = path.strip_prefix(root)
                     {
-                        let ignored = matcher.matched(rel, false).is_ignore();
+                        let ignored = matcher.ignores(&path, false);
                         found.push(Found { path, mtime: mtime_of(&meta), size: meta.len(), ignored });
                     }
                 }
@@ -526,20 +529,26 @@ impl PathFilter {
 
     /// Keep the matcher's root at the content root, even for a watcher scan
     /// starting inside an ignored folder, so ancestor rules still apply.
-    fn matcher(root: &Path) -> IncrementalIgnore {
-        WalkBuilder::new(root)
-            .hidden(false)
-            .require_git(ide_core::ignored::inside_git_repo(root))
-            .build_matchers()
-            .pop()
-            .expect("one content root")
+    /// Only folders that `wanted` accepts are looked into for repositories with rules of their own.
+    fn matcher(&self, root: &Path, wanted: impl Fn(&Path) -> bool) -> IgnoreMatcher {
+        let mut roots = vec![root.to_owned()];
+        roots.extend(self.hidden_repositories(root, wanted));
+        IgnoreMatcher::new(&roots)
+    }
+
+    /// The repositories in the content root `root` that only the ignore files above the project hide.
+    pub(crate) fn hidden_repositories(&self, root: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+        let project = if self.include_root && root.starts_with(&self.root) { &self.root } else { root };
+        hidden_repositories(project, root, |dir| {
+            wanted(dir) && !self.extra.iter().any(|extra| extra.path == dir) && !self.is_excluded(dir)
+        })
     }
 
     /// The files found, and whether every entry below `dir` was read.
     fn walk_to(&self, dir: &Path, max_depth: Option<usize>, cancel: &AtomicBool) -> (Vec<Found>, bool) {
         let Some(mut builder) = self.walker(dir) else { return (Vec::new(), true) };
         let Some((root, _)) = self.base_of(dir) else { return (Vec::new(), true) };
-        let matcher = Self::matcher(root);
+        let matcher = self.matcher(root, |folder| !cancel.load(Ordering::Relaxed) && on_one_path(folder, dir));
         let (tx, rx) = mpsc::channel::<Vec<Found>>();
         let incomplete = AtomicBool::new(false);
         builder.max_depth(max_depth).build_parallel().run(|| {
@@ -559,10 +568,8 @@ impl PathFilter {
                 if matches!(meta, Some(Err(_))) {
                     incomplete.store(true, Ordering::Relaxed);
                 }
-                if let Some(Ok(meta)) = meta
-                    && let Ok(rel) = entry.path().strip_prefix(root)
-                {
-                    let ignored = matcher.matched(rel, false).is_ignore();
+                if let Some(Ok(meta)) = meta {
+                    let ignored = matcher.ignores(entry.path(), false);
                     batch.items.push(Found {
                         path: entry.into_path(),
                         mtime: mtime_of(&meta),

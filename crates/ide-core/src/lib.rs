@@ -26,6 +26,7 @@ pub mod jsonc;
 pub mod maven_config;
 pub mod memory;
 pub mod network_path;
+pub mod outer_rules;
 pub mod output_encoding;
 pub mod output_rate;
 pub mod platform;

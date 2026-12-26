@@ -60,7 +60,7 @@ pub(crate) fn exact_text(path: &Path) -> String {
 /// External ignore/config inputs, including candidates that do not exist yet.
 /// These are outside the directory manifest (`.git` is skipped), so the full
 /// path set must match at warm start.
-pub(crate) fn external_ignore_candidates(root: &Path) -> Vec<std::path::PathBuf> {
+pub(crate) fn external_ignore_candidates(root: &Path, filter: &crate::filter::PathFilter) -> Vec<std::path::PathBuf> {
     let mut out = std::collections::BTreeSet::new();
     if let Some(git) = git_dir(root) {
         insert_git_inputs(&mut out, &git);
@@ -75,6 +75,14 @@ pub(crate) fn external_ignore_candidates(root: &Path) -> Vec<std::path::PathBuf>
         if let Some(git) = git_dir(dir) {
             insert_git_inputs(&mut out, &git);
         }
+    }
+    // The repositories that are indexed despite those files: a path that never exists in each tells
+    // a snapshot that took other folders for one, or an older one, which took none.
+    for repository in filter.hidden_repositories(root, |_| true) {
+        if let Some(git) = git_dir(&repository) {
+            insert_git_inputs(&mut out, &git);
+        }
+        out.insert(repository.join(".git/openidea-indexed"));
     }
     if let Some(path) = ignore::gitignore::gitconfig_excludes_path() {
         out.insert(path);
@@ -799,7 +807,7 @@ impl Store {
             snap.dir_counts.push(count);
         }
         let external: std::collections::BTreeSet<std::path::PathBuf> =
-            external_ignore_candidates(root).into_iter().collect();
+            external_ignore_candidates(root, filter).into_iter().collect();
         let mut candidates: std::collections::BTreeSet<std::path::PathBuf> =
             per_dir_ignore_candidates(root, &dir_list).into_iter().collect();
         candidates.extend(external.iter().cloned());

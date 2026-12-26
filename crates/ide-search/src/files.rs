@@ -46,11 +46,15 @@ pub fn scope_files(
             on_disk.push(path);
         }
     }
+    let read_parent_ignore_files = crate::engine::reads_parent_ignore_files(scope, &on_disk);
+    if read_parent_ignore_files {
+        crate::engine::add_hidden_repositories(&mut on_disk, (root, root), scope, mask, &[], cancel);
+    }
     let (tx, rx) = mpsc::channel::<Vec<ScopeFile>>();
     walk_files(
         &on_disk,
         true,
-        crate::engine::reads_parent_ignore_files(scope, &on_disk),
+        read_parent_ignore_files,
         &|path| mask.has_directory_exclusions() && mask.excludes_dir(&rel_path(root, path)),
         || {
             let keep = &keep;

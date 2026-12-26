@@ -52,6 +52,7 @@ mod nav_string_keys;
 #[cfg(windows)]
 mod network_images;
 mod open_project;
+mod outer_ignore;
 mod plugin_agent_limits;
 mod plugin_clipboard;
 mod plugin_code_semantics;

@@ -11,6 +11,7 @@ use crate::mcp::util::{INDEXING_PARTIAL_RESULT_REASON, MEDIUM_TIMEOUT};
 use crate::ops::fs::DirFilter;
 use crate::ops::search::SearchEvent;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use ide_core::outer_rules::{hidden_repositories, on_one_path};
 use ide_core::{CancellationToken, IdeError, IdeResult, Location, Range};
 use ide_search::{FileMask, FileMatches, SearchQuery, SearchScope, SearchSummary};
 use parking_lot::Mutex;
@@ -976,7 +977,7 @@ async fn file_search(call: Call) -> IdeResult<Output> {
                     excludes.push((base.clone(), FileMask::new(&[], &project.search_excludes_in(&base))?));
                 }
             }
-            let walk = Walk {
+            let mut walk = Walk {
                 root,
                 include_excluded,
                 dir_filters,
@@ -985,7 +986,10 @@ async fn file_search(call: Call) -> IdeResult<Output> {
                 scope,
                 cancel,
                 deadline: Instant::now() + MEDIUM_TIMEOUT,
+                separate: Vec::new(),
             };
+            let mut roots = roots;
+            walk.add_hidden_repositories(&mut roots, query_folder.as_deref());
             let roots = match query_folder {
                 Some(ref folder) => walk.narrow_roots(roots, folder, &content),
                 None => roots,
@@ -1035,6 +1039,8 @@ struct Walk {
     scope: PathScope,
     cancel: CancellationToken,
     deadline: Instant,
+    /// Walk roots in a repository that is one too.
+    separate: Vec<PathBuf>,
 }
 
 impl Walk {
@@ -1051,6 +1057,43 @@ impl Walk {
 
     fn mask_for(&self, base: &Path) -> Option<&FileMask> {
         self.excludes.iter().find(|(b, _)| b == base).map(|(_, m)| m)
+    }
+
+    /// Adds to `roots` (folder, content root) the repositories below them that the ignore files above
+    /// the project hide. `folder` is the only one asked for.
+    fn add_hidden_repositories(&mut self, roots: &mut Vec<(PathBuf, PathBuf)>, folder: Option<&Path>) {
+        if self.include_excluded {
+            return;
+        }
+        let mut hidden = Vec::new();
+        for (dir, base) in roots.iter() {
+            let project = if base.starts_with(&self.root) { &self.root } else { base };
+            let mask = self.mask_for(base);
+            let found = hidden_repositories(project, base, |path| {
+                let in_base = path.strip_prefix(base).unwrap_or(path).to_string_lossy().replace('\\', "/");
+                !self.cancel.is_cancelled()
+                    && Instant::now() < self.deadline
+                    && on_one_path(path, dir)
+                    && folder.is_none_or(|folder| on_one_path(path, folder))
+                    && !roots.iter().any(|(root, _)| root != dir && root == path && root.starts_with(dir))
+                    && !self.filter_for(path).is_some_and(|f| f.is_excluded(path))
+                    && mask.is_none_or(|m| m.matches(&in_base) && !m.excludes_dir(&in_base))
+            });
+            // This walk enters a few that Find in Files doesn't.
+            hidden.extend(
+                found
+                    .into_iter()
+                    .filter(|r| r.starts_with(dir) && r != dir && self.resolve_narrowed_dir(dir, r, base).is_none())
+                    .map(|r| (r, base.clone())),
+            );
+        }
+        self.separate = roots
+            .iter()
+            .map(|(dir, _)| dir)
+            .filter(|dir| hidden.iter().any(|(r, _)| dir.starts_with(r)))
+            .cloned()
+            .collect();
+        roots.extend(hidden);
     }
 
     /// Narrows initial walk roots using the literal directory prefix of `q`, verifying every
@@ -1169,7 +1212,7 @@ impl Walk {
             }
             let path = entry.path();
             if is_dir {
-                if filter.is_some_and(|f| f.is_ignored_or_excluded(&path, true)) {
+                if filter.is_some_and(|f| f.is_ignored_or_excluded(&path, true)) || self.separate.contains(&path) {
                     continue;
                 }
                 let Ok(in_base) = path.strip_prefix(base) else { continue };

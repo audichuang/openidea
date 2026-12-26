@@ -11,8 +11,9 @@ use crate::{
 };
 use grep_regex::RegexMatcher;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
+use ide_core::outer_rules::{IgnoreMatcher, hidden_repositories, on_one_path};
 use ide_core::{CancellationToken, IdeError, IdeResult};
-use ignore::{IncrementalIgnore, WalkBuilder, WalkState};
+use ignore::{WalkBuilder, WalkState};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -181,6 +182,11 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
 
     if !ctx.ctl.should_stop() {
         let read_parent_ignore_files = reads_parent_ignore_files(req.scope, &on_disk);
+        let nested_roots = req.priority.as_ref().map_or(&[][..], |priority| priority.nested_roots);
+        if req.ignore_rules && read_parent_ignore_files {
+            let project = req.priority.as_ref().and_then(|priority| priority.project_root).unwrap_or(req.root);
+            add_hidden_repositories(&mut on_disk, (project, req.root), req.scope, ctx.mask, nested_roots, req.cancel);
+        }
         let priority = (!matches!(req.scope, SearchScope::Files { .. })).then_some(req.priority).flatten();
         let mut visited = VisitedSet::new(ctx.root);
         let scope_root = on_disk.first().filter(|r| r.file_name() != Some(OsStr::new(".git")));
@@ -189,7 +195,7 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
             .filter(|p| !p.open_files.is_empty() || !p.indexed_priority_files.is_empty())
             .and(scope_root)
             .filter(|_| req.ignore_rules)
-            .map(|root| build_ignore_matcher(root, read_parent_ignore_files));
+            .map(|_| build_ignore_matcher(&on_disk, read_parent_ignore_files));
 
         // Wave 0: open editor buffers within the scope (already in memory).
         if let Some(priority) = &priority
@@ -287,11 +293,19 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
             let deferred_bytes = AtomicUsize::new(0);
             let deferred_overflowed = AtomicBool::new(false);
             let visited = &visited;
+            // A content root in a repository added above is searched on its own.
+            let is_nested_root = |path: &Path| {
+                nested_roots.iter().any(|nested| nested == path)
+                    && on_disk[1..].iter().any(|repository| path.starts_with(repository))
+            };
             walk_files(
                 &on_disk,
                 req.ignore_rules,
                 read_parent_ignore_files,
-                &|path| ctx.mask.has_directory_exclusions() && ctx.mask.excludes_dir(&rel_path(ctx.root, path)),
+                &|path| {
+                    ctx.mask.has_directory_exclusions() && ctx.mask.excludes_dir(&rel_path(ctx.root, path))
+                        || is_nested_root(path)
+                },
                 || {
                     let mut searcher = searcher_builder.build();
                     let matcher = matcher.clone();
@@ -349,7 +363,10 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
                         &on_disk,
                         req.ignore_rules,
                         read_parent_ignore_files,
-                        &|path| ctx.mask.has_directory_exclusions() && ctx.mask.excludes_dir(&rel_path(ctx.root, path)),
+                        &|path| {
+                            ctx.mask.has_directory_exclusions() && ctx.mask.excludes_dir(&rel_path(ctx.root, path))
+                                || is_nested_root(path)
+                        },
                         || {
                             let mut searcher = searcher_builder.build();
                             let matcher = matcher.clone();
@@ -433,6 +450,30 @@ pub(crate) fn text_matches(
 /// of it, minding only the ignore files inside it; any other folder keeps the project's rules.
 pub(crate) fn reads_parent_ignore_files(scope: &SearchScope, roots: &[PathBuf]) -> bool {
     !(matches!(scope, SearchScope::Directory { .. }) && roots.iter().any(|root| ignored_by_ancestors(root)))
+}
+
+/// Adds to `roots`, the walk roots of `scope`, the repositories below them that the ignore files above
+/// `project` hide, a project or a content root in it (`root`), except in `nested_roots`.
+pub(crate) fn add_hidden_repositories(
+    roots: &mut Vec<PathBuf>,
+    (project, root): (&Path, &Path),
+    scope: &SearchScope,
+    mask: &FileMask,
+    nested_roots: &[PathBuf],
+    cancel: &CancellationToken,
+) {
+    let [start] = roots.as_slice() else { return };
+    if matches!(scope, SearchScope::Files { .. }) {
+        return;
+    }
+    let hidden = hidden_repositories(project, root, |dir| {
+        !cancel.is_cancelled()
+            && on_one_path(dir, start)
+            && !nested_roots.iter().any(|nested| nested == dir)
+            && !(mask.has_directory_exclusions() && mask.excludes_dir(&rel_path(root, dir)))
+    });
+    let below: Vec<PathBuf> = hidden.into_iter().filter(|dir| dir.starts_with(start) && dir != start).collect();
+    roots.extend(below);
 }
 
 /// Whether the ignore files above `dir` exclude it: listing its parent with them leaves it out.
@@ -557,31 +598,32 @@ impl<'a> VisitedSet<'a> {
     }
 }
 
-/// Builds a reusable [`IncrementalIgnore`] matcher configured identically to [`walk_files`].
-fn build_ignore_matcher(scope_root: &Path, read_parent_ignore_files: bool) -> IncrementalIgnore {
-    WalkBuilder::new(scope_root)
-        .hidden(false)
+/// Builds a reusable [`IgnoreMatcher`] configured identically to [`walk_files`].
+fn build_ignore_matcher(roots: &[PathBuf], read_parent_ignore_files: bool) -> IgnoreMatcher {
+    let mut walk = WalkBuilder::new(&roots[0]);
+    for root in &roots[1..] {
+        walk.add(root);
+    }
+    walk.hidden(false)
         .ignore(true)
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
         .parents(read_parent_ignore_files)
-        .require_git(ide_core::ignored::inside_git_repo(scope_root))
-        .build_matchers()
-        .pop()
-        .expect("one scope root")
+        .require_git(ide_core::ignored::inside_git_repo(&roots[0]));
+    IgnoreMatcher::of(&walk, roots)
 }
 
 /// Validates ancestor directories of Wave 0 / Wave 1 paths against symlinked folders and ignore
-/// rules, reusing one [`IncrementalIgnore`] matcher and caching each unique directory once.
+/// rules, reusing one [`IgnoreMatcher`] and caching each unique directory once.
 struct DirValidator<'a> {
     scope_root: &'a Path,
-    matcher: Option<IncrementalIgnore>,
+    matcher: Option<IgnoreMatcher>,
     cache: HashMap<PathBuf, bool>,
 }
 
 impl<'a> DirValidator<'a> {
-    fn new(scope_root: &'a Path, matcher: Option<IncrementalIgnore>) -> Self {
+    fn new(scope_root: &'a Path, matcher: Option<IgnoreMatcher>) -> Self {
         Self { scope_root, matcher, cache: HashMap::new() }
     }
 
@@ -594,16 +636,18 @@ impl<'a> DirValidator<'a> {
         if let Some(&allowed) = self.cache.get(rel_dir) {
             return allowed;
         }
-        let parent_ok = rel_dir.parent().is_none_or(|p| self.dir_allowed(p));
+        let full = self.scope_root.join(rel_dir);
+        // A walk root of its own: a repository whose folder may be ignored.
+        let is_walk_root = self.matcher.as_ref().is_some_and(|matcher| matcher.is_root(&full));
+        let parent_ok = is_walk_root || rel_dir.parent().is_none_or(|p| self.dir_allowed(p));
         let allowed = if !parent_ok {
             false
         } else {
-            let full = self.scope_root.join(rel_dir);
             let is_real_dir = std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_dir());
             if !is_real_dir {
                 false
             } else if let Some(matcher) = &mut self.matcher {
-                !matcher.matched(rel_dir, true).is_ignore()
+                !matcher.ignores(&full, true)
             } else {
                 true
             }
@@ -634,7 +678,7 @@ impl Drop for DeferGuard<'_> {
 fn search_wave1_parallel(
     ctx: &Ctx<'_>,
     scope_root: &Path,
-    base_matcher: Option<&IncrementalIgnore>,
+    base_matcher: Option<&IgnoreMatcher>,
     items: &[(Cow<'_, Path>, PathBuf, String)],
     matcher: &RegexMatcher,
     searcher_builder: &SearcherBuilder,

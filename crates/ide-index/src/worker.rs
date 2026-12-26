@@ -577,7 +577,7 @@ impl Shared {
         if changed.gone.contains("") || too_many_to_relist(changed.stale.len() + changed.gone.len(), states.len()) {
             return Err("directory changed");
         }
-        let external = crate::store::external_ignore_candidates(root);
+        let external = crate::store::external_ignore_candidates(root, &self.filter());
         let saved_external: Vec<&str> = (0..snapshot.ignore_len())
             .filter(|&i| snapshot.ignore_external(i))
             .map(|i| snapshot.ignore_path(i))
