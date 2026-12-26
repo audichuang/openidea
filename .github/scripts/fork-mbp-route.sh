@@ -52,7 +52,7 @@ if [ $want = 1 ]; then [ $DRY = 1 ] || rm -f "$STATE/away-ticks"; exit 0; fi
 # (one at a time), and one bad probe must not cancel anything, so act only after 5 away ticks in a row
 # (15 min). Only the newest Fork CI run of its branch is cancelled, and its cancelled jobs are rerun on
 # hosted runners on a later tick: a release run is only logged (a rerun candidate is not reused by a tag,
-# and a tag run is never cancelled by hand), and rerunning a superseded run would cancel the newest one.
+# and a release run stuck here is handled by hand, FORK.md Merge gate), and rerunning a superseded run would cancel the newest one.
 ticks=$(( $(cat "$STATE/away-ticks" 2>/dev/null || echo 0) + 1 ))
 [ $DRY = 1 ] || echo "$ticks" > "$STATE/away-ticks"
 for f in "$STATE"/cancelled-*; do

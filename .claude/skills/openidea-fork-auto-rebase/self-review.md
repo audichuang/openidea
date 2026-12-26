@@ -133,7 +133,7 @@
      - 現象與「已知問題總表」寫進 self-reviewed 留言、release notes 的「已知問題」和第 7 步的細節，docs PR 的編號補進第 7 步細節。
      - 不算剩下的 finding，不擋，也不用為它再審一輪。
 
-   - **上游功能的 finding**（使用者 2026-12-15 決定）：任何一輪都用測試、腳本或實機在純 NB 嘗試重現，查是不是 fork 程式、衝突解法、拿掉或漏搬 fork 防護造成的。歸因不明時，只有資料遺失在 NT 重現才當作 fork 造成。安全問題（不論誰造成、是否早就存在）不進總表、release notes 或公開的 PR 留言，細節只寫進 `~/Project/openidea/.agent-work/upstream-steward/security-vNEW-$RUN.md`（私下報告）；PR 留言（含對帳、self-reviewed、needs-human）只寫「安全類 N 項，見私下報告」，要交人時 needs-human 照留。上游的走上游 private advisory，fork 造成的照樣要修。由上往下取第一個符合的：
+   - **上游功能的 finding**（使用者 2026-12-15 決定）：任何一輪都用測試、腳本或實機在純 NB 嘗試重現，查是不是 fork 程式、衝突解法、拿掉或漏搬 fork 防護造成的。歸因不明時，只有資料遺失在 NT 重現才當作 fork 造成。安全問題（不論誰造成、是否早就存在）不進總表、release notes 或公開的 PR 留言，細節只寫進 `~/Project/openidea/.agent-work/security-advisories/rebase-vNEW-$RUN.md`（私下報告）；PR 留言（含對帳、self-reviewed、needs-human）只寫「安全類 N 項，見私下報告 `rebase-vNEW-$RUN.md`」，要交人時 needs-human 照留。上游的只在私下報告寫 advisory 草稿，要不要送由使用者決定，run 不送；fork 造成的照樣要修，commit message 不寫成因與利用方式。由上往下取第一個符合的：
      - fork 造成的 → 照「其餘 finding」修或交人，防護照「輪中的修正」補回。
      - 上游問題影響 FORK.md「Reserved for the user」（ClipCode 格式、更新鏈等）或弄壞 fork 功能 → 即使第 1 點沒命中檔案也交人（只影響視窗 chrome 照第 3c 步）。上游只是換了做法、fork 功能還在的不算弄壞，看下一條。
      - 上游換掉 OT 上的行為、只是做法不同 → 照上游，fork 的舊版本與它的測試一起拿掉（2026-11-29 的 standing decision）。兩個例外：上游版沒有、在上游版上又重現得到它擋的問題的防護，照第 1 步第 3 點搬；換掉的入口讓 fork 功能（ClipCode、Git Graph、視窗 Tab、更新器或 FORK.md 標為 the user's call 的客製化）消失的是回歸，照上一條交人。

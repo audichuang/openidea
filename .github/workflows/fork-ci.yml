@@ -24,6 +24,9 @@ on:
       windows: { description: "Windows Rust: tests and clippy", type: boolean, default: true }
       frontend: { description: "Frontend static checks and tests", type: boolean, default: true }
       e2e: { description: "E2E", type: boolean, default: true }
+      # Why: a rerun reads FORK_MACOS_RUNNER again, so it cannot leave the MacBook Pro while that is at home.
+      hosted:
+        { description: "macOS on a hosted runner even while the MacBook Pro is at home", type: boolean, default: false }
   # Why: the target cache key rolls over each ISO week; this builds the new week's caches on develop
   # before the first PR of the week would have to build cold.
   schedule:
@@ -267,7 +270,7 @@ jobs:
     # FORK_MACOS_RUNNER (a JSON label list) sends the macOS job to the self-hosted MacBook Pro runner
     # while it is at home; the Mac mini's router sets it (FORK.md Merge gate). A rerun reads it again.
     # Never for a PR from another repo (upstream ci.yml's guard): the runner has the MacBook Pro user's own rights.
-    runs-on: ${{ matrix.os == 'macos-latest' && vars.FORK_MACOS_RUNNER && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORK_MACOS_RUNNER) || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && !inputs.hosted && vars.FORK_MACOS_RUNNER && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORK_MACOS_RUNNER) || matrix.os }}
     # actions:write lets the develop run delete the target caches its save supersedes.
     permissions:
       contents: read

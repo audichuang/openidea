@@ -31,7 +31,7 @@ description: Unattended pipeline that rebases the OpenIDEA fork's develop onto t
 變數：
 
 - `SKILL_DIR`＝本檔所在目錄。
-- `MAIN`＝Orca 為這次 run 開的 worktree（開頭 `pwd -P` 記下）。
+- `MAIN`＝這次 run 專用的 worktree（開頭 `pwd -P` 記下）。使用者在主 checkout 或別的工作 worktree 裡要求跑時，先 `git fetch fork develop`，再 `git worktree add --detach ~/Project/openidea-wt/auto-openidea-fork-rebase-run-<RUN> fork/develop`，之後都在那裡做。
 - `RUN`＝`date -u +%Y%m%dT%H%M%SZ`，開頭記一次。暫時 worktree 一律叫 `../ar-$RUN-<名字>`。
 - `vNEW`、`vOLD`、`OLD_DEVELOP`、`PR` 在第 0 步定義，`UPSTREAM_BASE`、`FOLDED` 在第 1 步。
 
@@ -50,7 +50,11 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
 - vNEW＝`gh api repos/l0ng-ai/openidea/releases/latest --jq .tag_name`（須符合 `^v[0-9]+\.[0-9]+\.[0-9]+$`）。
 - vOLD＝`git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-fork*' fork/develop`。vNEW 比它新、但 `git ls-remote --tags fork "refs/tags/vNEW-fork.*"` 已有東西時，vOLD＝vNEW（和 precheck 相同）：旁支 release 的 tag 不在 develop 的歷史上，`git describe` 找不到它。
 - 鎖用 `git ls-remote fork 'refs/heads/rebase/*'` 判斷。
-- 使用者要求跑或續跑時（排程，以及管理員 bot 在 precheck 放行後開的 run 都不算），先跑一次 `"$SKILL_DIR/scripts/precheck.sh"`。有 `rebase/*` 鎖而結束碼不是 0（`in flight`、`waiting for the user`、`release held`，或查詢失敗的 `… skipped`）就停，不動鎖，回報那一行。只有兩個例外：鎖是這個 session 自己上的，就接著原本的步驟做，不重跑 precheck；印的是 `in flight` 而使用者確認前一輪已經死了，就照下面的清單往下做。`waiting for the user` 與 `release held` 沒有例外，要等核可。
+- 每次 run（排程、管理員 bot、使用者要求跑或續跑都一樣）在做下面的判斷前先跑一次 `"$SKILL_DIR/scripts/precheck.sh"`：bot 在核可後會直接啟動，不一定經過它。有 `rebase/*` 鎖時照結束碼與它印的最後一行：
+  - 印 `in flight` 或 `stale lock`，而鎖的 tip 就是這個 session 最後推上去的 sha：接著原本的步驟做，不走下面的清單。
+  - 印 `in flight` 而使用者確認前一輪已經死了：照下面的清單往下做。
+  - 其他結束碼不是 0 的（別人的 `in flight`、`waiting for the user`、`release held`、查詢失敗的 `… skipped`、`precheck failed`）：停，不動鎖，回報那一行。`waiting for the user` 與 `release held` 沒有例外，鎖是自己上的也要等核可。
+  - 其他結束碼是 0 的：照下面的清單往下做。
 
 ### 有 `rebase/vX`：由上往下，做第一個符合的
 
@@ -78,7 +82,7 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
    - `rebase/vX` 的 tip 不在 `fork/develop` 或 `fork/backup/*` 上就先 `git push fork "fork/rebase/vX:refs/heads/backup/rebase-vX-$RUN"`。
    - PR 留言說明原因後 `gh pr close`，刪 fork 的 `rebase/vX` 與 `ci-base/vX`。
    - 重新判斷：vNEW == vOLD 就結束、不推通知；否則 NEW。
-5. **鎖過期**：其他（前一次 run 死了）→ 同樣先備份不在 develop／backup 上的 tip、關 PR（有的話）、刪兩條分支，當 NEW 從頭來。不續跑半途的 rebase：從頭重來比較可靠。
+5. **鎖過期**：其他（precheck 印 `stale lock`，或使用者確認前一次 run 死了）→ 同樣先備份不在 develop／backup 上的 tip、關 PR（有的話）、刪兩條分支，再照下面「沒有 `rebase/*`」重新判斷是結束、RELEASE 還是 NEW（develop 可能已經移動過）。main 基底的鎖收掉後就停，寫進第 7 步通知，要不要重來由使用者決定。不續跑半途的 rebase：從頭重來比較可靠。
 
 main 基底的鎖（`vX.Y.Z-main-<9 碼>`）走 develop-moved 或 approved 時：第 6 步只有 tag 名與 N 用 `vX.Y.Z`（去掉 `-main-…`），其他用到 vNEW 當 git ref 的地方（第 3d 步盤點的 `git log vNEW..HEAD` 等）都用 `fork/ci-base/vX`，否則上游 commit 會被列成 fork 的改動。notes 第一行寫「基於上游 main `<9 碼>`（版本 vX.Y.Z）」。
 
@@ -261,13 +265,13 @@ mkdir -p "$MAIN/.rebase-review" && git show fork/develop:.github/scripts/fork-ci
 ```
 
 - 輸出導到檔案、直接讀結束碼，不接 `| tail`（結束碼會變成 tail 的 0，rejected 被讀成過）。
-- 等法：上面那個 `gh-wait run <id> -t 50` 結束或逾時（結束碼 2）後跑一次腳本。印 `still running: …` 就再掛 `gh-wait run <id> -t 20` 後重查，不寫迴圈。印 `did not run: Clippy (macOS) step` 是 run 已結束而 macOS job 沒拿到 runner，照下面 runner 容量那條重跑。
+- 等法：上面那個 `gh-wait run <id> -t 50` 結束或逾時（結束碼 2）後跑一次腳本。印 `still running: …` 就再掛 `gh-wait run <id> -R audichuang/openidea -t 20 --all` 後重查，不寫迴圈（不加 `--all`，不擋發版的 E2E 或 macOS 測試一紅它就結束，等不到必過的 job）。印 `did not run: Clippy (macOS) step` 是 run 已結束而 macOS job 沒拿到 runner，照下面 runner 容量那條重跑。
 - 必過的 job 紅了而整輪還在跑：`gh run rerun --failed` 要等整輪結束，不陪 macOS 等，先 `gh run cancel <id> -R audichuang/openidea`，run 變成 completed 再照下面的規則重跑或看上游對照（重跑會帶著被取消的 macOS 與 E2E 一起跑）。
 - macOS 的 Rust tests 與 E2E 不擋移動與發版。它們的紅照樣讀、寫進候選表，照下面同一套規則處理（含冷編逾時不重跑），但重跑等第 6 步的 tag run 發布之後才做。fork 造成的就開 issue、用下一個 `fork.N` 修；發版後才出的結果照第 6 步第 5 點。
 
 **紅了怎麼辦**：整輪的結果看 `Fork CI passed` 這個 job（PR 合併等哪些 job 見 FORK.md Merge gate）。先認這三種：
 
-- Linux Rust job 停在 `Bindings are up to date`：第 1 步第 4 點產生的 bindings 和 CI 不一致，重新產生、推上 `rebase/vNEW`（修正 commit，模式變 MANUAL）。
+- Linux Rust job 停在 `Bindings and command snapshot are up to date`：第 1 步第 4 點產生的 `src/bindings.ts` 或 `src-tauri/tests/commands.snap` 和 CI 不一致，重新產生、推上 `rebase/vNEW`（修正 commit，模式變 MANUAL）。
 - `Upstream ci.yml unchanged`：上游改了 `ci.yml`，照 FORK.md 把改動移植進 `fork-ci.yml` 並更新 pin（只更新 pin 的仍是 MECHANICAL，見第 1 步第 5 點；有移植的是修正 commit，模式變 MANUAL）。
 - `Plugins (SDK, fixtures)` 紅在 `STALE`：先照第 1 步第 4 點判定，上游自己沒重建的，重建的 commit 不算修正 commit。
 
@@ -275,7 +279,7 @@ mkdir -p "$MAIN/.rebase-review" && git show fork/develop:.github/scripts/fork-ci
 
 1. 冷編（`target cache: no key; cold build` 等）撞到 `timeout-minutes` 被取消（`exceeded the maximum execution time`）→ **不重跑**，同一個 workflow 會再撞上限；照 FORK.md Merge gate 調高上限、看新 commit。
 2. 零個 step 且有 `The job was not acquired by Runner` → 容量問題，`gh run rerun <id> --failed` 到拿到 runner，最多 3 小時。不算第 5 項的一次。
-3. runner 失聯（lost communication）或 `openidea-mbp` 上測試連紅兩次 → 先在 hosted 重跑一次再比上游；只有本機紅就開 issue，另用一般 PR 加進 self-hosted 排除。不算第 5 項的一次。
+3. runner 失聯（lost communication）或 `openidea-mbp` 上測試連紅兩次 → 先在 hosted 跑一次再比上游（MacBook Pro 在家時 rerun 會落回同一台，照 FORK.md「The self-hosted macOS runner」用 `-f hosted=true` dispatch）；只有本機紅就開 issue，另用一般 PR 加進 self-hosted 排除。不算第 5 項的一次。
 4. Rust 測試與 E2E 已在 job 內重試一次，同一測試連紅兩次 → 直接比上游。
 5. 其他紅（Frontend tests 沒有重試、開跑後才被取消、GitHub API 5xx、非冷編逾時、編譯或 setup 步驟紅）→ `gh run rerun <id> --failed` 一次，再紅就比上游。
 
@@ -356,7 +360,7 @@ gh run list -R audichuang/openidea --workflow fork-release.yml --branch rebase/v
 
 - 取 `headSha` 等於 HEAD、`createdAt` 在 dispatch 之後的 run id，記進細節（dispatch 選的是遠端分支當時的 tip，先確認 `git rev-parse fork/rebase/vNEW` 等於 HEAD）。
 - 之後 HEAD 有變：先 `gh run cancel <舊候選 id> -R audichuang/openidea`（推 `rebase/vNEW` 不會觸發 fork-release，舊候選不會自己停），再對新 HEAD dispatch。
-- 候選卡住或 gh-wait 結束碼 2 照第 6 步第 4 點；失敗只重跑目前 HEAD 那個一次（`gh run rerun <id> --failed`，冷編逾時不重跑）。失敗或重跑過都不擋移動，tag 不重用重跑的候選。
+- 候選卡住或 gh-wait 結束碼 2 照第 6 步第 4 點；失敗不用 `gh run rerun`（tag 只重用首次 attempt）：非程式原因的，對目前 HEAD 重新 dispatch 一次（冷編逾時不重做）。失敗不擋移動，沒有可用候選時 tag 自己建。
 - 候選只建置、存成 workflow artifact，不建 Release、不動 cask。
 
 ## 4. 移動 develop
@@ -473,11 +477,11 @@ git push --force-with-lease=develop:OLD_DEVELOP fork HEAD:develop
    - **停在 publish 前的重查**（`Recheck the Fork CI evidence and main`）：看那一步印出的每個 run 與原因：證據 run 跑完前就有的紅、證據不見了，或 main 已不是這個 sha（推 tag 之後 develop push 的紅不會擋到這裡）。照第 3 點處理，不靠重跑 develop run 等它轉綠。
    - 只靠改程式才能修的失敗不在這裡修，通知裡寫原因。
 5. 發版成功 → PR 留言結果後關閉，刪 `rebase/vNEW` 與 `ci-base/vNEW`。接著先做第 6 點與第 7 步的 Bark，再回來等：使用者等的是版本，不是剩下的 CI。
-   - 要等的是這個 SHA 還沒跑完的 Fork CI：`rebase/vNEW` 那個 run 剩下的 macOS Rust tests 與 E2E（刪分支不會停掉它），以及 develop push 的 run（`gh run list -R audichuang/openidea --workflow fork-ci.yml --branch develop --event push --commit <sha> --json databaseId` 取 id），各掛一個 `gh-wait run <id> -R audichuang/openidea`。
+   - 要等的是這個 SHA 還沒跑完的 Fork CI：`rebase/vNEW` 那個 run 剩下的 macOS Rust tests 與 E2E（刪分支不會停掉它），以及 develop push 的 run（`gh run list -R audichuang/openidea --workflow fork-ci.yml --branch develop --event push --commit <sha> --json databaseId` 取 id），各掛一個 `gh-wait run <id> -R audichuang/openidea --all`。
    - develop push 的 run 結束後照第 7 步「Actions 快取預算」那條查它一次：查到而第 7 步的 Bark 沒寫，就另推一則（標題「OpenIDEA fork Actions 快取預算用完」）。
    - 紅了照第 3 步處理。重跑 develop 前排除冷編撞上限，並確認 `git ls-remote fork refs/heads/develop` 仍是該 run 的 `headSha`；已前進就看新 run，重跑舊的會擋住新的。`Alert on red develop` 只在 develop push 失敗且不全是取消時開或更新 `Fork CI failures on develop`，不 @ 使用者。
    - 確認是真紅就在追蹤 issue 寫原因與修法，再推一則 Bark（標題「OpenIDEA fork vNEW-fork.N 發版後 CI 有 N 個紅」，一行原因、一行 issue 連結），不撤版；都綠就不再推，結果補進 PR 留言。
-6. 再跑 `"$SKILL_DIR/scripts/mark-releases-done.sh" vNEW`：把使用者 GitHub 收件匣裡 vNEW（含）以前的 l0ng-ai/openidea release 通知標成 Done，使用者看收件匣沒有上游 release 就知道 fork 已跟上。失敗（結束碼非 0）不擋收尾，寫進第 7 步通知。
+6. 再跑 `"$SKILL_DIR/scripts/mark-releases-done.sh" vNEW`（main 基底傳去掉 `-main-…` 的 `vX.Y.Z`，腳本不收別的格式）：把使用者 GitHub 收件匣裡 vNEW（含）以前的 l0ng-ai/openidea release 通知標成 Done，使用者看收件匣沒有上游 release 就知道 fork 已跟上。失敗（結束碼非 0）不擋收尾，寫進第 7 步通知。
 
 ## 7. Bark 通知（有做事就推）
 
@@ -485,7 +489,7 @@ git push --force-with-lease=develop:OLD_DEVELOP fork HEAD:develop
 
 - 整張已解決才留一句中文證據（commit、PR 或 run ID）關票；第 3d 步移除的防護等發版成功才關追蹤票。部分解決的寫明剩餘項目。
 - 發版收鎖後，本輪負責人從最新 `fork/develop` 開一般 PR 移除第 3 步列出的 CI 排除，原平台通過、合併後才算解決。
-- 疑似安全問題只記私下報告。
+- 疑似安全問題只記私下報告（第 3b 步第 5 點），細節只附它的路徑與項數；有上游的安全問題時，Bark 第 2 行寫「安全類 N 項，要不要送上游 advisory 等你決定」，不寫內容。
 
 任何結局都先把第 3d 步的候選表寫完（放棄 rebase、交人也一樣）。
 
