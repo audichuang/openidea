@@ -144,9 +144,8 @@ describe("drop menu", () => {
     expect(bridge.rebaseCurrentOnto).toHaveBeenLastCalledWith("feature", REPO, "refs/heads/feature");
     await runLabel(drop({ kind: "remote", name: "origin/x" }), "Merge 'origin/x' into 'main'");
     expect(bridge.mergeIntoCurrent).toHaveBeenLastCalledWith("origin/x", REPO, "refs/remotes/origin/x");
-    // git takes the tag by its short name, and names it so in the merge message.
     await runLabel(drop({ kind: "tag", name: "feature" }), "Merge 'feature' into 'main'");
-    expect(bridge.mergeIntoCurrent).toHaveBeenLastCalledWith("feature", REPO, "feature");
+    expect(bridge.mergeIntoCurrent).toHaveBeenLastCalledWith("feature", REPO, "refs/tags/feature");
   });
 
   it("takes the branch the label was dragged from when a local one is named like a remote one", async () => {

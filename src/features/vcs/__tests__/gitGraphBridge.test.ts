@@ -13,6 +13,8 @@ const history = {
   upstream: null as string[] | null,
   gate: null as Promise<void> | null,
   asked: [] as string[],
+  /** The current branch as git answers it, not the store. */
+  branch: "main" as string | null,
   /** The rev whose query fails. */
   fails: null as string | null,
 };
@@ -44,7 +46,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       vcsBranchInfo: () =>
         Promise.resolve({
           status: "ok",
-          data: { head: "main", headCommit: "a", upstream: null, ahead: 0, behind: 0, operation: null },
+          data: { head: history.branch, headCommit: "a", upstream: null, ahead: 0, behind: 0, operation: null },
         }),
       vcsMerge: (repo: string, ref: string) => gitCall("merge", repo, ref, { kind: "done" }),
       vcsRebase: (repo: string, ref: string) => gitCall("rebase", repo, ref, null),
@@ -146,7 +148,7 @@ const disabledOf = (items: MenuItem[], id: string) => {
 let dispose: () => void;
 
 beforeEach(() => {
-  Object.assign(history, { head: [], upstream: null, gate: null, asked: [], fails: null });
+  Object.assign(history, { head: [], upstream: null, gate: null, asked: [], fails: null, branch: "main" });
   backend.roots = [{ root: REPO, operation: null }];
   dispose = activate();
   useVcs.setState({
@@ -373,15 +375,18 @@ describe("git graph bridge", () => {
     it("stays disabled for several commits and on a detached HEAD", async () => {
       history.head = [local.id, pushed.id];
       expect(await enabled(local, [local, pushed])).toBe(false);
-      useVcs.setState({ heads: { [REPO]: { head: null, headCommit: "a" } } });
+      history.branch = null;
       expect(await enabled(local)).toBe(false);
+    });
+
+    it("is enabled right after a checkout in a terminal, before the store knows the branch", async () => {
+      history.head = [local.id];
+      useVcs.setState({ heads: { [REPO]: { head: null, headCommit: "a" } } });
+      expect(await enabled(local)).toBe(true);
     });
 
     it("asks the commit's own repository", async () => {
       history.head = [local.id];
-      useVcs.setState({
-        heads: { [REPO]: { head: null, headCommit: "a" }, "/other": { head: "dev", headCommit: "b" } },
-      });
       expect(await enabled({ ...local, repo: "/other" })).toBe(true);
       expect(new Set(history.asked)).toEqual(new Set(["/other"]));
     });

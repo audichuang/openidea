@@ -56,14 +56,19 @@ export function withoutLogNavigation(items: MenuItem[]): MenuItem[] {
 }
 
 /**
- * Enables `push` ("Push All up to Here…") once git answers that `commit` is on HEAD and not on its
+ * Enables `push` ("Push All up to Here…") once git answers that `commit` is on the current branch and not on its
  * upstream, in the open menu too: on a long history the answer takes a while, and the menu does not
  * wait for it. Without an upstream `@{u}` has no merge base, so any commit of HEAD can be pushed.
  */
 async function enablePush(push: MenuItem & { kind: "action" }, commit: GraphCommit) {
   const isOn = async (rev: string) => (await call(commands.vcsMergeBase(commit.repo, commit.id, rev))) === commit.id;
-  const [onHead, onUpstream] = await Promise.all([isOn("HEAD"), isOn("@{u}")]);
-  if (!onHead || onUpstream) return;
+  const [info, onHead, onUpstream] = await Promise.all([
+    // Not the store's head: right after a checkout in a terminal that is still the old one.
+    call(commands.vcsBranchInfo(commit.repo)),
+    isOn("HEAD"),
+    isOn("@{u}"),
+  ]);
+  if (!info.head || !onHead || onUpstream) return;
   push.disabled = false;
   useContextMenuStore.setState((s) =>
     s.menu?.items.includes(push) ? { menu: { ...s.menu, items: [...s.menu.items] } } : s,
@@ -158,7 +163,7 @@ export function createGitGraphBridge(): GitGraphBridge {
       if (push?.kind === "action" && !push.disabled) {
         push.disabled = true;
         // Left disabled when git cannot tell.
-        if (useVcs.getState().heads[commit.repo]?.head) void enablePush(push, commit).catch(() => {});
+        void enablePush(push, commit).catch(() => {});
       }
       return items;
     },

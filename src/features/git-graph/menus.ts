@@ -238,9 +238,9 @@ export function dropMenu(
   }
   if (!onHead || !current) return [];
   // As for a label's own menu, the commit tells which branch it is; one that has moved since is taken where it was
-  // dragged from. A tag's short name already means the tag, also when a branch shares it.
+  // dragged from.
   const branch = branches.find((b) => b.name === ref.name && b.commit === item.at);
-  const rev = ref.kind === "tag" ? ref.name : branch ? branchRef(branch.name, branch.remote) : item.at;
+  const rev = ref.kind === "tag" ? `refs/tags/${ref.name}` : branch ? branchRef(branch.name, branch.remote) : item.at;
   return [
     { label: tx`Merge '${ref.name}' into '${current}'`, run: () => void bridge.mergeIntoCurrent(ref.name, repo, rev) },
     {
