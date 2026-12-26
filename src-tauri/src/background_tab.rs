@@ -114,6 +114,7 @@ impl Drop for Picture {
     fn drop(&mut self) {
         if let Some(cover) = self.cover.take() {
             cover.removeFromSuperview();
+            tracing::info!("probe: cover off");
         }
     }
 }
@@ -174,13 +175,20 @@ fn in_background(window: &NSWindow) -> bool {
 
 /// Frees the layers of `window` if its group shows another tab and keeps doing so.
 pub fn schedule(window: &WebviewWindow) {
+    let after = std::fs::read_to_string("/tmp/oi-bg-hide-ms")
+        .ok()
+        .and_then(|ms| ms.trim().parse().ok())
+        .map_or(HIDE_AFTER, Duration::from_millis);
+    if after.is_zero() {
+        return;
+    }
     let Some(native) = native(window).filter(|native| another_tab_shown(native)) else { return };
     let window_id = id(native);
     let Some(generation) = TABS.with_borrow_mut(|tabs| tabs.wait(window_id)) else { return };
     observe();
     let target = window.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(HIDE_AFTER).await;
+        tokio::time::sleep(after).await;
         let window = target.clone();
         let _ = window.run_on_main_thread(move || take_picture(&target, generation));
     });
@@ -243,6 +251,7 @@ fn move_out(window: &WebviewWindow, generation: u64, jpeg: Option<Vec<u8>>) {
     after_drawn(&view, true, move || {
         if TABS.with_borrow_mut(|tabs| tabs.advance(window_id, generation, Stage::Out, Stage::Out)) {
             set_window_occlusion_detection_enabled(&hidden, true);
+            tracing::info!("probe: hidden");
         }
     });
 }
@@ -303,6 +312,7 @@ pub fn show_now(native: &NSWindow) {
             let _: () = msg_send![&*layer, setContents: &*image];
         }
         content.addSubview_positioned_relativeTo(&cover, NSWindowOrderingMode::Above, Some(&view));
+        tracing::info!(jpeg = picture.jpeg.len(), "probe: cover on");
         picture.cover = Some(cover);
     });
 }

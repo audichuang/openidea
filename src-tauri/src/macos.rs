@@ -487,8 +487,13 @@ pub fn sync_tab_group(
     if matches!(&outcome, PrewarmOutcome::MissingNative) {
         return Err(tauri::Error::WindowNotFound);
     }
+    let probe = std::time::Instant::now();
     if let PrewarmOutcome::Waiting { generation, rx } = outcome
-        && rx.recv_timeout(TAB_PREWARM_TIMEOUT).is_err()
+        && {
+            let late = rx.recv_timeout(TAB_PREWARM_TIMEOUT).is_err();
+            tracing::info!(late, ms = probe.elapsed().as_millis() as u64, "probe: prewarm");
+            late
+        }
     {
         on_main(selected, move || {
             complete_pending_tab_switch(generation, &members, &anchor, &target);
