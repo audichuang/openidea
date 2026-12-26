@@ -124,6 +124,44 @@ describe("external file additions through the VCS store", () => {
     expect(commands.vcsStage).not.toHaveBeenCalled();
   });
 
+  it("fork: still adds a new file that a failed status read delayed", async () => {
+    const added = file("/p/New.cs");
+    useProject.setState({ settings: settings(true) });
+    files = [];
+    await refreshNow();
+    await refreshNow();
+    await flush();
+    vi.mocked(commands.vcsStatus).mockResolvedValue({
+      status: "error",
+      error: { kind: "io", message: "boom" },
+    } as never);
+    await refreshNow();
+    await flush();
+    files = [added];
+    emitLocalIdeEvent({ type: "fsChanged", created: [added.path], modified: [], removed: [], ignoreRules: [] });
+    await vi.advanceTimersByTimeAsync(300);
+    await flush();
+    vi.mocked(commands.vcsStatus).mockImplementation(async () => ok(files));
+    await refreshNow();
+    await flush();
+    expect(commands.vcsStage).toHaveBeenCalledExactlyOnceWith([added.path]);
+  });
+
+  it("fork: leaves out a file still being written in a new folder", async () => {
+    const done = file("/p/new/a.txt");
+    useProject.setState({ settings: settings(true) });
+    files = [];
+    await refreshNow();
+    await refreshNow();
+    await flush();
+    files = [done, file("/p/new/.snip-write.openidea-tmp-Ab12")];
+    emitLocalIdeEvent({ type: "fsChanged", created: ["/p/new"], modified: [], removed: [], ignoreRules: [] });
+    await vi.advanceTimersByTimeAsync(300);
+    await refreshNow();
+    await flush();
+    expect(commands.vcsStage).toHaveBeenCalledExactlyOnceWith([done.path]);
+  });
+
   it("does not stage an old file revealed by an ignore-rule refresh", async () => {
     const hidden = "/p/build/Existing.bin";
     const added = "/p/External.cs";

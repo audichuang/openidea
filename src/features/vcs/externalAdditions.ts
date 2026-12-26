@@ -7,6 +7,8 @@ import { addFilesTitle, rootOf, stripSlash, vcsNameOf } from "./model";
 import { runOp, stageInOrder } from "./ops";
 import { localChangesMayBeAside, onGitWorkChange, refreshNow, useVcs, type VcsState } from "./store";
 
+/** ide-vfs's `is_atomic_temp`: a file being written under a temporary name. */
+const ATOMIC_TEMP = /[\\/]\.[^\\/]*\.openidea-tmp-[^\\/]*$/;
 const pathKey = (path: string) => stripSlash(ipcPath(path));
 const active = () => {
   const conf = workflowSettings().vcs.confirmation;
@@ -19,8 +21,6 @@ const settled = (state: VcsState) =>
   state.rootsSettled &&
   !state.loading &&
   !state.error &&
-  // fork: a failed status read keeps the last status and reports through `statusError`.
-  !state.statusError &&
   !useProject.getState().opening;
 
 /**
@@ -106,6 +106,9 @@ export function createExternalAdditions() {
       addBaseline(state);
       return;
     }
+    // fork: a failed status read keeps the last status and reports through `statusError`. Wait for a good read:
+    // the old list is no baseline, and a new file in it must not join one.
+    if (state.statusError) return;
     if (!initialized) {
       if (refreshingBaseline) return;
       replaceBaseline(state);
@@ -115,6 +118,8 @@ export function createExternalAdditions() {
     pruneBaseline(state);
     const files = state.status.filter((file) => {
       if (file.unstaged !== "untracked" || file.staged || file.path.endsWith("/")) return false;
+      // fork: ClipCode's unfinished writes; a new parent folder admits them although the watcher skips them.
+      if (ATOMIC_TEMP.test(file.path)) return false;
       const path = pathKey(file.path);
       return (
         wasCreated(path) && !baseline.has(path) && !autoStaged.has(path) && !blocked.has(path) && isGitFile(path, state)
@@ -164,7 +169,7 @@ export function createExternalAdditions() {
         if (disposed || run !== baselineRun || started !== session || !active()) return;
         refreshingBaseline = false;
         const state = useVcs.getState();
-        if (!settled(state)) return;
+        if (!settled(state) || state.statusError) return;
         replaceBaseline(state);
         initialized = true;
         processStatus(state);
@@ -177,7 +182,7 @@ export function createExternalAdditions() {
 
   const initial = useVcs.getState();
   if (active()) {
-    if (settled(initial)) {
+    if (settled(initial) && !initial.statusError) {
       replaceBaseline(initial);
       initialized = true;
     }
