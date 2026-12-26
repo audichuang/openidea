@@ -441,7 +441,8 @@ fn status_uncached(
     }
     // gitoxide stops at the first IO error (a directory it may not read), where git warns
     // and lists the rest: git answers then.
-    let (map, conflicts) = if cli_mode {
+    // fork: sparse checkouts too, see `sparse_checkout`.
+    let (map, conflicts) = if cli_mode || r.gix().is_ok_and(|repo| sparse_checkout(&repo)) {
         cli_status_cancellable(r, ignored, cancel)?
     } else {
         gix_status_cancellable(r, ignored, cancel).or_else(|e| {
@@ -744,7 +745,10 @@ pub(crate) fn status_paths_cancellable(
         return status_cancellable(r, cancel);
     }
     let ignored = r.ignored.read().unwrap_or_else(|p| p.into_inner()).clone();
-    let (map, conflicts) = if !crate::execution_allowed() || r.cli_status.load(Ordering::Acquire) {
+    let (map, conflicts) = if !crate::execution_allowed()
+        || r.cli_status.load(Ordering::Acquire)
+        || r.gix().is_ok_and(|repo| sparse_checkout(&repo))
+    {
         cli_status_paths(r, &ignored, &patterns, cancel)?
     } else {
         gix_entries(r, &ignored, &patterns, cancel).or_else(|e| {
@@ -1201,7 +1205,11 @@ fn run_status(r: &Repo, mut args: Vec<&str>, cancel: Option<&CancellationToken>)
     if out.code == Some(0) {
         return Ok(out);
     }
-    if String::from_utf8_lossy(&out.stderr).contains("promisor remote") {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // fork: Git 2.34.1 reports only the blocked transport and the unreadable blob.
+    if stderr.contains("promisor remote")
+        || stderr.lines().any(|line| line.starts_with("fatal: transport '") && line.ends_with("' not allowed"))
+    {
         let at = args.iter().position(|a| *a == "status").map_or(args.len(), |i| i + 1);
         args.insert(at, "--no-renames");
         return crate::cli::run_env_cancellable(r.root(), &args, None, &read_only(), token);
@@ -1212,6 +1220,12 @@ fn run_status(r: &Repo, mut args: Vec<&str>, cancel: Option<&CancellationToken>)
 #[cfg(test)]
 fn cli_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
     cli_status_cancellable(r, ignored, None)
+}
+
+/// fork: gitoxide skips skip-worktree entries, so a tracked file written back outside the
+/// sparse cone would not be listed; git lists it.
+fn sparse_checkout(repo: &gix::Repository) -> bool {
+    repo.config_snapshot().boolean("core.sparseCheckout").unwrap_or(false)
 }
 
 /// `git status --porcelain=v2`: what git lists, unreadable directories skipped.
