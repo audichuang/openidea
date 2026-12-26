@@ -6,10 +6,9 @@ description: Run the code-intelligence evals (`pnpm eval`), pick the worst faili
 # Eval loop: measure → fix → prove
 
 `pnpm eval` drives the production workbench in Chromium against a release `openidea-server`
-with real language servers (Java / jdtls for now) and judges every scenario on what the user
-sees: time to feedback, to the first result, to the final one, and the results themselves vs
-`evals/<language>/golden/`. One machine, before and after: numbers from different machines or
-from the nightly host don't judge a fix.
+with real language servers (Java / jdtls for now) and judges every scenario on time to feedback,
+to the first result, to the final one, and the results themselves vs `evals/<language>/golden/`.
+Compare before and after on one machine: numbers from different machines don't judge a fix.
 
 ## 0. Preconditions
 
@@ -39,13 +38,11 @@ status changes and the server's log tail.
 ## 2. Pick one problem
 
 Worst first: wrong or missing results and silent degradation, then timeouts, then the
-feedback budget (100 ms), then the slowest `completeMs`. One problem per PR. Say which
+feedback budget (`evals/budgets.json`), then the slowest `completeMs`. One problem per PR. Say which
 scenario and metric, with its value vs budget.
 
 ## 3. Diagnose from the timeline
 
-- Commands in the window ordered by `start`: what ran, what waited on what, what's serial
-  that could overlap, which request returned many `items`/`bytes`, which failed.
 - `feedbackMs` far above 16 ms with a fast `firstResultMs`: the UI shows nothing while it
   waits (a hint or popup that only appears after a delay).
 - A task still running across the window: background work competing with the request.

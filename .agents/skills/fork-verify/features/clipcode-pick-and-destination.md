@@ -5,7 +5,7 @@
 - Copy picker: Project view right-click on a folder (or several paths) → ClipCode: Copy to Clipboard opens a tree with folder sizes, files over 10 MiB in the warning colour, and "N files · size · ≈tokens" for the ticked set. Cache folders (`node_modules`, `target`, `dist`…) and `.gitignore`d paths start unticked; ticking one reads it. A single file bypasses the picker and still uses the large-copy check.
 - Move All To: in Paste and Restore Files, puts every entry under one folder (the Destination line shows it); a second Move All To starts from that folder, Reset Destinations undoes it.
 
-## Driving it (verified 2026-12-01 with `bridge-js.mjs`, no Tauri MCP in that session)
+## Driving it (works with `bridge-js.mjs` alone)
 
 - Fixtures: two git repos with different layouts (e.g. `app/{src,node_modules,dist,gen}` with `gen/` in `.gitignore`, and `packages/web/src/main.ts`), opened in two windows with `openProjectInWindow`; answer the trust dialog by clicking its "Trust Project" button.
 - Context menus: `contextmenu` MouseEvent on the `[role=treeitem]`, then click the `[role=menuitem]`.

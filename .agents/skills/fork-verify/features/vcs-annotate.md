@@ -3,7 +3,7 @@
 ## Sub-features
 
 - Gutter column with date (4-digit year) and author per line.
-- Background color per commit: upstream's gutter menu › Options › Colors (Author / Order / Hide, Order by default; `--project-color-N` tints, saved in localStorage `openidea.vcs.annotateColors`). The fork's own Colors were removed (#556).
+- Background color per commit: upstream's gutter menu › Options › Colors (Author / Order / Hide, Order by default; `--project-color-N` tints, saved in localStorage `openidea.vcs.annotateColors`).
 - Close Annotations from the same menus.
 
 ## How to get to it (user POV)
@@ -31,4 +31,4 @@
 
 - The gutter also holds a hidden width-measuring row (text like `2020/12/28Mmmmmmmm`, no color, `data-commit="ffffffff"`): skip it.
 - Uncommitted lines have no color.
-- Annotate passes `-w` (`vcs.git.annotate.ignoreWhitespace`, on by default), so a commit that only changes whitespace never owns a line. A before/after fixture whose expected owner differs between `main` and the fix must change non-whitespace text: upstream PR 8885's first Before used a re-indent and showed the fixed result on `main`.
+- Annotate passes `-w` (`vcs.git.annotate.ignoreWhitespace`, on by default), so a commit that only changes whitespace never owns a line. A before/after fixture whose expected owner differs between `main` and the fix must change non-whitespace text.
