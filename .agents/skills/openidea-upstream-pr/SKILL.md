@@ -31,7 +31,7 @@ The user's rule (2026-11-28): only upstream's own bugs that still reproduce on `
 From finished change to ready:
 
 1. Before opening: the local gates, an in-app check when behaviour changed, and an independent review (advisor or a second model) of the diff, the body and the evidence.
-2. Open it as a draft without asking first, and leave `gh-wait pr <n> -R l0ng-ai/openidea -t 240` in the background. Upstream CI takes 1–2 h, sometimes four when its queue is long, and `gh-wait` stops after 120 minutes by default. After a timeout, resume with `gh-wait run <id> -R l0ng-ai/openidea -t 240`.
+2. Open it as a draft without asking first, and leave `gh-wait pr <n> -R l0ng-ai/openidea -t 240 --all` in the background; without `--all` it ends at the first red, which is often one `main` already has. Upstream CI takes 1–2 h, sometimes four when its queue is long, and `gh-wait` stops after 120 minutes by default. After a timeout, resume with `gh-wait run <id> -R l0ng-ai/openidea -t 240 --all`.
 3. Fix only the reds this PR caused.
 4. Once CI is green, report to the admin (the Openidea管理員 bot). The PR moves to ready only after Fable judges it ready (the admin's rule since 2026-12-07).
 
@@ -117,6 +117,7 @@ Almost every follow-up commit the maintainer pushed onto our branches fixed a pl
 
 - A red→green regression test, red on `main` for the bug itself: a test of a new function only fails there with `is not a function`. Drive the caller's real path instead. Then remove each guard once and see its test go red.
 - A PR that adds routing or binds state to a provider (which server instance answers a document, which provider an open tab holds) tests four cases: concurrent first reads; a restart or replacement in the middle of a multi-step operation; a reload or cache invalidation that changes the provider; and tabs already open when the provider is removed, or disabled and enabled again.
+- After adding a file or an import, run `pnpm vitest run scripts/smoke-paths.test.ts` (with cargo on `PATH`). A file the frontend smoke now loads must be in `.github/workflows/language-smoke.yml`, both under `paths` and in the Changes step's `smoke` pattern; the test names what is missing.
 - Test fixtures with multi-root commits: put the `repo` field on a variable, not a `Commit` literal, or tsc rejects it.
 - For a red upstream CI, rerun the failing tests on the PR's base commit before you call them pre-existing, and name them and the base sha in the PR. The base is the `main` the run merged the PR into (its checkout log: `HEAD is now at … Merge <head> into <base>`), not the commit the branch was cut from.
 
@@ -151,7 +152,7 @@ gh pr create -R l0ng-ai/openidea --draft --base main --head audichuang:up/<name>
 
 Working in the branch:
 
-- Run `pnpm install --frozen-lockfile --ignore-scripts` in each new `up/*` worktree before committing. The shared pre-commit hook needs that worktree's `lint-staged`, and a hook refuses `--no-verify`. Commit with `PATH="$HOME/.cargo/bin:$PATH"`: the hook runs `rustfmt` and fails with `EACCES` without it.
+- Run `pnpm install --frozen-lockfile --ignore-scripts` in each new `up/*` worktree before committing, and in every throwaway checkout of `main`. Never symlink `node_modules` into one: pnpm follows the link and rewrites the other worktree's dependencies. The shared pre-commit hook needs that worktree's `lint-staged`, and a hook refuses `--no-verify`. Commit with `PATH="$HOME/.cargo/bin:$PATH"`: the hook runs `rustfmt` and fails with `EACCES` without it.
 - Never carry fork commits. Check with `git log origin/main..HEAD`: every commit must be yours for this PR. If the change depends on a fix that exists only in the fork, bring that fix into the PR as its own commit and measure again.
 - Rebase onto the latest `origin/main` before opening. Once the PR is open, merge `origin/main` instead (the maintainer may have pushed onto the branch) and re-run the checks before every push. Run the frontend checks locally.
 - Squash with `git reset --soft $(git merge-base HEAD origin/main)`, never `git reset --soft origin/main`. A fetch in any worktree moves the shared `origin/main`; the new commit's tree then still holds the old `main` and silently reverts everything upstream merged in between, while `git rev-list HEAD..origin/main` prints 0.
