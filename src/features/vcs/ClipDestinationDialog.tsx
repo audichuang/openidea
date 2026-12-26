@@ -20,7 +20,7 @@ export function destinationInput(value: string, root: string): string | null {
   const r = norm(root);
   if (v === r) v = "";
   else if (v.startsWith(`${r}/`)) v = v.slice(r.length + 1);
-  if (/^(\/|[A-Za-z]:)/.test(v) || v.split("/").includes("..")) return null;
+  if (/^(\/|.:)/.test(v) || v.split("/").includes("..")) return null;
   return v;
 }
 
@@ -125,6 +125,10 @@ export function DestinationDialog({
     };
   }, [root, query]);
 
+  const close = () => {
+    setListing(false);
+    setActive(-1);
+  };
   const type = (next: string) => {
     setValue(next);
     setEdited(true);
@@ -153,7 +157,7 @@ export function DestinationDialog({
     setRecheck((n) => n + 1);
     const rel = chosenFolder(picked, root);
     type(rel ?? picked);
-    setListing(false);
+    close();
   };
 
   const submit = () => {
@@ -200,7 +204,7 @@ export function DestinationDialog({
               onChange={(e) => type(e.target.value)}
               onKeyDown={onKeyDown}
               onClick={() => setListing(true)}
-              onBlur={() => setListing(false)}
+              onBlur={close}
             />
             <Button aria-label={tx("Browse for the destination folder")} onClick={() => void browse()}>
               <T>Browse…</T>
@@ -223,7 +227,7 @@ export function DestinationDialog({
           role="presentation"
           autoFocus={false}
           restoreFocus={false}
-          onClose={() => setListing(false)}
+          onClose={close}
           className={styles.prefixPopup}
         >
           <div style={{ height: Math.min(folders.length, 8) * 24 }}>

@@ -531,12 +531,15 @@ export function folderRemaps(files: readonly ClipPasteFile[], folder: string, ro
   });
   const below = (path: string) => !!chosenFolder(path, `${root}/${folder}`);
   const movable = spelled.filter((f) => remapsAll([f], "", folder).length > 0);
-  if (!movable.every((f) => below(`${root}/${f.path}`))) return remapsAll(movable, "", folder);
-  // Already spelled inside the folder: only a file that resolved into another root moves, to the same path here.
+  // An ambiguous row (such as a deletion two roots could take) lands nowhere, so it says nothing about the rest.
+  if (!movable.every((f) => f.reason === "AMBIGUOUS_PATH" || below(`${root}/${f.path}`)))
+    return remapsAll(movable, "", folder);
+  // Already spelled inside the folder: only a file that resolved into another root moves, to the same place here.
+  const elsewhere = movable.filter((f) => f.target && !below(f.target));
   return remapsAll(
-    movable.filter((f) => f.target && !below(f.target)),
+    elsewhere.map((f) => ({ ...f, path: f.path.slice(folder.length + 1) })),
     "",
-    "",
+    folder,
   );
 }
 
@@ -560,7 +563,7 @@ export function PastePreviewDialog({
   text: string;
   target: PasteTarget;
   initial: ClipPastePreview;
-  /** Already applied to `initial`. */
+  /** Set when invoked on a folder, and already applied to `initial`: deletions then start off. */
   start?: PasteStart;
   onClose: () => void;
 }) {
@@ -618,7 +621,7 @@ export function PastePreviewDialog({
             .filter((f) => f.action === "create" && kept.has(refreshKey(f)))
             .map((f) => rowKey(f.action, f.index)),
         )
-      : defaultChecks(next.files, nextRemaps.size > 0 || (on && remaps.size > 0));
+      : defaultChecks(next.files, !!start || nextRemaps.size > 0 || (on && remaps.size > 0));
     if (kept) setAllowOverwrite(false);
     setChecked(checks);
     return true;
@@ -631,8 +634,7 @@ export function PastePreviewDialog({
     if (to == null) return;
     const next = new Map(remapsAll(preview.files, base, to));
     if (next.size === 0) return;
-    await replan(preview.adjusted, next);
-    setBase(to);
+    if (await replan(preview.adjusted, next)) setBase(to);
   };
 
   const apply = async () => {

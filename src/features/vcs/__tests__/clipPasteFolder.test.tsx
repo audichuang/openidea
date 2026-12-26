@@ -4,6 +4,7 @@ import type { ClipPasteFile, ClipPastePreview } from "@/bindings";
 import { commands } from "@/platform/ipc";
 import { folderRemaps, PastePreviewDialog, remapsAll } from "../clip";
 import { DestinationDialog } from "../ClipDestinationDialog";
+import { VcsDialogHost } from "../dialogs";
 
 const file = (path: string, action = "create", index = 0, source: string | null = path): ClipPasteFile => ({
   index,
@@ -72,6 +73,11 @@ describe("folderRemaps", () => {
     ]);
   });
 
+  it("does not let an ambiguous deletion wrap files that are inside already", () => {
+    const ambiguous = { ...file("old.ts", "skip"), target: null, reason: "AMBIGUOUS_PATH" };
+    expect(folderRemaps([file("demo/a.ts"), ambiguous], "demo", "/p")).toEqual([]);
+  });
+
   it("brings a file that resolved into the same folder of another root to the clicked one", () => {
     const elsewhere = { ...file("demo/a.ts"), target: "/other/demo/a.ts" };
     expect(folderRemaps([elsewhere, file("demo/b.ts", "create", 1)], "demo", "/p")).toEqual([
@@ -131,12 +137,17 @@ describe("Paste and Restore on a folder", () => {
     expect(folder.getAttribute("aria-checked")).toBe("mixed");
   });
 
-  it("keeps deletions off when nothing had to move", () => {
+  it("keeps deletions off when nothing had to move, also under the suggestion", async () => {
+    const suggestion = { suggestion: 'place everything under "backup/"', suggestionFolder: null };
+    vi.spyOn(commands, "clipPastePreview").mockResolvedValue({
+      status: "ok",
+      data: preview(8, [file("backup/old.ts", "delete", 0, null)], { ...suggestion, adjusted: true }),
+    });
     render(
       <PastePreviewDialog
         text="payload"
         target={{ dest: "/p", repo: null }}
-        initial={preview(7, [file("demo/a.ts"), file("old.ts", "delete", 0, null)])}
+        initial={preview(7, [file("demo/a.ts"), file("old.ts", "delete", 0, null)], suggestion)}
         start={{ folder: "", remaps: [] }}
         onClose={() => {}}
       />,
@@ -144,6 +155,28 @@ describe("Paste and Restore on a folder", () => {
     expect(screen.getByText("/p")).toBeTruthy();
     expect(screen.getByRole("checkbox", { name: "Restore old.ts" }).getAttribute("aria-checked")).toBe("false");
     expect(screen.queryByRole("button", { name: "Reset Destinations" })).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: /place everything/ }));
+    const under = await screen.findByRole("checkbox", { name: "Restore the files in backup" });
+    expect(under.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("keeps showing the old destination when moving there is refused", async () => {
+    const again = vi
+      .spyOn(commands, "clipPastePreview")
+      .mockResolvedValue({ status: "error", error: { kind: "invalidInput", message: "no", data: null } });
+    vi.spyOn(commands, "pathCompletions").mockResolvedValue({ status: "ok", data: [] });
+    vi.spyOn(commands, "fsEntryKind").mockResolvedValue({ status: "ok", data: "dir" });
+    show(moved);
+    render(<VcsDialogHost />);
+    fireEvent.click(screen.getByRole("button", { name: /Move All To/ }));
+    const to = await screen.findByRole("combobox");
+    fireEvent.change(to, { target: { value: "docs" } });
+    fireEvent.submit((to as HTMLInputElement).form!);
+    await waitFor(() => expect(again).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Restore" }).disabled).toBe(false),
+    );
+    expect(screen.getByText("/p/demo")).toBeTruthy();
   });
 });
 
@@ -155,6 +188,7 @@ describe("Change Destination folder list", () => {
       { name: "100%", dir: true },
       { name: "README.md", dir: false },
       { name: " web", dir: true },
+      { name: "9:00", dir: true },
       { name: "a\\b", dir: true },
     ],
     "./.": [
@@ -217,9 +251,16 @@ describe("Change Destination folder list", () => {
 
   it("closes the list on Escape before the dialog", async () => {
     await open();
+    fireEvent.keyDown(field(), { key: "ArrowDown" });
     fireEvent.keyDown(field(), { key: "Escape" });
     await waitFor(() => expect(options()).toEqual([]));
     expect(onDone).not.toHaveBeenCalled();
+    fireEvent.click(field());
+    await waitFor(() => expect(options()).toHaveLength(3));
+    // A list opened again has nothing chosen.
+    expect(field().getAttribute("aria-activedescendant")).toBeNull();
+    fireEvent.keyDown(field(), { key: "Escape" });
+    await waitFor(() => expect(options()).toEqual([]));
     fireEvent.keyDown(field(), { key: "Escape" });
     expect(onDone).toHaveBeenCalledWith(null);
   });
