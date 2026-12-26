@@ -109,6 +109,7 @@ import {
   useAgents,
   sessionLocation,
 } from "./store";
+import { trackForkDraftGuard } from "./forkDraftGuard";
 import { useSwarms } from "./swarm";
 import { TaskStatusMark } from "./TaskStatusMark";
 import {
@@ -200,6 +201,7 @@ export function activate(): () => void {
   let prevSession = useRemote.getState().session;
   sync(useProject.getState().project?.root);
   const disposers = [
+    trackForkDraftGuard(),
     activateTaskWindows(),
     trackAutomationPromptDirty(),
     trackUnsentImages(),

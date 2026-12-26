@@ -49,7 +49,7 @@ pub fn initialize_global_locale(config_dir: &Path, system_language: impl FnOnce(
 /// `[editor]` / `fontSize = 14`. A layer that fails to parse is logged and
 /// ignored as a whole; a value of the wrong type only falls back that key to
 /// the default, and is logged with its key path.
-const PROJECT_FILE: &str = "settings.toml";
+pub(crate) const PROJECT_FILE: &str = "settings.toml";
 
 pub struct SettingsStore {
     global_file: PathBuf,
