@@ -195,7 +195,7 @@ export function commitExtras(
 }
 
 /** What a dragged item is: a reference pill, with the commit it was dragged from, or a commit row. */
-export type DragItem = { kind: "ref"; ref: GraphRefLabel; at?: string } | { kind: "commit"; commit: GraphCommit };
+export type DragItem = { kind: "ref"; ref: GraphRefLabel; at: string } | { kind: "commit"; commit: GraphCommit };
 
 export const GRAPH_DRAG = "application/x-openidea-git-graph";
 
@@ -237,11 +237,10 @@ export function dropMenu(
     ];
   }
   if (!onHead || !current) return [];
-  // A tag's short name already means the tag, also when a branch shares it.
-  const named = ref.kind === "tag" ? [] : branches.filter((b) => b.name === ref.name);
-  // As for a label's own menu: the branch whose tip it was dragged from, the label's kind being a guess.
-  const branch = named.find((b) => b.commit === item.at) ?? named.find((b) => b.remote === (ref.kind === "remote"));
-  const rev = branch ? branchRef(branch.name, branch.remote) : ref.name;
+  // As for a label's own menu, the commit tells which branch it is; one that has moved since is taken where it was
+  // dragged from. A tag's short name already means the tag, also when a branch shares it.
+  const branch = branches.find((b) => b.name === ref.name && b.commit === item.at);
+  const rev = ref.kind === "tag" ? ref.name : branch ? branchRef(branch.name, branch.remote) : item.at;
   return [
     { label: tx`Merge '${ref.name}' into '${current}'`, run: () => void bridge.mergeIntoCurrent(ref.name, repo, rev) },
     {

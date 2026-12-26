@@ -13,6 +13,8 @@ const history = {
   upstream: null as string[] | null,
   gate: null as Promise<void> | null,
   asked: [] as string[],
+  /** The rev whose query fails. */
+  fails: null as string | null,
 };
 /** Repository roots the backend reports, with the operation each stopped in. */
 const backend = {
@@ -35,6 +37,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       vcsMergeBase: async (repo: string, id: string, rev: string) => {
         history.asked.push(repo);
         await history.gate;
+        if (rev === history.fails) return { status: "error", error: { kind: "internal", message: "failed" } };
         const on = rev === "HEAD" ? history.head : rev === "@{u}" ? history.upstream : null;
         return { status: "ok", data: on?.includes(id) ? id : null };
       },
@@ -143,7 +146,7 @@ const disabledOf = (items: MenuItem[], id: string) => {
 let dispose: () => void;
 
 beforeEach(() => {
-  Object.assign(history, { head: [], upstream: null, gate: null, asked: [] });
+  Object.assign(history, { head: [], upstream: null, gate: null, asked: [], fails: null });
   backend.roots = [{ root: REPO, operation: null }];
   dispose = activate();
   useVcs.setState({
@@ -347,6 +350,7 @@ describe("git graph bridge", () => {
     const enabled = async (c: GraphCommit, selection = [c]) => {
       const items = await bridge().commitMenu(c, selection);
       await settle();
+      expect(items.some((i) => i.kind === "action" && i.action === PUSH)).toBe(true);
       return !disabledOf(items, PUSH);
     };
     const settle = () => new Promise((done) => setTimeout(done));
@@ -397,6 +401,12 @@ describe("git graph bridge", () => {
       // A new list, so the open menu renders again; the graph's own entries stay.
       expect(shown()).not.toBe(before);
       expect(shown()).toHaveLength(before.length);
+    });
+
+    it("stays disabled when git cannot answer", async () => {
+      history.head = [local.id];
+      history.fails = "@{u}";
+      expect(await enabled(local)).toBe(false);
     });
 
     it("leaves a menu opened meanwhile alone", async () => {

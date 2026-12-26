@@ -133,8 +133,8 @@ describe("drop menu", () => {
   const other = entry(commit("o", ["p"]));
 
   it("merges or rebases with a branch dropped on the current branch's commit", async () => {
-    const branches = [branch("feature"), branch("origin/x", { remote: true })];
-    const drop = (ref: GraphRefLabel) => dropMenu({ kind: "ref", ref }, headEntry, REPO, head, branches);
+    const branches = [branch("feature", { commit: "f" }), branch("origin/x", { remote: true, commit: "f" })];
+    const drop = (ref: GraphRefLabel) => dropMenu({ kind: "ref", ref, at: "f" }, headEntry, REPO, head, branches);
     const items = drop({ kind: "local", name: "feature" });
     expect(labels(items)).toEqual(["Merge 'feature' into 'main'", "Rebase 'main' onto 'feature'"]);
     // By full ref: git would take a tag of the same name (#1011).
@@ -161,10 +161,13 @@ describe("drop menu", () => {
     expect(bridge.mergeIntoCurrent).toHaveBeenLastCalledWith("origin/x", REPO, "refs/heads/origin/x");
     await drop("r");
     expect(bridge.mergeIntoCurrent).toHaveBeenLastCalledWith("origin/x", REPO, "refs/remotes/origin/x");
+    // Neither branch is there (moved during the drag, or the list failed to load): the commit, not the short name.
+    await drop("old");
+    expect(bridge.mergeIntoCurrent).toHaveBeenLastCalledWith("origin/x", REPO, "old");
   });
 
   it("rebases or resets the current branch dropped on another commit", async () => {
-    const items = dropMenu({ kind: "ref", ref: { kind: "local", name: "main" } }, other, REPO, head);
+    const items = dropMenu({ kind: "ref", ref: { kind: "local", name: "main" }, at: "h" }, other, REPO, head);
     expect(labels(items)[0]).toBe("Rebase 'main' onto o");
     expect(items.some((i) => i.kind === "action" && i.action === "vcs.log.resetToHere")).toBe(true);
     await runLabel(items, "Rebase 'main' onto o");
@@ -178,16 +181,18 @@ describe("drop menu", () => {
   });
 
   it("offers nothing for drops that mean nothing", () => {
-    expect(dropMenu({ kind: "ref", ref: { kind: "local", name: "feature" } }, other, REPO, head)).toEqual([]);
+    expect(dropMenu({ kind: "ref", ref: { kind: "local", name: "feature" }, at: "f" }, other, REPO, head)).toEqual([]);
     expect(dropMenu({ kind: "commit", commit: commit("x", []) }, other, REPO, head)).toEqual([]);
-    expect(dropMenu({ kind: "ref", ref: { kind: "head", name: "HEAD" } }, headEntry, REPO, head)).toEqual([]);
+    expect(dropMenu({ kind: "ref", ref: { kind: "head", name: "HEAD" }, at: "h" }, headEntry, REPO, head)).toEqual([]);
     const working: GraphEntry = {
       kind: "working",
       id: WORKING_ID,
       parents: ["h"],
       state: { staged: 1, unstaged: 0, untracked: 0, conflicted: 0, files: 1 },
     };
-    expect(dropMenu({ kind: "ref", ref: { kind: "local", name: "feature" } }, working, REPO, head)).toEqual([]);
+    expect(dropMenu({ kind: "ref", ref: { kind: "local", name: "feature" }, at: "f" }, working, REPO, head)).toEqual(
+      [],
+    );
   });
 });
 
