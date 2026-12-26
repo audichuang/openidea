@@ -531,13 +531,15 @@ export function folderRemaps(files: readonly ClipPasteFile[], folder: string, ro
   });
   const below = (path: string) => !!chosenFolder(path, `${root}/${folder}`);
   const movable = spelled.filter((f) => remapsAll([f], "", folder).length > 0);
-  // An ambiguous row (such as a deletion two roots could take) lands nowhere, so it says nothing about the rest.
-  if (!movable.every((f) => f.reason === "AMBIGUOUS_PATH" || below(`${root}/${f.path}`)))
-    return remapsAll(movable, "", folder);
-  // Already spelled inside the folder: only a file that resolved into another root moves, to the same place here.
-  const elsewhere = movable.filter((f) => f.target && !below(f.target));
+  // An ambiguous row (such as a deletion two roots could take) lands nowhere, so it decides only when alone.
+  const decided = movable.filter((f) => f.reason !== "AMBIGUOUS_PATH");
+  const named = (f: ClipPasteFile) => below(`${root}/${f.path}`);
+  if (!(decided.length ? decided : movable).every(named)) return remapsAll(movable, "", folder);
+  const inside = movable.filter(named);
+  // Already spelled inside the folder: they move only when one would land in another root, all to one spelling.
+  if (!inside.some((f) => (f.target ? !below(f.target) : f.reason === "AMBIGUOUS_PATH"))) return [];
   return remapsAll(
-    elsewhere.map((f) => ({ ...f, path: f.path.slice(folder.length + 1) })),
+    inside.map((f) => ({ ...f, path: f.path.slice(folder.length + 1) })),
     "",
     folder,
   );

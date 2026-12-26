@@ -82,7 +82,20 @@ describe("folderRemaps", () => {
     const elsewhere = { ...file("demo/a.ts"), target: "/other/demo/a.ts" };
     expect(folderRemaps([elsewhere, file("demo/b.ts", "create", 1)], "demo", "/p")).toEqual([
       ["demo/a.ts", "demo/a.ts"],
+      ["demo/b.ts", "demo/b.ts"],
     ]);
+    // One spelling of the folder, so a later Move All To strips it from every file.
+    const windows = [
+      { ...file("web/a.ts"), target: "D:\\other\\web\\a.ts" },
+      { ...file("web/b.ts", "create", 1), target: "C:\\p\\web\\b.ts" },
+    ];
+    expect(folderRemaps(windows, "Web", "C:\\p").map(([, to]) => to)).toEqual(["Web/a.ts", "Web/b.ts"]);
+  });
+
+  it("moves a file two roots hold to the clicked folder", () => {
+    const both = (path: string) => ({ ...file(path, "skip"), target: null, reason: "AMBIGUOUS_PATH" });
+    expect(folderRemaps([both("src/x.ts")], "demo", "/p")).toEqual([["src/x.ts", "demo/src/x.ts"]]);
+    expect(folderRemaps([both("demo/x.ts")], "demo", "/p")).toEqual([["demo/x.ts", "demo/x.ts"]]);
   });
 
   it("leaves out a path that climbs, which would refuse the whole paste", () => {
