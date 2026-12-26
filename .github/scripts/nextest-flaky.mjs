@@ -1,5 +1,5 @@
 // Lists the tests nextest passed only on a retry (<flakyFailure> in its JUnit report) as warning
-// annotations and in the step summary, so a flake that no longer fails the job still gets an issue.
+// annotations and in the step summary, so a flake that no longer fails the job still gets recorded (FORK.md "Flaky tests").
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
 export function flakyTests(xml) {

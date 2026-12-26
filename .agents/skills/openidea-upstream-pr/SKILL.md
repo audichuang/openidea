@@ -53,7 +53,7 @@ Reds the PR didn't cause:
 - When his review states a principle (all requests about one document go to the same jdtls), grep every call site of that kind and fix each or say why it is exempt, not only the ones he named.
 - He takes a faster path only when it is provably complete. On upstream issue 8927 he wrote: "We only take a faster path when it either proves its result complete or falls back to the full walk." He turned down a kept folder listing that, without ctime on Windows, could silently miss a subtree. Before a design that skips the walk, write down how it proves the result complete, or where it falls back to the full walk.
 - When he asks a question, the reply's first sentence answers it in his terms (yes or no, and the number he asked about); tables and context come after.
-- An issue is not required, and about half of external fixes have none. Link one with `Closes #<n>` when it exists in upstream. A product call goes into an upstream issue, and then you stop (`CONTRIBUTING.md`).
+- An issue is not required, and about half of external fixes have none. Link one with `Closes #<n>` when it exists in upstream. A product call goes into an upstream issue, and then you stop (`CONTRIBUTING.md`); opening a new one needs the user's yes.
 
 ## Finding what to send
 
@@ -127,7 +127,7 @@ Almost every follow-up commit the maintainer pushed onto our branches fixed a pl
 - No links between the fork and upstream. On the fork side (PRs, issues, commit messages, skill files), name an upstream PR as plain text ("上游 PR 7175") or inside a code span, never as `owner/repo#N` or a bare URL: GitHub then posts "mentioned this pull request" on the upstream timeline. Upstream PRs, issues and comments never mention fork issues, fork PRs or fork-only commits; there `#<n>` refers to upstream.
 - Each symptom the body claims for `main` needs its own observation there, taken on upstream `main` at the PR's base and never on the fork, screenshots included.
 - Review focus is not a list of deferrals. An inconsistency that the PR's own new state or routing causes gets fixed, however unlikely; only a limit shown to behave the same on `main` goes into the body as known. To show that, write a temporary test on the branch that reaches the same state through `main`'s own paths and compares what the user gets; hand the test and its output to the reviewer, and keep it out of the PR.
-- CodeRabbit's outside-diff comments and internal review findings of P2 and up are fixed by default, and declining one needs steps that reproduce it on `main`.
+- CodeRabbit's outside-diff comments and internal review findings of P2 and up are fixed by default. Declining one needs steps that reproduce it on `main`, or, when it doesn't reproduce or misread the code, the fact it missed.
 
 ### Screenshots
 

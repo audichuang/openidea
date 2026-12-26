@@ -56,8 +56,8 @@ goes to the user), and before rebasing, merging into `develop`, or releasing.
   again after changing the fork's `simple-git-hooks` command. All worktrees then use `.git/fork-hooks`, outside the
   directory upstream installs rewrite.
 - Pass `-R audichuang/openidea` to every `gh issue` and `gh pr` command. Upstream `l0ng-ai/openidea` is read
-  only: `gh issue view <n> -R l0ng-ai/openidea` is fine, opening issues or PRs there is not (except upstream PRs
-  under the `openidea-upstream-pr` skill).
+  only: `gh issue view <n> -R l0ng-ai/openidea` is fine, opening issues or PRs there is not, except upstream PRs
+  and questions in an existing issue under the `openidea-upstream-pr` skill. A new upstream issue needs the user's yes.
 - The fork is public, so a linked upstream reference shows up on the upstream page. In fork issues, PRs and
   comments write it inside backticks (`` `l0ng-ai/openidea#<n>` ``), and in commit messages without `#`
   (`upstream PR <n>`). Never a closing keyword: `Closes #<n>` would close the fork's own #<n>.
