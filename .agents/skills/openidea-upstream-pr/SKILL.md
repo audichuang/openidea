@@ -74,7 +74,7 @@ Checks before implementing, and the first one again right before pushing:
 - Reproduce on current `origin/main`. If it doesn't reproduce, stop and record it; don't send a fix for a bug only the fork showed.
 - When an issue names no language, no entry point (Find Usages, Code Vision and the like) and no minimal example, spend at most half an hour locating it and drafting a question for the issue before fixing anything.
 - A fix direction that hides or removes existing UI is a lead: find who reads that UI's state first.
-- When an open upstream PR edits the same code, trial-merge it (`git fetch origin pull/<n>/head:pr-<n>`, then `git merge-tree --write-tree --name-only HEAD pr-<n>`), route shared logic through one helper so it gets a visible conflict instead of a compile error, and repeat the trial on its latest head before ready.
+- When an open upstream PR edits the same code, trial-merge it (`git fetch origin pull/<n>/head:pr-<n>`, then `git merge-tree --write-tree --name-only HEAD pr-<n>`; exit code 1 means a conflict, and a tree id is printed either way), route shared logic through one helper so it gets a visible conflict instead of a compile error, and repeat the trial on its latest head before ready.
 
 To see which Maven project a Java launch builds without the app, copy the test `java_launch_builds_the_owning_workspace_reactor` (`references/fix-lessons.md`, "Java, Maven and Gradle").
 
