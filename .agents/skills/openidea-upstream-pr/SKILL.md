@@ -47,7 +47,7 @@ Reds the PR didn't cause:
 - He **re-tests in the app and re-measures**, on inputs as large as 400,000 generated lines. Numbers in the body must reproduce on his machine.
 - He often pushes fixes and a `main` merge onto the contributor's branch before merging. Pull before pushing again. He also resolves conflicts with upstream changes that landed meanwhile, so a conflict is no reason to hold a PR back.
 - Code that compiles only on Windows waits for `Rust (windows-latest)` green.
-- Drafts are never merged. The PR-check bot adds `needs-info` when "How it was verified" is missing.
+- Drafts are never merged. On a draft only the `PR check` job is skipped; `CI` runs on every push, so a SKIPPED check does not mean CI waits for ready. The PR-check bot adds `needs-info` when "How it was verified" is missing.
 - `arookieofc-ai` comments on almost every upstream PR (CI verdicts, pre-reviews). Take its real points into the body; no reply is needed, and its comments don't mean the PR is wrong. It approves only once the head is fully green.
 - CodeRabbit (`coderabbitai[bot]`) reviewed PRs a few minutes after they turned ready, never drafts. The maintainer says nothing about it but fixes what a contributor leaves open, so a finding is review feedback to handle, whatever severity it carries: see `references/coderabbit.md`. No PR created after 2026-12-13 has a comment from it (checked 2026-12-26). Before waiting for it, look up the time of its newest comment (`gh api "search/issues?q=repo:l0ng-ai/openidea+is:pr+commenter:app/coderabbitai&sort=updated"`, then that PR's reviews) and decide from that.
 - When his review states a principle (all requests about one document go to the same jdtls), grep every call site of that kind and fix each or say why it is exempt, not only the ones he named.
@@ -123,7 +123,7 @@ Almost every follow-up commit the maintainer pushed onto our branches fixed a pl
 
 ### Title and body
 
-- Conventional title (`fix(scope): …`, `perf(scope): …`). Write "What and why" in 2–4 plain sentences: the user-visible problem and its root cause.
+- Conventional title (`fix(scope): …`, `perf(scope): …`). The scope is the feature the user sees, not the file's module: the maintainer re-scoped a `fix(windows)` taken from `windows.ts` to `agents`. Write "What and why" in 2–4 plain sentences: the user-visible problem and its root cause.
 - No links between the fork and upstream. On the fork side (PRs, issues, commit messages, skill files), name an upstream PR as plain text ("上游 PR 7175") or inside a code span, never as `owner/repo#N` or a bare URL: GitHub then posts "mentioned this pull request" on the upstream timeline. Upstream PRs, issues and comments never mention fork issues, fork PRs or fork-only commits; there `#<n>` refers to upstream.
 - Each symptom the body claims for `main` needs its own observation there, taken on upstream `main` at the PR's base and never on the fork, screenshots included.
 - Review focus is not a list of deferrals. An inconsistency that the PR's own new state or routing causes gets fixed, however unlikely; only a limit shown to behave the same on `main` goes into the body as known. To show that, write a temporary test on the branch that reaches the same state through `main`'s own paths and compares what the user gets; hand the test and its output to the reviewer, and keep it out of the PR.
