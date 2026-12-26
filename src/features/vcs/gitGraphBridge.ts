@@ -278,13 +278,13 @@ export function createGitGraphBridge(): GitGraphBridge {
       }
       toolWindowService().show("git", true);
     },
-    async mergeIntoCurrent(branch, repo) {
+    async mergeIntoCurrent(branch, repo, ref) {
       await focusRepo(repo);
-      await mergeIntoCurrent(branch);
+      await mergeIntoCurrent(branch, undefined, ref);
     },
-    async rebaseCurrentOnto(branch, repo) {
+    async rebaseCurrentOnto(branch, repo, ref) {
       await focusRepo(repo);
-      await rebaseOnto(branch);
+      await rebaseOnto(branch, ref);
     },
     runOp(title, fn, success) {
       return runOp(title, fn, { success });

@@ -209,6 +209,7 @@ export function dropMenu(
   target: GraphEntry,
   repo: string,
   head: { head: string | null; headCommit: string | null } | null,
+  branches: readonly Branch[] = [],
 ): MenuItem[] {
   const bridge = gitGraphBridge();
   if (!bridge || target.kind !== "commit") return [];
@@ -236,8 +237,15 @@ export function dropMenu(
     ];
   }
   if (!onHead || !current) return [];
+  // A tag's short name already means the tag, also when a branch shares it.
+  const branch =
+    ref.kind !== "tag" && branches.find((b) => b.name === ref.name && b.remote === (ref.kind === "remote"));
+  const rev = branch ? branchRef(branch.name, branch.remote) : ref.name;
   return [
-    { label: tx`Merge '${ref.name}' into '${current}'`, run: () => void bridge.mergeIntoCurrent(ref.name, repo) },
-    { label: tx`Rebase '${current}' onto '${ref.name}'`, run: () => void bridge.rebaseCurrentOnto(ref.name, repo) },
+    { label: tx`Merge '${ref.name}' into '${current}'`, run: () => void bridge.mergeIntoCurrent(ref.name, repo, rev) },
+    {
+      label: tx`Rebase '${current}' onto '${ref.name}'`,
+      run: () => void bridge.rebaseCurrentOnto(ref.name, repo, rev),
+    },
   ];
 }

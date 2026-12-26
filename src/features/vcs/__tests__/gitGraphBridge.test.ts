@@ -19,6 +19,12 @@ const backend = {
   roots: [] as Array<{ root: string; operation: string | null; kind?: string }>,
 };
 
+const gitCalls: string[][] = [];
+const gitCall = async (op: string, repo: string, ref: string, data: unknown) => {
+  gitCalls.push([op, repo, ref]);
+  return { status: "ok", data };
+};
+
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
   return {
@@ -37,6 +43,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
           status: "ok",
           data: { head: "main", headCommit: "a", upstream: null, ahead: 0, behind: 0, operation: null },
         }),
+      vcsMerge: (repo: string, ref: string) => gitCall("merge", repo, ref, { kind: "done" }),
+      vcsRebase: (repo: string, ref: string) => gitCall("rebase", repo, ref, null),
       vcsConfigGet: () => Promise.resolve({ status: "ok", data: null }),
       vcsRoots: () =>
         Promise.resolve({
@@ -318,6 +326,16 @@ describe("git graph bridge", () => {
     const both = await bridge().commitMenu(local, [local, pushed]);
     expect(state(both, "vcs.log.squashCommits")).toBe(false);
     expect(state(both, "vcs.log.dropCommit")).toBe(false);
+  });
+
+  it("merges and rebases with the ref it is given", async () => {
+    gitCalls.length = 0;
+    await bridge().mergeIntoCurrent("feature", REPO, "refs/heads/feature");
+    await bridge().rebaseCurrentOnto("feature", REPO, "refs/heads/feature");
+    expect(gitCalls).toEqual([
+      ["merge", REPO, "refs/heads/feature"],
+      ["rebase", REPO, "refs/heads/feature"],
+    ]);
   });
 
   describe("Push up to Here", () => {

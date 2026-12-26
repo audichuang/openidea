@@ -16,7 +16,12 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   };
 });
 
-import { provideGitGraphBridge, type GitGraphBridge, type GraphCommit } from "@/workbench/gitGraphBridge";
+import {
+  provideGitGraphBridge,
+  type GitGraphBridge,
+  type GraphRefLabel,
+  type GraphCommit,
+} from "@/workbench/gitGraphBridge";
 import { buildEntries, changeCount, layoutInput, WORKING_ID, type GraphEntry } from "../entries";
 import { branchExtras, commitExtras, compareExtras, dropMenu, tagExtras } from "../menus";
 import { initialGraphView, useGraphView } from "../viewState";
@@ -128,10 +133,20 @@ describe("drop menu", () => {
   const other = entry(commit("o", ["p"]));
 
   it("merges or rebases with a branch dropped on the current branch's commit", async () => {
-    const items = dropMenu({ kind: "ref", ref: { kind: "local", name: "feature" } }, headEntry, REPO, head);
+    const branches = [branch("feature"), branch("origin/x", { remote: true })];
+    const drop = (ref: GraphRefLabel) => dropMenu({ kind: "ref", ref }, headEntry, REPO, head, branches);
+    const items = drop({ kind: "local", name: "feature" });
     expect(labels(items)).toEqual(["Merge 'feature' into 'main'", "Rebase 'main' onto 'feature'"]);
+    // By full ref: git would take a tag of the same name (#1011).
     await runLabel(items, "Merge 'feature' into 'main'");
-    expect(bridge.mergeIntoCurrent).toHaveBeenCalledWith("feature", REPO);
+    expect(bridge.mergeIntoCurrent).toHaveBeenLastCalledWith("feature", REPO, "refs/heads/feature");
+    await runLabel(items, "Rebase 'main' onto 'feature'");
+    expect(bridge.rebaseCurrentOnto).toHaveBeenLastCalledWith("feature", REPO, "refs/heads/feature");
+    await runLabel(drop({ kind: "remote", name: "origin/x" }), "Merge 'origin/x' into 'main'");
+    expect(bridge.mergeIntoCurrent).toHaveBeenLastCalledWith("origin/x", REPO, "refs/remotes/origin/x");
+    // git takes the tag by its short name, and names it so in the merge message.
+    await runLabel(drop({ kind: "tag", name: "feature" }), "Merge 'feature' into 'main'");
+    expect(bridge.mergeIntoCurrent).toHaveBeenLastCalledWith("feature", REPO, "feature");
   });
 
   it("rebases or resets the current branch dropped on another commit", async () => {

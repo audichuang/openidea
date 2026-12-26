@@ -1220,15 +1220,16 @@ describe("graph data helpers", () => {
       branch("main"),
       branch("origin/main", { remote: true }),
     ];
-    const picked = ["main", "origin/main", "origin/x", "HEAD", "v1..main", "-topic/.*"];
+    const picked = ["main", "origin/main", "origin/x", "HEAD", "v1..main"];
     expect(logBranches({ branches: picked, showRemotes: true }, branches)).toEqual([
       "refs/heads/main",
       "refs/remotes/origin/main",
       "refs/heads/origin/x",
       "HEAD",
       "v1..main",
-      "-topic/.*",
     ]);
+    // An exclusion only matches short names, so the picked ones stay short beside it.
+    expect(logBranches({ branches: ["main", "-main"], showRemotes: true }, branches)).toEqual(["main", "-main"]);
   });
 
   it("matches message, author and hash prefix", () => {

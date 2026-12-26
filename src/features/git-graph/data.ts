@@ -66,6 +66,8 @@ export function useRepoState(): GitGraphRepoState {
 /** What the log walks from, branches as full refs: none for every branch (HEAD, locals and remotes). */
 export function logBranches(filters: GraphFilters, branches: readonly Branch[]): string[] {
   const locals = branches.filter((b) => !b.remote);
+  // Exclusions typed into the filter (`-topic/.*`) are matched against the names as given.
+  if (filters.branches.some((name) => name.startsWith("-"))) return filters.branches;
   if (filters.branches.length)
     return filters.branches.map((name) => {
       const b = locals.find((l) => l.name === name) ?? branches.find((r) => r.name === name);
