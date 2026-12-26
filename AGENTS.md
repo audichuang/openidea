@@ -47,7 +47,6 @@ colours and metrics).
 - User-visible text goes through the text catalog: add every new string to both
   `src/platform/locales/text/en.json` and `zh.json` (`textCatalog.test.ts` enforces it).
   Other locales may lack entries; their UI shows the English text until a translator adds it.
-- Keep comments sparse and purposeful; match surrounding style.
 - Do not use Impeccable or its related skills in this repository, including globally installed copies.
 - A new repo skill goes in `.agents/skills/` with a symlink in `.claude/skills/`, so Codex and Claude Code both load it.
   `openidea-fork-auto-rebase` lives only in `.claude/skills/` on purpose: Codex only reviews inside that flow.
@@ -65,8 +64,7 @@ colours and metrics).
   only: `gh issue view <n> -R l0ng-ai/openidea` is fine, opening issues or PRs there is not (except upstream PRs
   under the `openidea-upstream-pr` skill). In fork issues, PRs and comments, write an upstream issue
   or PR inside backticks (`` `l0ng-ai/openidea#<n>` ``), and in commit messages without `#` (`upstream PR <n>`):
-  the fork is public, so a linked reference adds a "referenced" line to the upstream page (#484–#487 on the
-  upstream PR they tracked). Never a closing keyword: `Closes #<n>` would close the fork's own #<n>.
+  the fork is public, so a linked reference adds a "referenced" line to the upstream page. Never a closing keyword: `Closes #<n>` would close the fork's own #<n>.
 - Open a fork issue for each change (`gh issue create -R audichuang/openidea`), docs, CI and refactors included,
   and link it from the PR with `Closes #<n>`, so every change leaves a trail.
 - PRs go into `develop` and follow `.github/pull_request_template.md`: one problem per PR, reproduce first,
@@ -79,8 +77,7 @@ colours and metrics).
   something they need to try), and leave that PR open until they answer (`FORK.md` Red lines; auto-merge is off).
 - The fork has no `planned` or `needs-decision` labels: ask the user about an unclear product call instead.
 - After a PR merges, check its branch tip reached `develop` (`git merge-base --is-ancestor <tip> fork/develop`);
-  a commit pushed after the merge goes in a follow-up PR cherry-picked onto `fork/develop` (#1081 merged without
-  its last Codex fix, #1086).
+  a commit pushed after the merge goes in a follow-up PR cherry-picked onto `fork/develop`.
 
 ## Where a lesson goes
 
@@ -108,9 +105,6 @@ Run what Fork CI runs for the parts you touched before opening a PR:
   rewrites files and `rust-remote` brings back only `Cargo.lock` and `--pull` paths, so run it locally
   (`PATH="$HOME/.cargo/bin:$PATH" cargo fmt --all`). Run clippy once before committing, not while iterating.
 - After changing IPC types, regenerate and commit `src/bindings.ts`; CI fails if it differs.
-- Windows refuses to rename or move a folder whose repository the Git metadata watch holds open (`os error 5`,
-  Access is denied), so a Rust test that unplugs a drive by renaming a watched repository's folder is `#[cfg(unix)]`;
-  say "Unix only" where the PR body lists it (upstream PR 10536).
 - macOS-only code (`cfg(target_os = "macos")`) is invisible to a plain remote check. Crates without Objective-C
   build scripts check remotely with `--target aarch64-apple-darwin` (`ide-clip` does); `openidea` does not
   (`objc2-exception-helper` needs Apple's `cc`), so `src-tauri`'s macOS code first compiles in Fork CI's macOS
@@ -122,7 +116,7 @@ Run what Fork CI runs for the parts you touched before opening a PR:
 ## Running and verifying the app
 
 - Do not wrap `pnpm dev:app` in `heavy`: it stays running, so it holds the machine-wide build slot until stopped and
-  other worktrees' builds queue behind it (hours, 2026-12-12). Stop it when you are done.
+  other worktrees' builds queue behind it. Stop it when you are done.
 - Launch with `pnpm tauri dev` / `pnpm dev:app` (the latter also enables the global Tauri API), not the raw
   `pnpm exec tauri dev` CLI. The wrapper gives each worktree its own Vite port, app identity, data, settings,
   logs and single-instance scope, so worktrees and the installed release coexist; it reports an existing

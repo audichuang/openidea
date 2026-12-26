@@ -65,7 +65,7 @@ Search systematically, not by memory:
 
 - Tests cover the class: table-driven over languages/platforms/states, not just the
   reported input. Include the reporter's case verbatim.
-- Run the scoped checks (`pnpm vitest run <path>`, `cargo nextest run -p <crate>`), then
+- Run the scoped checks (`pnpm vitest run <path>`; nextest with `-p <crate>`, run where `AGENTS.md` Checks says), then
   `fork-verify` in the app for UI or runtime behaviour.
 
 ## 6. PR
