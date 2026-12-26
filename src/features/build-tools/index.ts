@@ -51,6 +51,7 @@ import {
   addProjects,
   createRunConfig,
   importModuleFromExistingSources,
+  importLinkedPom,
   linkedByUser,
   linkGradleProjects,
   linkSbtProjects,
@@ -311,7 +312,7 @@ export function activate(): () => void {
     timer = setTimeout(() => {
       const reload = fullReload;
       fullReload = false;
-      void (reload ? loadModel() : recheckModel());
+      void (reload ? loadModel().then(importLinkedPom) : recheckModel());
     }, 300);
   };
   const scheduleLoad = () => schedule(true);
