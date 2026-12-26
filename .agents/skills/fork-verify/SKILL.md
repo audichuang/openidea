@@ -223,6 +223,8 @@ Measure in the dev app, with the window frontmost (background windows throttle `
 - **Try a fix before editing**: append a `<style>` with the candidate rule, time it, remove it.
 - Remove the instrumentation before committing.
 
+A webview process whose memory keeps growing is not yet a leak: WebKit holds uncollected garbage while idle. For each round, repeat the same actions, run `footprint <WebContent pid>`, then `notifyutil -p org.WebKit.lowMemory`, wait 12 s and run `footprint` again. Only an after-reclaim number that rises round after round points to a leak; run at least 5 rounds. The notification reaches every WebKit process on the Mac, so use it for measuring only.
+
 Backend time (Rust work behind a command) follows its own rules:
 
 - **Repeated idle CPU spikes**: record a quiet baseline, then isolate focus changes and file events. Correlate each trigger with scan counts, `prewalked`, walk and classification times, and Git status requests, and sample the same build during a spike. A scan log alone cannot attribute process CPU, and a prewalked scan already received its file list.
