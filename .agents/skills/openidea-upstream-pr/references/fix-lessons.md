@@ -121,6 +121,8 @@ Read "Any change", then the heading that matches yours. `main` means upstream's 
 - **Before stating in the body what an IDE Gradle call runs, read the tasks it runs**: the IDE build step runs source generators and `processResources`.
 - **A Gradle 8 fixture in the dev app** on a machine whose default JDK is 25 fails to import with `Unsupported class file major version 69`. Write `org.gradle.java.home=<JDK 21>` in the fixture's `gradle.properties`; setting `languages.java.gradle.jvm` did not reach the daemon.
 - **A Java debug stop in the dev app** ended at once on the Mac mini with `the Java debugger (java-debug) is not loaded into jdtls` (cause not investigated). Check the visual states through the bridge (`useDebug` sessions, `useBreakpoints` status) and write "Not run: a real stop at a breakpoint" in the body.
+- **A test that reads Maven's options** passes on ubuntu and fails only on GitHub's Linux runners, which set `MAVEN_OPTS=-Dmaven.repo.local=…`. Clear `MAVEN_ARGS` and `MAVEN_OPTS` for the fixture's folder with `ide_core::project_env::set`, as `Linked::new` in `crates/ide-host/src/ops/build/member_pom_tests.rs` does (14147).
+- **A table from files to the project that owns them** needs the real path (`ide_core::canonicalize`) as a key beside the model's spelling, and a lookup that falls back to it. Removing `..` as text names another file when a symlink is on the way (14147).
 
 ## Editor, CodeMirror and WebKit
 
