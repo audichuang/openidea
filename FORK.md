@@ -23,7 +23,7 @@ Personal fork of OpenIDEA (`audichuang/openidea`, remote `fork`; upstream `l0ng-
 - Push only to `fork`, never to `origin`. Upstream PRs only from `up/*` branches under the `openidea-upstream-pr` skill; security problems go to upstream's private advisory, never a public PR.
 - Every change, docs included, goes on a branch with a PR into `develop`, squash-merged once the Fork CI jobs "Merge gate" asks for are green (`gh pr merge <n> --squash`; the repo setting allows no merge commits; who may merge: `AGENTS.md`). Auto-merge is off, so `--auto` fails: wait for those jobs, not for the whole run when "Merge gate" does not need it, then merge. The auto-rebase's own `develop` and release pushes follow its skill.
 - A red the agent cannot fix, or a call it cannot make, leaves the PR open for the user.
-- Open PRs that edit the same skill or doc section are stacked: cut each from the previous one's branch and read its diff, so they merge in order without restating the same rule.
+- Open PRs that edit the same skill or doc section are stacked: cut each from the previous one's branch and read its diff, so they merge in order without restating the same rule. Point the upper PR at `develop` before deleting the lower branch: a PR closed by its base's deletion can't be retargeted, and its content is lost.
 - Nobody pushes `develop` directly except a rebase (the auto-rebase's lease push, or the user's own verified rebase) or a regroup whose tree equals `develop`'s (`scripts/fork/regroup.py`, after pushing a `backup/` branch, with `--force-with-lease`). `develop` and `main` have no branch protection on purpose, since rebases force-push them.
 - A branch cut from `develop` before a rebase moved it: `git rebase --onto fork/develop <its old merge-base>`. A plain rebase replays the old upstream range along with it.
 
@@ -264,7 +264,7 @@ Fork slim, 2026-12-13: these hunks are neither customizations the user asked for
 - **Small code changes:**
   - the find module scope that skips trimming and `resolveDirectory` in `search/find/store.ts` (with the blank-scope `it.each` in `findScopes.test.ts`); `.catch(() => {})` on `writeClipboardText` in `services/dashboard.tsx` and `docker.tsx`; the `window_is_fullscreen` handler removed from `e2e/pluginMarkerIcons.spec.ts`; `verbatim: true` in `github/create/DirectionSelector.tsx`.
   - the `diffKey` and `stoppedActions` exports (their fork tests move to public behaviour); the two `StashesPanel.tsx` hunks and `stashListRefresh.test.tsx` (drop them once that test passes on upstream's panel).
-  - the pre-commit line in `package.json` (the cargo `PATH`, the missing-`node_modules` message and the worktree-local `lint-staged`, still called by name so knip counts the dependency). When it is dropped, also drop the sentences about the fork hook in `AGENTS.md` and `.agents/skills/openidea-upstream-pr/SKILL.md`.
+  - the pre-commit line in `package.json` (the cargo `PATH`, the install when `node_modules` is missing, the skip on branches without a `package.json` such as `pr-assets`, and the worktree-local `lint-staged`, still called by name so knip counts the dependency). When it is dropped, also drop the sentences about the fork hook in `AGENTS.md` and `.agents/skills/openidea-upstream-pr/SKILL.md`.
 
 These two are not slim items:
 

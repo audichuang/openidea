@@ -14,11 +14,12 @@
 - **Local E2E under `heavy`**: start Vite yourself on `OPENIDEA_E2E_PORT` first, because time queued for a `heavy` slot counts against Playwright's 60 s `webServer` start timeout. Stop it by the PID `lsof -t -iTCP:<port> -sTCP:LISTEN` reports: killing the `pnpm exec vite` wrapper leaves its node child on the port, serving files from before your edits.
 - **DOM benchmarks you write yourself**: force GC between cycles (live `Range`s from a synchronous loop are never collected and slow every later mutation), run each variant in its own browser process, and time the operation also without a layout just before it, since an `offsetHeight` between steps hides a forced layout.
 - **A probe that times the work after a keystroke** types inside a comment: an insert elsewhere can make a syntax error that sends the branch down its error path and hides the gain.
+- **jsdom timings only point at a suspect**: one read 140 ms per key where the app on macOS took 15–17 ms. Measure `main` in the app before choosing a topic.
 - **Other work on the Mac mini skews frame timings.** Check `heavy status` before a frame-timing run, and when one run comes out much worse, look in Loki (`{job="heavy",host="macmini"}`) for a build that overlapped it. The load average does not tell.
 
 ### Real WebKit, in the dev app
 
-Run the A/B in one session: launch `pnpm dev:app` from the `up/` worktree as `fork-verify` describes, swap only the changed file between `git show origin/main:<path>` and the PR version, and let hot reload pick it up. Commit your edits first: swapping back with `git checkout HEAD -- <files>` drops uncommitted ones. Alternate main/PR at least twice. Drive the workload through `window.__openideaPerf` with `.agents/skills/fork-verify/scripts/bridge-js.mjs <port> <window> '<js>'`. Example scripts: `.agent-work/ui-perf-fixes/upstream/U8v2/webkit/` (`ab.sh`, `measure.js`, `notes.md`).
+Run the A/B in one session: launch `pnpm dev:app` from the `up/` worktree as `fork-verify` describes, swap only the changed file between `git show origin/main:<path>` and the PR version, and let hot reload pick it up. Never swap files in a worktree a worker is still writing to; wait for its final report or use a second worktree. Commit your edits first: swapping back with `git checkout HEAD -- <files>` drops uncommitted ones. Alternate main/PR at least twice. Drive the workload through `window.__openideaPerf` with `.agents/skills/fork-verify/scripts/bridge-js.mjs <port> <window> '<js>'`. Example scripts: `.agent-work/ui-perf-fixes/upstream/U8v2/webkit/` (`ab.sh`, `measure.js`, `notes.md`).
 
 - **Drive the copy the app uses.** A hot-reloaded module is imported as `<path>?t=<timestamp>`, so a bare `import("/src/…")` from the bridge gets a second instance with its own zustand store, and `main` and the branch look the same. Get the URL from an importer's transformed source, e.g. `(await (await fetch('/src/features/vcs/branchOps.ts')).text()).match(/"([^"]*logStore\.ts[^"]*)"/)[1]`.
 - **Check which version is served before each arm**: `fetch` that URL and look for the changed line. After `git checkout` swaps a file back, Vite can keep serving the old source until the file is touched. If it still does, stop the app and launch `pnpm dev:app` again: file watching on the Mac mini can lag minutes, and with only frontend files changed the relaunch builds no Rust.
@@ -58,6 +59,7 @@ glibc hides it: rebuilds that level off on Linux kept growing `phys_footprint` o
 
 - Measure on the Mac. Build the crate's test binary in release, locally under `heavy`; no crate sets a global allocator, so it uses the system allocator like the app.
 - Run the workload N times per process, alternating `main` and the branch over at least 5 runs.
+- Count only processes that belong to the app, and list each pid with its name and MB: "started after the app" also picked up the user's shell and Safari's WebKit processes.
 - Read `footprint <pid>` and `vmmap --summary <pid>` before and after.
 
 ### Running tests on ubuntu

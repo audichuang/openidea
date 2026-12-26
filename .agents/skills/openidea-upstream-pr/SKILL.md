@@ -22,7 +22,7 @@ Before reading the fork's rules from `fork/develop`, fetch it with `git fetch fo
 
 ## When an upstream PR is allowed at all
 
-The user's rule (2026-11-28): only upstream's own bugs that still reproduce on `origin/main` go upstream, one problem per PR, meeting the no-regression bar in `pr`'s perf reference.
+The user's rule (2026-11-28): only upstream's own bugs that still reproduce on `origin/main` go upstream, one problem per PR, meeting the no-regression bar in `pr`'s perf reference. For performance here, a difference inside `main`'s own run-to-run spread is not a regression, and up to about 3% on a small project may ship next to a clear win on large ones when the body gives the number (user, 2026-12-27).
 
 - The fork-only features (ClipCode, Git Graph, window tabs and the like) and `FORK.md` standing decisions are never sent. Fork code that fell behind upstream is fixed in the fork by shrinking its footprint.
 - Security problems never go into a public PR or issue: see "Security problems" below.
@@ -94,7 +94,7 @@ Note risk signals in the reason so a worker can size the job: three or more late
 ### Scope of the change
 
 - Fix only the bug, one problem per PR. If the fix changes a wider rule than the bug needs, narrow it: the wider rule is a product call for an upstream issue.
-- Search open PRs and recent merges for duplicates first.
+- Search open PRs and recent merges for duplicates first. Before each push, on opening and before ready, also list every open upstream PR that touches the same file paths: a title search misses them, and `gh pr list --json files` stops at 100 files per PR (page `pulls/<n>/files` for larger ones). A hit that isn't ours stops the step until you have read its diff.
 - Before fixing a reported symptom, check with `git log -S` whether upstream chose it. Pasting a Finder-copied file as only its name, for example, is upstream's design outside Markdown.
 - Keep upstream's deliberate UI rules even when they limit the fix. Say so in the body and offer the alternative.
 - A trade-off the maintainer wrote into his direction on the issue is not a finding to fix: follow his wording, and state the consequence and the alternative in Review focus. Do check his premise against the code and ask in Review focus when it is off.
@@ -131,13 +131,13 @@ Almost every follow-up commit the maintainer pushed onto our branches fixed a pl
 
 ### Screenshots
 
-- Before/after screenshots for visible UI, and a recording for multi-step flows. Retake the after shots on the final head after every review fix that changes what they show.
+- Before/after screenshots for visible UI, and a recording for multi-step flows. Take the after shots once the review rounds are done, on the final head; retake them only when a later fix changes what they show.
 - A before/after pair shows the line where the compared states differ, and `cmp` the files before uploading: a crop that leaves that line out gives two identical images.
 - Crop to the editor island: the Project tree shows the checkout's local path and the title bar the fork branch.
 - English UI: `commands.settingsSet("global", "appearance.locale", JSON.stringify("en"))` in the dev app (its settings are in the worktree's own dev data dir, not the user's). Real drags: `.agents/skills/fork-verify/scripts/drag.swift`.
 - For a Before shot taken by swapping `main`'s frontend files into a running dev app, the file watcher may miss the swap and keep serving the fixed module: compare `fetch("/src/<path>")` with `fetch("/src/<path>?x=1")` in the app, and restart the dev app when they differ.
 - The Gradle tool window shows the guessed `default_tasks` until a sync succeeds: after rebuilding the dev app, press **Reload All Gradle Projects** before the shot.
-- Images go to the fork's `pr-assets` branch (fork PRs too), one subdirectory per PR with only the images added, embedded through `raw.githubusercontent.com` URLs. Use this rather than asking the user to sign in to a browser. Fetch `+refs/heads/pr-assets:refs/remotes/fork/pr-assets` before committing on top, because the remote's refspec leaves that branch out and the push would be rejected.
+- Images go to the fork's `pr-assets` branch (fork PRs too), one subdirectory per PR with only the images added, embedded through `raw.githubusercontent.com` URLs. Use this rather than asking the user to sign in to a browser; it departs from the template's drag-in instruction on purpose, so reviewers don't flag it. Fetch `+refs/heads/pr-assets:refs/remotes/fork/pr-assets` before committing on top, because the remote's refspec leaves that branch out and the push would be rejected.
 - Push the images before the PR body links them: raw.githubusercontent.com keeps serving a 404 it already answered for several minutes. While a PR is in review, upload changed shots to a new path instead of overwriting the ones its body shows.
 
 ## Branch, push, open
@@ -152,7 +152,7 @@ gh pr create -R l0ng-ai/openidea --draft --base main --head audichuang:up/<name>
 
 Working in the branch:
 
-- Run `pnpm install --frozen-lockfile --ignore-scripts` in each new `up/*` worktree before committing, and in every throwaway checkout of `main`. Never symlink `node_modules` into one: pnpm follows the link and rewrites the other worktree's dependencies. The shared pre-commit hook needs that worktree's `lint-staged`, and a hook refuses `--no-verify`. Commit with `PATH="$HOME/.cargo/bin:$PATH"`: the hook runs `rustfmt` and fails with `EACCES` without it.
+- Run `pnpm install --frozen-lockfile --ignore-scripts` in each new `up/*` worktree before committing, and in every throwaway checkout of `main`. Never symlink `node_modules` into one: pnpm follows the link and rewrites the other worktree's dependencies. Say the same in briefs for Codex or subagent reviews that run in a temporary copy. The shared pre-commit hook needs that worktree's `lint-staged`, and a hook refuses `--no-verify`. Commit with `PATH="$HOME/.cargo/bin:$PATH"`: the hook runs `rustfmt` and fails with `EACCES` without it.
 - Never carry fork commits. Check with `git log origin/main..HEAD`: every commit must be yours for this PR. If the change depends on a fix that exists only in the fork, bring that fix into the PR as its own commit and measure again.
 - Rebase onto the latest `origin/main` before opening. Once the PR is open, merge `origin/main` instead (the maintainer may have pushed onto the branch) and re-run the checks before every push. Run the frontend checks locally.
 - Squash with `git reset --soft $(git merge-base HEAD origin/main)`, never `git reset --soft origin/main`. A fetch in any worktree moves the shared `origin/main`; the new commit's tree then still holds the old `main` and silently reverts everything upstream merged in between, while `git rev-list HEAD..origin/main` prints 0.

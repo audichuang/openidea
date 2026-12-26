@@ -202,7 +202,7 @@ main 基底的鎖（`vX.Y.Z-main-<9 碼>`）走 develop-moved 或 approved 時�
 
 **快速檢查**（每次推 `rebase/vNEW` 之前都跑，幾分鐘內就有結果，把常見錯誤擋在推送前）：`pnpm install --frozen-lockfile --ignore-scripts && mkdir -p dist`，然後
 
-- `PATH="$HOME/.cargo/bin:$PATH" cargo fmt --all --check`（rustfmt 不編譯，在本機跑；要改就 `PATH="$HOME/.cargo/bin:$PATH" cargo fmt --all`）。
+- `PATH="$HOME/.cargo/bin:$PATH" cargo fmt --all --check`（rustfmt 不編譯，在本機跑；要改就 `PATH="$HOME/.cargo/bin:$PATH" cargo fmt --all`）。`sdk/rust/openidea-plugin` 不在 workspace 裡，另跑 `cargo fmt --check --manifest-path sdk/rust/openidea-plugin/Cargo.toml`。
 - `rust-remote clippy --workspace --all-targets -- -D warnings`：連測試一起編，上游新測試呼叫 fork 改過簽名的函式時在這裡就編不過。同一個 SHA 的完整閘門不必再跑一次 clippy。
 - `pnpm typecheck`、`pnpm lint`、`pnpm format:check`。
 - 上游 `ci.yml` 有沒有改：`shasum -a 256 .github/workflows/ci.yml` 和 `fork-ci.yml` 裡 `Upstream ci.yml unchanged` 的 pin 比。不同就照 FORK.md 先移植進 `fork-ci.yml` 並更新 pin（只更新 pin 的仍算 MECHANICAL，有移植的是修正 commit），不等 CI 告訴你。
@@ -214,7 +214,7 @@ main 基底的鎖（`vX.Y.Z-main-<9 碼>`）走 develop-moved 或 approved 時�
 
 **同一個 worktree 同時只跑一個 `rust-remote`**（bindings → clippy → targeted check 依序；前端閘門在本機，可以同時跑）：它把 worktree rsync 到 ubuntu 的 `build/<目錄名>` 再跑 cargo，兩條重疊時遠端的測試執行檔會不見。不同目錄名的 worktree 在遠端是不同目錄，可以平行。
 
-- 中斷過的 `rust-remote` 要連遠端一起停：先停本機那條的整棵程序樹（含 rsync、ssh），再跑 `ssh -n ubuntu 'for p in /proc/[0-9]*; do readlink "$p/cwd" 2>/dev/null | grep -Eq "^$HOME/build/<MAIN 的目錄名>(/|$)" && echo "${p#/proc/}"; done; echo end'`，把列出的 pid 所在的程序群組 kill（`kill -- -$(ps -o pgid= -p <pid> | tr -d ' ')`），輸出只剩 `end` 才在 `MAIN` 跑下一條；確認不了就交人。
+- 中斷過的 `rust-remote` 要連遠端一起停：先停本機那條的整棵程序樹（含 rsync、ssh），再跑 `ssh -n ubuntu 'for p in /proc/[0-9]*; do readlink "$p/cwd" 2>/dev/null | grep -Eq "^$(readlink -f "$HOME/build")/<MAIN 的目錄名>(/|$)" && echo "${p#/proc/}"; done; echo end'`，把列出的 pid 所在的程序群組 kill（`kill -- -$(ps -o pgid= -p <pid> | tr -d ' ')`），輸出只剩 `end` 才在 `MAIN` 跑下一條；確認不了就交人。
 - `MAIN` 有任何閘門在跑時不改 `MAIN` 的檔：測試會在執行中讀原始檔，`rust-remote` 結束時還會把遠端的 `Cargo.lock` 拉回來。修正另開 `git worktree add --detach ../ar-$RUN-fix HEAD`（它和每個 PR worktree 都先在裡面跑 `pnpm install --frozen-lockfile --ignore-scripts` 再 commit，pre-commit 要用本地的 lint-staged），閘門跑完再 `git cherry-pick` 回 `MAIN`。
 - 每項結果綁定它開跑時 `MAIN` 的 HEAD（開跑前 `git status --porcelain` 是空的）。跑完工作樹有變就代表測的不是那個 SHA：結果作廢，把變更照第 1 步第 4 點 commit（修正 commit）後重跑。
 - 派出去的審查者、Codex 只讀程式，不在 `MAIN` 跑 cargo 或 `rust-remote`；brief 裡寫明。
