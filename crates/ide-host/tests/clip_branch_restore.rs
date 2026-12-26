@@ -1,0 +1,317 @@
+//! Restoring branch commits never costs the user a file, a running `git am` or a changed commit.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use ide_host::ops::clip::{ClipBranchRestore, copy_branch_series, paste_branch_series};
+
+fn git_ok(dir: &Path, args: &[&str]) -> bool {
+    Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim_end().to_string()
+}
+
+fn init(dir: &Path) -> PathBuf {
+    fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q", "-b", "main"]);
+    configure(dir)
+}
+
+fn configure(dir: &Path) -> PathBuf {
+    for (k, v) in [
+        ("user.name", "Tester"),
+        ("user.email", "t@example.com"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+        ("gc.auto", "0"),
+    ] {
+        git(dir, &["config", k, v]);
+    }
+    dir.to_path_buf()
+}
+
+fn commit(dir: &Path, file: &str, content: &str, message: &str) {
+    let path = dir.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+    git(dir, &["add", "-A", "-f"]);
+    git(dir, &["commit", "-q", "--cleanup=verbatim", "-m", message]);
+}
+
+/// A repository on `topic`, one commit after `main`.
+fn start(dir: &Path) -> PathBuf {
+    let r = init(dir);
+    commit(&r, "base.txt", "one\ntwo\nthree\nfour\nfive\nsix\nseven\n", "root");
+    git(&r, &["checkout", "-q", "-b", "topic"]);
+    r
+}
+
+fn copy(r: &Path) -> String {
+    copy_branch_series(r, "topic", None, false).unwrap().text
+}
+
+fn paste(r: &Path, text: &str) -> Result<ClipBranchRestore, String> {
+    paste_branch_series(r, text, "restored", false).map_err(|e| e.message)
+}
+
+/// Every commit of `rev`: tree, author, author date and message.
+fn commits(r: &Path, rev: &str) -> String {
+    git(r, &["log", "--format=%T %an <%ae> %ad%n%B%n--", rev])
+}
+
+fn read(r: &Path, file: &str) -> String {
+    fs::read_to_string(r.join(file)).unwrap()
+}
+
+/// What a failed restore must leave as it was.
+fn state(r: &Path) -> (String, String, String, String) {
+    (
+        fs::read_to_string(r.join(".git/HEAD")).unwrap(),
+        git(r, &["for-each-ref"]),
+        git(r, &["status", "--porcelain", "--ignored"]),
+        git(r, &["worktree", "list"]),
+    )
+}
+
+/// Copies `topic`, restores it from `main` and expects the same commits.
+fn round_trip(r: &Path) {
+    let text = copy(r);
+    git(r, &["checkout", "-q", "main"]);
+    paste(r, &text).unwrap();
+    assert_eq!(commits(r, "restored"), commits(r, "topic"));
+    assert_eq!(git(r, &["rev-parse", "--abbrev-ref", "HEAD"]), "restored");
+    assert_eq!(git(r, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_failed_restore_keeps_an_ignored_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "build.txt", "branch\n", "add build");
+    commit(&r, "later.txt", "branch\n", "add later");
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    fs::write(r.join(".git/info/exclude"), "build.txt\n").unwrap();
+    fs::write(r.join("build.txt"), "only local copy\n").unwrap();
+    fs::write(r.join("later.txt"), "blocked\n").unwrap();
+    let before = state(&r);
+    let e = paste(&r, &text).unwrap_err();
+    assert!(e.contains("build.txt") && e.contains("later.txt"), "{e}");
+    assert_eq!(read(&r, "build.txt"), "only local copy\n");
+    assert_eq!(read(&r, "later.txt"), "blocked\n");
+    assert_eq!(state(&r), before);
+}
+
+#[test]
+fn a_restore_does_not_overwrite_an_ignored_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "build.txt", "branch\n", "add build");
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    fs::write(r.join(".git/info/exclude"), "build.txt\n").unwrap();
+    fs::write(r.join("build.txt"), "only local copy\n").unwrap();
+    let before = state(&r);
+    let e = paste(&r, &text).unwrap_err();
+    assert!(e.contains("build.txt"), "{e}");
+    assert_eq!(read(&r, "build.txt"), "only local copy\n");
+    assert_eq!(state(&r), before);
+}
+
+#[test]
+fn the_users_own_git_am_survives_a_restore() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "a.txt", "branch\n", "a");
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    commit(&r, "a.txt", "other\n", "clash");
+    let patch = tmp.path().join(".git/own.patch");
+    fs::write(&patch, &text).unwrap();
+    assert!(!git_ok(&r, &["am", patch.to_str().unwrap()]));
+    assert!(r.join(".git/rebase-apply").is_dir());
+    let before = state(&r);
+    paste(&r, &text).unwrap_err();
+    assert!(r.join(".git/rebase-apply/next").is_file());
+    assert_eq!(state(&r), before);
+}
+
+#[test]
+fn a_failed_restore_returns_to_the_branch_or_the_detached_commit() {
+    for detached in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = start(tmp.path());
+        commit(&r, "a.txt", "branch\n", "a");
+        commit(&r, "a.txt", "branch 2\n", "a again");
+        let text = copy(&r);
+        git(&r, &["checkout", "-q", "main"]);
+        commit(&r, "a.txt", "other\n", "clash");
+        if detached {
+            git(&r, &["checkout", "-q", "--detach"]);
+        }
+        let before = state(&r);
+        let e = paste_branch_series(&r, &text, "restored", true).unwrap_err().message;
+        assert_eq!(state(&r), before);
+        assert_eq!(read(&r, "a.txt"), "other\n");
+        assert!(!e.contains("git am --"), "{e}");
+    }
+}
+
+#[test]
+fn a_restore_from_a_detached_head_works() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "a.txt", "branch\n", "a");
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "--detach", "main"]);
+    assert_eq!(paste(&r, &text).unwrap().commits, 1);
+    assert_eq!(commits(&r, "restored"), commits(&r, "topic"));
+}
+
+#[test]
+fn an_empty_commit_is_restored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    git(&r, &["commit", "-q", "--allow-empty", "-m", "empty first", "-m", "with a body"]);
+    commit(&r, "a.txt", "a\n", "a");
+    git(&r, &["commit", "-q", "--allow-empty", "-m", "empty last"]);
+    round_trip(&r);
+}
+
+#[test]
+fn line_endings_and_trailing_spaces_are_restored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "crlf.txt", "l1\r\nl2\r\n", "crlf");
+    commit(&r, "crlf.txt", "l1\r\nl2 \r\nl3\n", "mixed");
+    commit(&r, "space.txt", "x  \n\n\n", "space");
+    git(&r, &["config", "apply.whitespace", "fix"]);
+    round_trip(&r);
+}
+
+#[test]
+fn subjects_keep_their_tags_and_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    for (i, m) in
+        ["[FIX] keep", "Re: reply", "[PATCH] odd", "one\ntwo\n\nbody", "修正 😀\n第二行", ""].iter().enumerate()
+    {
+        fs::write(r.join(format!("{i}.txt")), "x\n").unwrap();
+        git(&r, &["add", "-A"]);
+        git(&r, &["commit", "-q", "--cleanup=verbatim", "--allow-empty-message", "-m", m]);
+    }
+    round_trip(&r);
+}
+
+#[test]
+fn the_users_git_config_does_not_change_the_result() {
+    for (key, value) in [
+        ("format.noprefix", "true"),
+        ("diff.noprefix", "true"),
+        ("diff.mnemonicPrefix", "true"),
+        ("format.signOff", "true"),
+        ("format.coverLetter", "true"),
+        ("format.subjectPrefix", "TEAM"),
+        ("format.attach", "true"),
+        ("format.numbered", "true"),
+        ("format.useAutoBase", "true"),
+        ("format.from", "Someone <s@example.com>"),
+        ("format.headers", "X-Team: one"),
+        ("format.signature", ""),
+        ("format.mboxrd", "true"),
+        ("diff.context", "0"),
+        ("diff.submodule", "log"),
+        ("mailinfo.scissors", "true"),
+        ("am.threeWay", "false"),
+        ("core.autocrlf", "true"),
+        ("i18n.commitEncoding", "ISO-8859-1"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = start(tmp.path());
+        commit(&r, "inner/test.txt", "line  \n", "file\n\ntext\n\n-- >8 --\n\nmore");
+        commit(&r, "base.txt", "one\ntwo\nthree\nFOUR\nfive\nsix\nseven\n", "修正 middle");
+        git(&r, &["config", key, value]);
+        let text = copy(&r);
+        git(&r, &["checkout", "-q", "main"]);
+        let done = paste(&r, &text).unwrap_or_else(|e| panic!("{key}: {e}"));
+        assert_eq!(done.commits, 2, "{key}");
+        git(&r, &["config", "--unset", key]);
+        assert_eq!(commits(&r, "restored"), commits(&r, "topic"), "{key}");
+    }
+}
+
+#[test]
+fn an_entire_history_restores_into_a_new_repository() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(&tmp.path().join("from"));
+    commit(&r, "a.txt", "a\n", "a");
+    let text = copy_branch_series(&r, "topic", None, true).unwrap().text;
+    // The new branch may be the one the empty repository is already on.
+    for name in ["restored", "main"] {
+        let to = init(&tmp.path().join(name));
+        assert_eq!(paste_branch_series(&to, &text, name, false).unwrap().commits, 2);
+        assert_eq!(commits(&to, name), commits(&r, "topic"));
+        assert_eq!(git(&to, &["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn an_entire_history_restored_from_a_subfolder_replaces_every_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(&tmp.path().join("from"));
+    let text = copy_branch_series(&r, "topic", None, true).unwrap().text;
+    let to = init(&tmp.path().join("to"));
+    commit(&to, "sub/k.txt", "k\n", "other");
+    commit(&to, "top.txt", "top\n", "other 2");
+    paste_branch_series(&to.join("sub"), &text, "restored", false).unwrap();
+    assert_eq!(commits(&to, "restored"), commits(&r, "topic"));
+    assert_eq!(git(&to, &["status", "--porcelain"]), "");
+}
+
+/// Git's newer ref storage keeps `HEAD` elsewhere, also for the folder a restore works in.
+#[test]
+fn a_reftable_repository_restores() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Git 2.45 or later.
+    if !git_ok(tmp.path(), &["init", "-q", "-b", "main", "--ref-format=reftable", "to"]) {
+        return;
+    }
+    let r = start(&tmp.path().join("from"));
+    commit(&r, "a.txt", "a\n", "a");
+    let full = copy_branch_series(&r, "topic", None, true).unwrap().text;
+    let to = configure(&tmp.path().join("to"));
+    paste_branch_series(&to, &full, "full", false).unwrap();
+    assert_eq!(commits(&to, "full"), commits(&r, "topic"));
+    paste(&to, &copy(&r)).unwrap();
+    assert_eq!(commits(&to, "restored"), commits(&r, "topic"));
+}
+
+#[test]
+fn a_patch_from_another_tool_restores_without_its_prefix() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "a.txt", "a\n", "[FIX] a");
+    git(&r, &["commit", "-q", "--allow-empty", "-m", "nothing"]);
+    // What ClipCode for VS Code copies.
+    let base = format!("--base={}", git(&r, &["rev-parse", "main"]));
+    let text = git(&r, &["format-patch", "--stdout", &base, "main..topic"]) + "\n";
+    git(&r, &["checkout", "-q", "main"]);
+    paste(&r, &text).unwrap();
+    assert_eq!(commits(&r, "restored"), commits(&r, "topic"));
+    // The same text after an application turned its line ends to CRLF.
+    git(&r, &["checkout", "-q", "main"]);
+    paste_branch_series(&r, &text.replace('\n', "\r\n"), "crlf", false).unwrap();
+    assert_eq!(commits(&r, "crlf"), commits(&r, "topic"));
+}
