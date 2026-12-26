@@ -5,7 +5,10 @@ import { call, commands } from "@/platform/ipc";
 import { gitGraphBridge, type GitGraphRepoState, type GraphCommit } from "@/workbench/gitGraphBridge";
 import { branchRef } from "./viewState";
 
+/** Commits added to the graph at a time: laying out more in one go drops frames on a merge-heavy history. */
 export const PAGE = 300;
+/** Commits a later request asks for: each walks the whole history again whatever its size. */
+export const NEXT_PAGE = 3000;
 
 export interface GraphFilters {
   /** Branches to show; empty: every branch. */
@@ -20,8 +23,11 @@ interface Loaded {
   /** Which load of the list this is: a new one when the list is replaced, kept by page appends and vcs refreshes. */
   generation: number;
   commits: GraphCommit[];
+  /** Loaded commits after `commits`, not in the graph yet. */
+  ahead: GraphCommit[];
   branches: Branch[];
   loading: boolean;
+  /** The log has no commits after these. */
   done: boolean;
   error: string | null;
 }
@@ -82,6 +88,7 @@ const emptyLoaded = (key: string): Loaded => ({
   key,
   generation: 0,
   commits: [],
+  ahead: [],
   branches: [],
   loading: true,
   done: false,
@@ -108,6 +115,7 @@ export function useGraphData(repo: string | null, filters: GraphFilters, version
       setLoaded((cur) => (preserve && cur.key === base.key ? { ...cur, loading: true } : loadingState));
       try {
         const skip = base.commits.length;
+        const limit = skip ? NEXT_PAGE : PAGE;
         const page = await call(
           commands.vcsLog(repo, {
             branch: null,
@@ -116,17 +124,20 @@ export function useGraphData(repo: string | null, filters: GraphFilters, version
             author: null,
             text: null,
             skip,
-            limit: PAGE,
+            limit,
             order: "topo",
+            // Without the Git Log's colours and graph fields, which this view does not read.
+            listOnly: true,
           }),
         );
         if (latest.current !== loadingState) return;
         const tagged = page.map((c): GraphCommit => ({ ...c, repo }));
         const next: Loaded = {
           ...base,
-          commits: skip ? [...base.commits, ...tagged] : tagged,
+          commits: [...base.commits, ...tagged.slice(0, PAGE)],
+          ahead: tagged.slice(PAGE),
           loading: false,
-          done: page.length < PAGE,
+          done: page.length < limit,
           error: null,
         };
         latest.current = next;
@@ -181,8 +192,16 @@ export function useGraphData(repo: string | null, filters: GraphFilters, version
 
   const loadMore = useCallback(() => {
     const cur = latest.current;
-    if (cur.loading || cur.done || cur.key !== key) return;
-    void fetchPage(cur, true);
+    if (cur.loading || cur.key !== key) return;
+    if (cur.ahead.length) {
+      const next = {
+        ...cur,
+        commits: [...cur.commits, ...cur.ahead.slice(0, PAGE)],
+        ahead: cur.ahead.slice(PAGE),
+      };
+      latest.current = next;
+      setLoaded(next);
+    } else if (!cur.done) void fetchPage(cur, true);
   }, [fetchPage, key]);
 
   const current = repo && loaded.key === key ? loaded : emptyLoaded(key);
@@ -191,7 +210,7 @@ export function useGraphData(repo: string | null, filters: GraphFilters, version
     generation: current.generation,
     branches: current.branches,
     loading: !!repo && current.loading,
-    done: !repo || current.done,
+    done: !repo || (current.done && !current.ahead.length),
     error: current.error,
     loadMore,
     reload: () => setReloadKey((k) => k + 1),
