@@ -104,6 +104,21 @@ describe("graph pages", () => {
     expect(shown()).toEqual(history);
   });
 
+  it("asks again for the commits waiting to be shown after a refresh that moved no ref", async () => {
+    const full = ids(PAGE + 1000);
+    history = full.slice(0, PAGE + 450);
+    const { shown, more, rerender, result } = await open();
+    await more();
+    // Fetch Full History: more commits below, the same branches and tags.
+    history = full;
+    rerender({ filters: ALL, version: 1 });
+    await act(async () => {});
+    expect(shown()).toEqual(full.slice(0, 2 * PAGE));
+    // oxlint-disable-next-line no-await-in-loop -- each page follows the previous one
+    while (!result.current.done) await more();
+    expect(shown()).toEqual(full);
+  });
+
   it("is not done while the last commits wait to be shown", async () => {
     history = ids(PAGE + PAGE + 1);
     const { shown, more, result } = await open();

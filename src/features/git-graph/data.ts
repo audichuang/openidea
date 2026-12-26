@@ -164,7 +164,16 @@ export function useGraphData(repo: string | null, filters: GraphFilters, version
       }
       if (!isLive()) return;
       const signature = JSON.stringify([branches, tags]);
-      if (preserve && signature === refs.current) return;
+      if (preserve && signature === refs.current) {
+        // The history can still differ (Fetch Full History, a moved tag): ask again for what is not shown yet.
+        const cur = latest.current;
+        if (cur.ahead.length) {
+          const next = { ...cur, ahead: [], done: false };
+          latest.current = next;
+          setLoaded(next);
+        }
+        return;
+      }
       refs.current = signature;
       const generation = preserve ? latest.current.generation : ++generations.current;
       await fetchPage({ ...emptyLoaded(key), generation, branches }, preserve);
