@@ -40,8 +40,10 @@ export function hunkRepository(path: string, state = useVcs.getState()) {
 }
 
 function checkRepository({ path, repo }: ShownHunk) {
-  const { status, error, statusLoaded, operations } = useVcs.getState();
-  if (error) throw new Error(error);
+  const { status, error, statusError, statusLoaded, operations } = useVcs.getState();
+  // fork: a failed status read keeps the last status and reports through `statusError`.
+  const failed = error ?? statusError;
+  if (failed) throw new Error(failed);
   if (!statusLoaded || stagingAreaOn() || hunkRepository(path) !== repo) throw staleDiff();
   const files = status.filter((file) => repoOf(file.path) === repo);
   if (files.some((file) => effectiveKind(file) === "conflicted"))
