@@ -64,7 +64,8 @@ async function enablePush(push: MenuItem & { kind: "action" }, commit: GraphComm
   const isOn = async (rev: string) => (await call(commands.vcsMergeBase(commit.repo, commit.id, rev))) === commit.id;
   const [onHead, onUpstream] = await Promise.all([isOn("HEAD"), isOn("@{u}")]);
   if (!onHead || onUpstream) return;
-  // Right after a checkout in a terminal the store can still say detached. Asked only then: it counts every unpushed commit.
+  // Right after a checkout in a terminal the store can still say detached. Asked only then: it counts
+  // every unpushed commit.
   if (!useVcs.getState().heads[commit.repo]?.head && !(await call(commands.vcsBranchInfo(commit.repo))).head) return;
   push.disabled = false;
   useContextMenuStore.setState((s) =>

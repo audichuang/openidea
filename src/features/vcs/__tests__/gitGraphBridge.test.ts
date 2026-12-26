@@ -15,6 +15,8 @@ const history = {
   asked: [] as string[],
   /** The current branch as git answers it, not the store. */
   branch: "main" as string | null,
+  /** How often the current branch was asked for. */
+  branchAsked: 0,
   /** The rev whose query fails. */
   fails: null as string | null,
 };
@@ -45,6 +47,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       },
       vcsBranchInfo: async (repo: string) => {
         history.asked.push(repo);
+        history.branchAsked++;
         return {
           status: "ok",
           data: { head: history.branch, headCommit: "a", upstream: null, ahead: 0, behind: 0, operation: null },
@@ -150,7 +153,15 @@ const disabledOf = (items: MenuItem[], id: string) => {
 let dispose: () => void;
 
 beforeEach(() => {
-  Object.assign(history, { head: [], upstream: null, gate: null, asked: [], fails: null, branch: "main" });
+  Object.assign(history, {
+    head: [],
+    upstream: null,
+    gate: null,
+    asked: [],
+    fails: null,
+    branch: "main",
+    branchAsked: 0,
+  });
   backend.roots = [{ root: REPO, operation: null }];
   dispose = activate();
   useVcs.setState({
@@ -366,6 +377,7 @@ describe("git graph bridge", () => {
       expect(await enabled(local)).toBe(true);
       expect(await enabled(pushed)).toBe(false);
       expect(await enabled(other)).toBe(false);
+      expect(history.branchAsked).toBe(0);
     });
 
     it("is enabled on every commit of HEAD without an upstream, and on no other", async () => {
