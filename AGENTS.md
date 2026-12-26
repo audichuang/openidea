@@ -85,6 +85,17 @@ goes to the user), and before rebasing, merging into `develop`, or releasing.
 - java-analyzer: the knowledge base on ubuntu (`~/Project/java-analyzer-research`).
 - For a bug the user reports from their own machine, ask them for the app log; do not read it from the MacBook Pro.
 
+## Company data on the MacBook Pro
+
+- OpenIDEA conversations on the user's MacBook Pro can contain company data. Company projects, conversations and
+  their summaries, identifying details, screenshots, logs and measurements stay on that machine; files worth keeping
+  go in `~/.local/share/openidea-private/`, never in a synced folder or a repo.
+- Do not hand a session holding such data to Orca, and do not send the data to remote builds, other hosts, a bot, an
+  issue or a PR (this repo is public).
+- To pass on a finding, reproduce it from scratch with a synthetic or open-source project and send only the general
+  method and that case. Scan the text for company, project and person names and local paths before sending. What
+  cannot be separated from company data stays local.
+
 ## Checks
 
 Run what Fork CI runs for the parts you touched before opening a PR:
