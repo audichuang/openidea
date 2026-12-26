@@ -1,5 +1,8 @@
 //! macOS project tabs: native window tab groups behind the page's own tab bar.
-use crate::windows::{Launch, WindowsState};
+use crate::{
+    background_tab,
+    windows::{Launch, WindowsState},
+};
 use ide_core::{IdeError, IdeResult};
 use ide_workspace::window_groups::{TabbingPreference, WindowGroup, WindowGroups, should_group_new_project};
 use objc2::{
@@ -94,7 +97,7 @@ pub fn prepare_window_tabbing(mtm: MainThreadMarker) {
     NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
 }
 
-fn native(window: &WebviewWindow) -> Option<&'static NSWindow> {
+pub(crate) fn native(window: &WebviewWindow) -> Option<&'static NSWindow> {
     let pointer = window.ns_window().ok()?;
     Some(unsafe { &*pointer.cast::<NSWindow>() })
 }
@@ -227,12 +230,12 @@ fn frames_differ(a: NSRect, b: NSRect) -> bool {
         || a.size.height != b.size.height
 }
 
-fn web_view(window: &NSWindow) -> Option<Retained<NSView>> {
+pub(crate) fn web_view(window: &NSWindow) -> Option<Retained<NSView>> {
     let class = AnyClass::get(c"WKWebView")?;
     window.contentView()?.subviews().iter().find(|view| view.isKindOfClass(class))
 }
 
-fn webview_supports_prewarm(webview: &NSView) -> bool {
+pub(crate) fn webview_supports_prewarm(webview: &NSView) -> bool {
     unsafe {
         let has_setter: bool = msg_send![webview, respondsToSelector: sel!(_setWindowOcclusionDetectionEnabled:)];
         let has_getter: bool = msg_send![webview, respondsToSelector: sel!(_windowOcclusionDetectionEnabled)];
@@ -244,7 +247,7 @@ fn webview_supports_prewarm(webview: &NSView) -> bool {
     }
 }
 
-fn set_window_occlusion_detection_enabled(webview: &NSView, enabled: bool) {
+pub(crate) fn set_window_occlusion_detection_enabled(webview: &NSView, enabled: bool) {
     unsafe {
         let _: () = msg_send![webview, _setWindowOcclusionDetectionEnabled: enabled];
     }
@@ -283,6 +286,7 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
         );
         return false;
     };
+    background_tab::show_now(shown);
     without_animation(|| {
         // Joining into a new tab's desktop window would take the existing group out of full screen.
         for member in members.iter().filter(|m| m.label() != anchor.label()) {
@@ -327,6 +331,9 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
         for member in members {
             if let Some(window) = native(member) {
                 hide_tab_bar(window);
+                if member.label() != target.label() {
+                    background_tab::schedule(member);
+                }
             }
         }
     });
@@ -439,6 +446,7 @@ pub fn sync_tab_group(
                 shown.setFrame_display(reference_frame, false);
             }
 
+            let moved = background_tab::show(shown);
             if let Some(webview) = web_view(shown)
                 && webview_supports_prewarm(&webview)
             {
@@ -453,12 +461,9 @@ pub fn sync_tab_group(
                 let cb_members = members_for_setup.clone();
                 let cb_anchor = anchor_for_setup.clone();
                 let cb_target = target_for_setup.clone();
-                let block = block2::RcBlock::new(move || {
+                background_tab::after_drawn(&webview, moved, move || {
                     complete_pending_tab_switch(generation, &cb_members, &cb_anchor, &cb_target);
                 });
-                unsafe {
-                    let _: () = msg_send![&*webview, _doAfterNextPresentationUpdate: &*block];
-                }
                 return PrewarmOutcome::Waiting { generation, rx: done_rx };
             }
         }
@@ -499,6 +504,7 @@ pub fn move_tab_to_new_window(window: &WebviewWindow) -> tauri::Result<()> {
     on_main(window, move || {
         cancel_pending_tab_switch();
         let Some(native) = native(&target) else { return };
+        background_tab::show_now(native);
         if native.tabbedWindows().is_some_and(|tabs| tabs.count() > 1) {
             native.moveTabToNewWindow(None);
         }
