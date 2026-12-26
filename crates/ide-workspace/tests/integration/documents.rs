@@ -8,6 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod fork;
+
 #[derive(Default)]
 struct Recorder {
     log: Mutex<Vec<String>>,
