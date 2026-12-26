@@ -48,14 +48,15 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
 ```
 
 - vNEW＝`gh api repos/l0ng-ai/openidea/releases/latest --jq .tag_name`（須符合 `^v[0-9]+\.[0-9]+\.[0-9]+$`）。
-- vOLD＝`git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-fork*' fork/develop`。
+- vOLD＝`git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-fork*' fork/develop`。vNEW 比它新、但 `git ls-remote --tags fork "refs/tags/vNEW-fork.*"` 已有東西時，vOLD＝vNEW（和 precheck 相同）：旁支 release 的 tag 不在 develop 的歷史上，`git describe` 找不到它。
 - 鎖用 `git ls-remote fork 'refs/heads/rebase/*'` 判斷。
+- 不是由排程啟動（使用者要求跑或續跑）時，先跑 `"$SKILL_DIR/scripts/precheck.sh"`：印 `in flight`、`waiting for the user` 或 `release held` 就停，不動鎖，回報那一行。
 
 ### 有 `rebase/vX`：由上往下，做第一個符合的
 
 1. **hold**：先查鎖最新 PR 的 `hold-release`。
    - 已關閉的 PR 只認 `headRefOid` 和 hold 的 sha 都等於鎖 tip 的那次暫停，否則當作沒有 PR。
-   - 只認最後一次 hold，和 needs-human 之後的最後一則 approved；approved 的 sha 須等於 hold 和鎖 tip，不要求有 develop-moved。
+   - 只認最後一次 hold；approved 要排在最後一次 hold 與最後一則 needs-human 兩者之後，取最後一則，sha 須等於 hold 和鎖 tip，不要求有 develop-moved。
    - 未核可（`release held`）就停，不收鎖、不過期。PR 開著時 hold 格式錯或 tip 變了也擋，須補正確的 hold 再核可。
    - 已核可（`release approved`）：重開已關的 PR。核可的 tip 已在 `fork/develop` 歷史上就重留同 sha 的 develop-moved，接下一項；還沒移動則走 approved 那項的閘門與第 4 步，沿用 hold 記的 lease，不重留同一個 hold。
 2. **develop-moved**：PR 開著、有 `<!-- auto-rebase:develop-moved <sha> -->` 留言（前一次 run 移動 develop 後、發版途中死了，或發版失敗）→ vNEW=vX、PR=那個 PR，直接做第 6 步，發的是最後一則 develop-moved 留言裡的 sha；vOLD 與 OLD_DEVELOP 取 PR 說明。
@@ -69,7 +70,7 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
 3. **approved**：PR 開著、沒有 develop-moved、**最後一則** `<!-- auto-rebase:approved <sha> -->` 留言排在最後一則 needs-human 之後、sha 等於 `git rev-parse fork/rebase/vX`（和 precheck 同一個定義）。sha 不等代表核可後又推過，排在 needs-human 之前代表之前的 run 已拒絕它：兩者都是核可作廢，照下一項處理。符合就 vNEW=vX、PR=那個 PR，vOLD 與 OLD_DEVELOP 取 PR 說明，依序：
    1. 確認這個 sha 過了第 3 步的發版閘門（那裡的腳本結束碼 0）。核可只解除需要人決定的事（保留路徑、自審沒過的取捨），不取代發版閘門；上游也紅的檢查在交人前就照第 3b 步第 1 點處理。沒過就 PR 留言 `<!-- auto-rebase:needs-human -->` 說明 CI 哪裡不綠、核可不能放行，跳第 7 步。
    2. 確認上游沒撤回這個基底：
-      - 鎖名是 `vX.Y.Z-main-<9 碼>`（使用者指定的上游 main 基底，FORK.md Terms 的 Fork base）：`git merge-base --is-ancestor fork/ci-base/vX origin/main`，不成立才算撤回。`ci-base/vX` 指向新基底；PR 說明的 `upstream-base` 是舊基底，不能用。
+      - 鎖名是 `vX.Y.Z-main-<9 碼>`（使用者指定的上游 main 基底，FORK.md Terms 的「A `main` base」）：`git merge-base --is-ancestor fork/ci-base/vX origin/main`，不成立才算撤回。`ci-base/vX` 指向新基底；PR 說明的 `upstream-base` 是舊基底，不能用。
       - 其他鎖：`gh api repos/l0ng-ai/openidea/releases/tags/vX --jq .draft`，錯誤訊息含 `HTTP 404`（撤下或改回草稿的 Release 對外都是 404）或印出 `true` 就是撤回。其他失敗（403、額度用完、網路）都不算撤回：不留言，跳第 7 步，下一次排程再查（核可之後的 needs-human 會讓核可作廢）。
       - 撤回了就不移動、不發版，PR 留 needs-human 寫明撤回與鎖上不會被 rerere 重放的修正 commit（下一輪從頭 rebase 時要搬），跳第 7 步；precheck 等上游發下一版再收鎖。
    3. 都符合就 `git checkout --detach <sha>`，從第 4 步的「同一個 SHA」做起（不重跑 rebase 與閘門），接著第 5、6 步。
@@ -132,8 +133,8 @@ main 基底的鎖（`vX.Y.Z-main-<9 碼>`）走 develop-moved 或 approved 時�
    - `crates/ide-plugin/tests/fixtures/*/dist/plugin.wasm`、`plugin.wasm.sources` → `git checkout --ours -- <檔>`，第 4 點判定要不要重建
    - 腳本拒絕（exit 1）或其他任何檔 → MANUAL：保留 fork 功能、採上游新結構自己解；沒把握就 `git rebase --abort`，鎖留著，跳到第 7 步（開 PR、標 needs-human）。
    - **上游改寫 macOS 專案視窗群組（Tab 或全螢幕）而衝突** → MANUAL，但不是交人的產品決策，也不做 `revert(macos)`：這批檔從 2026-12-02 起以上游為底（FORK.md 的 standing decision）。
-     - `titlebar.rs` 沒有 fork hunk，整檔取上游。
-     - `macos.rs`、`window_groups.rs`、`windows.rs`、`commands/window{,_group}.rs`、`closeGuard.ts` 取上游那邊，再把 FORK.md 列的 fork 保留項（群組存還原與 `window_frames.rs`、`macos.rs` 的轉場追蹤與 `in_fullscreen*`、`cancelOperation:`、New Tab 走的 `JOINING_GROUP`）搬回新結構；上游改了保留項呼叫的函式就照上游改接。
+     - `titlebar.rs`、`closeGuard.ts`、`commands/window_group.rs` 沒有 fork hunk，整檔取上游。
+     - `macos.rs`、`window_groups.rs`、`windows.rs`、`commands/window.rs` 取上游那邊，再把 FORK.md「Standing decision: macOS window groups」列的 fork 保留項與 fork 修正逐項搬回新結構；上游改了保留項呼叫的函式就照上游改接。
      - 照常跑完閘門。這些檔在 FORK.md「Reserved for the user」第一項，由第 3c 步實機檢查全螢幕與 tab，沒過才交人。
    - **上游合進了 fork 某個功能的上游版**：
      1. 只對該上游 PR 的 hunk 取上游；同檔還有其他 fork hunk 就禁止整檔 `git checkout --ours`。解完對照 `git diff OB OT -- <檔>` 與 `git diff NB -- <檔>`（NB 是新上游基底），確認其餘 fork hunk 都在。
@@ -251,12 +252,12 @@ main 基底的鎖（`vX.Y.Z-main-<9 碼>`）走 develop-moved 或 approved 時�
 3. 舊 SHA 已跑出的結果（紅的 job、失敗的測試）照樣讀，寫進候選表；綠的結果不算最新 SHA 的證據。
 4. 最終 SHA 要同時滿足第 2 步沒有 fork 造成的紅、第 3 步發版閘門過，見第 4 步的「同一個 SHA」。
 
-上游也紅而暫加的 CI 排除（含工具設定，追蹤 issue 如 #813），對照上游 NB 的同一個 job：上游已綠的條目和 run 記在追蹤 issue 與第 7 步細節，這次 rebase 不移除（放回去會削弱閘門），第 7 步另開 PR。
+上游也紅而暫加的 CI 排除（含工具設定），對照上游 NB 的同一個 job：上游已綠的條目和 run 記在追蹤 issue 與第 7 步細節，這次 rebase 不移除（放回去會削弱閘門），第 7 步另開 PR。
 
 **發版閘門**：自審放行、移動 develop 與發版等的是必過的 job，不是整輪。必過＝macOS 的 Rust tests 與 E2E 以外的全部 job，加上 macOS job 的 `Clippy (macOS)` step。下面各步說「發版閘門過」都指這個腳本結束碼 0，run 還沒跑完也算：
 
 ```sh
-git show fork/develop:.github/scripts/fork-ci-evidence.sh > "$MAIN/.rebase-review/fork-ci-evidence.sh" && bash "$MAIN/.rebase-review/fork-ci-evidence.sh" <HEAD 完整 sha>
+mkdir -p "$MAIN/.rebase-review" && git show fork/develop:.github/scripts/fork-ci-evidence.sh > "$MAIN/.rebase-review/fork-ci-evidence.sh" && bash "$MAIN/.rebase-review/fork-ci-evidence.sh" <HEAD 完整 sha>
 ```
 
 - 輸出導到檔案、直接讀結束碼，不接 `| tail`（結束碼會變成 tail 的 0，rejected 被讀成過）。

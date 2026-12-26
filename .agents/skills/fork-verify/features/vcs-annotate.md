@@ -3,7 +3,8 @@
 ## Sub-features
 
 - Gutter column with date (4-digit year) and author per line.
-- Background color per commit: upstream's gutter menu › Options › Colors (Author / Order / Hide, Order by default; `--project-color-N` tints, saved in localStorage `openidea.vcs.annotateColors`).- Close Annotations from the same menus.
+- Background color per commit: upstream's gutter menu › Options › Colors (Author / Order / Hide, Order by default; `--project-color-N` tints, saved in localStorage `openidea.vcs.annotateColors`).
+- Close Annotations from the same menus.
 
 ## How to get to it (user POV)
 

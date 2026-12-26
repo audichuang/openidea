@@ -9,16 +9,16 @@ Load the global `pr` skill first: its body rules, evidence rules and `references
 
 Read the matching file in `references/` when you reach that step. From an `up/*` worktree, which has no fork files, use `git show fork/develop:.agents/skills/openidea-upstream-pr/references/<file>`.
 
-| When                                                                                                                          | File             |
-| ----------------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| Designing or reproducing a fix, or a review has blocked it twice: read "Any change", then the heading for your kind of change | `fix-lessons.md` |
-| Measuring before and after, frontend or Rust; running real Gradle or jdtls                                                    | `measuring.md`   |
-| An upstream CI job is red and the change doesn't explain it, or a test is flaky                                               | `ci-reds.md`     |
-| CodeRabbit has reviewed the PR                                                                                                | `coderabbit.md`  |
+| When                                                                                                                                                                   | File             |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| Designing or reproducing a fix, or a review has blocked it twice: read "Any change", then the heading for your kind of change                                          | `fix-lessons.md` |
+| Measuring before and after, frontend or Rust; running real Gradle or jdtls                                                                                             | `measuring.md`   |
+| An upstream CI job is red and the change doesn't explain it, is cancelled or stays queued; a test is flaky; or you want Fork CI (macOS Rust tests) on an `up/*` branch | `ci-reds.md`     |
+| CodeRabbit has reviewed the PR                                                                                                                                         | `coderabbit.md`  |
 
 Before reading the fork's rules from `fork/develop`, fetch it with `git fetch fork +refs/heads/develop:refs/remotes/fork/develop` and check that `git rev-parse fork/develop` equals `git ls-remote fork refs/heads/develop`. A worktree Orca creates from a PR narrows `remote.fork.fetch` to that one branch, so a plain `git fetch fork` leaves `fork/develop` at an old commit.
 
-`.agent-work/` paths below are in the main checkout, which an `up/*` worktree doesn't have.
+`.agent-work/` and `.agents/skills/fork-verify/` paths in this skill are in the main checkout, which an `up/*` worktree doesn't have: use absolute paths.
 
 ## When an upstream PR is allowed at all
 
@@ -31,7 +31,7 @@ The user's rule (2026-11-28): only upstream's own bugs that still reproduce on `
 From finished change to ready:
 
 1. Before opening: the local gates, an in-app check when behaviour changed, and an independent review (advisor or a second model) of the diff, the body and the evidence.
-2. Open it as a draft without asking first, and leave `gh-wait pr <n> -R l0ng-ai/openidea -t 240` in the background. Upstream CI takes 1–2 h, sometimes four when its queue is long, and `gh-wait` stops after 120 minutes by default. After a timeout, resume with `gh-wait run <id>`.
+2. Open it as a draft without asking first, and leave `gh-wait pr <n> -R l0ng-ai/openidea -t 240` in the background. Upstream CI takes 1–2 h, sometimes four when its queue is long, and `gh-wait` stops after 120 minutes by default. After a timeout, resume with `gh-wait run <id> -R l0ng-ai/openidea -t 240`.
 3. Fix only the reds this PR caused.
 4. Once CI is green, report to the admin (the Openidea管理員 bot). The PR moves to ready only after Fable judges it ready (the admin's rule since 2026-12-07).
 
@@ -64,7 +64,7 @@ Pick small, unambiguous fixes yourself and start. Skip:
 - Work likely to be blocked: the maintainer's active area, an unclear root cause, product calls.
 - Issues opened by contributors who send their own PRs fast (list: `.agent-work/upstream-prs/active-senders.md`).
 
-**The maintainer often fixes a fresh issue himself within hours**, and merges his own PR within a minute of opening it, so no duplicate check sees it coming. Most of his issue-fixing merges land within 7 h of the issue. The signs are strongest when the reporter names the file and line, proposes the fix, and filed several issues within minutes. While such an issue with no maintainer reply is under six hours old, stop at a red test and a sketch, and rerun the `gh pr list` check below before each expensive step (a Codex round, a dev-app slot). Prefer issues he has already answered without fixing.
+**The maintainer often fixes a fresh issue himself within hours**, and merges his own PR within a minute of opening it, so no duplicate check sees it coming. Most of his issue-fixing merges land within 7 h of the issue. The signs are strongest when the reporter names the file and line, proposes the fix, and filed several issues within minutes. While such an issue with no maintainer reply is under six hours old, stop at a red test and a sketch. At any age, rerun the `gh pr list` check below before each expensive step too (a Codex round, a dev-app slot), not only before implementing and pushing. Prefer issues he has already answered without fixing.
 
 **An issue that says its core strategy or scope is still open**, where any fix depends on that choice: look for the maintainer's direction in the issue and linked PRs first, and if there is none, ask in the issue before implementing. An acceptance list covering many cases is not by itself such an issue.
 

@@ -61,7 +61,7 @@
        - fork 的同一項檢查連紅兩次（nextest 或 Playwright 當場重試後仍紅，其餘照第 3 步重跑一次後仍紅）。job 沒跑到該項或逾時被取消不算。
        - fork 的失敗全都對得上上游那個 job 的失敗清單，證據不能來自這次的修正。
        - 只套在紅的平台與 job。測試用完整測試名（nextest `test(=…)`、Playwright 的 spec 與標題）；非測試只准在該工具的設定裡按完整路徑排除出錯的上游檔案，檢查多條規則時限該檔該條規則，不加行內抑制。
-       - 註解附 run 連結與拿掉條件，開 issue 或在追蹤 CI 排除的 issue 留言（如 #813），寫檢查項目、兩邊 run、失敗訊息與拿掉條件（上游修好後）。
+       - 註解附 run 連結與拿掉條件，開 issue，或在還開著的 CI 排除追蹤 issue 留言，寫檢查項目、兩邊 run、失敗訊息與拿掉條件（上游修好後）。
      - **對照分支**：
        - 做法：`git worktree add --detach ../ar-$RUN-control <NB>`，在裡面 `git checkout OLD_DEVELOP -- .github/workflows/fork-ci.yml .github/actions .github/scripts` 後 commit（取 rebase 前、跑過綠燈的 CI 設定，不取這一輪改過的），推到 `ci-control/vNEW`（不用 `rebase/`、`ci-base/` 前綴：precheck 把 `rebase/*` 當鎖），`gh workflow run fork-ci.yml -R audichuang/openidea --ref ci-control/vNEW` 跑同一個 job。E2E 也可以在 workflow 的 Playwright `container:` 映像重現（FORK.md Merge gate）。用完刪分支與 worktree。
        - 它跑的是 fork 的 CI。上游有這個測試 PASS 的 run（NB 的被取消時，看之後最近一個編過、跑到這個測試的上游 `main` run）而對照分支紅，代表紅的是 fork CI 的環境，不是上游：比對兩邊的 runner 映像與工具版本（JDK、Gradle、curl…），修 `fork-ci.yml` 的環境（修正 commit），不加 filter。
@@ -85,6 +85,7 @@
    - **fork 自己的測試跟隨上游有意的輸出變更**：上游 OB..NB 的 commit 有意改了某段輸出（例如把一段文字搬到別的元素），fork 沒改被測的那幾行程式，fork 自己的測試還斷言舊輸出，在新基底固定失敗。
      - fork 測試改成斷言新輸出：原斷言裡的每個值都保留、同樣精確（拆成幾個斷言可以，改成較寬的比較或少斷言一個值不行），而且上游有自己的測試鎖住新行為。
      - 審查者拿上游那個 commit、鎖住新行為的上游測試 `檔案:行`、`git diff NB NT` 在被測那幾行沒有 fork hunk 的結果與修正 commit 核對。
+   - **FORK.md 衝突時可丟的小 hunk 清單上的測試**：審查者只核對該檔在那裡已和上游相同，而且那個 hunk 在清單上。
 
 2. **對帳腳本**：第 1 步第 6 點先跑，第一輪自審沿用同一 NT 的報告，之後每輪重跑。同一個 Bash 呼叫裡取出並執行：
    ```sh
@@ -132,9 +133,9 @@
      - 現象與「已知問題總表」寫進 self-reviewed 留言、release notes 的「已知問題」和第 7 步的細節，docs PR 的編號補進第 7 步細節。
      - 不算剩下的 finding，不擋，也不用為它再審一輪。
 
-   - **上游功能的 finding**（使用者 2026-12-15 決定）：任何一輪都用測試、腳本或實機在純 NB 嘗試重現，查是不是 fork 程式、衝突解法、拿掉或漏搬 fork 防護造成的。歸因不明時，只有資料遺失在 NT 重現才當作 fork 造成。上游的安全問題不進總表或 release notes，只走上游 private advisory；fork 造成的照樣要修。由上往下取第一個符合的：
+   - **上游功能的 finding**（使用者 2026-12-15 決定）：任何一輪都用測試、腳本或實機在純 NB 嘗試重現，查是不是 fork 程式、衝突解法、拿掉或漏搬 fork 防護造成的。歸因不明時，只有資料遺失在 NT 重現才當作 fork 造成。安全問題（不論誰造成、是否早就存在）不進總表、release notes 或公開的 PR 留言，只記私下報告；上游的走上游 private advisory，fork 造成的照樣要修。由上往下取第一個符合的：
      - fork 造成的 → 照「其餘 finding」修或交人，防護照「輪中的修正」補回。
-     - 影響 FORK.md「Reserved for the user」（ClipCode 格式、更新鏈等）或弄壞 fork 功能 → 即使第 1 點沒命中檔案也交人（只影響視窗 chrome 照第 3c 步）。
+     - 上游問題影響 FORK.md「Reserved for the user」（ClipCode 格式、更新鏈等）或弄壞 fork 功能 → 即使第 1 點沒命中檔案也交人（只影響視窗 chrome 照第 3c 步）。上游只是換了做法、fork 功能還在的不算弄壞，看下一條。
      - 上游換掉 OT 上的行為、只是做法不同 → 照上游，fork 的舊版本與它的測試一起拿掉（2026-11-29 的 standing decision）。兩個例外：上游版沒有、在上游版上又重現得到它擋的問題的防護，照第 1 步第 3 點搬；換掉的入口讓 fork 功能（ClipCode、Git Graph、視窗 Tab、更新器或 FORK.md 標為 the user's call 的客製化）消失的是回歸，照上一條交人。
      - 牽涉的程式在 OT 就有、只是新功能讓它比較容易碰到 → 照「既有問題」不擋，另照「已知問題」的動作在 `docs/fork/known-issues.md` 加一列（一般的既有問題只列第 7 步細節，不進總表）。
      - 其餘在純 NB 重現的上游 bug（含資料遺失），以及純 NB 重現不出的 finding（讀碼推論不算重現），即使評為 high、blocking → 只照「已知問題」的寫法在 `docs/fork/known-issues.md` 加一列（NB 的 `檔案:行`、重現結果或「未重現」），列進 self-reviewed 留言、release notes 與第 7 步細節，不修、不加開關、不交人。既有開關照第 3d 步。
