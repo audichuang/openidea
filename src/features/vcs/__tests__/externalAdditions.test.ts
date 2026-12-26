@@ -100,6 +100,30 @@ afterEach(() => {
 });
 
 describe("external file additions through the VCS store", () => {
+  it("fork: takes no baseline from a status that could not be read", async () => {
+    const old = file("/p/Existing.cs");
+    files = [];
+    await refreshNow();
+    await refreshNow();
+    await flush();
+    expect(useVcs.getState()).toMatchObject({ statusLoaded: true, rootsSettled: true });
+    files = [old];
+    vi.mocked(commands.vcsStatus).mockResolvedValue({
+      status: "error",
+      error: { kind: "io", message: "boom" },
+    } as never);
+    await refreshNow();
+    expect(useVcs.getState().statusError).toBeTruthy();
+    useProject.setState({ settings: settings(true) });
+    await flush();
+    vi.mocked(commands.vcsStatus).mockImplementation(async () => ok(files));
+    emitLocalIdeEvent({ type: "fsChanged", created: [old.path], modified: [], removed: [], ignoreRules: [] });
+    await vi.advanceTimersByTimeAsync(300);
+    await refreshNow();
+    await flush();
+    expect(commands.vcsStage).not.toHaveBeenCalled();
+  });
+
   it("does not stage an old file revealed by an ignore-rule refresh", async () => {
     const hidden = "/p/build/Existing.bin";
     const added = "/p/External.cs";

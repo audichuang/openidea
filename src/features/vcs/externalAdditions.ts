@@ -19,6 +19,8 @@ const settled = (state: VcsState) =>
   state.rootsSettled &&
   !state.loading &&
   !state.error &&
+  // fork: a failed status read keeps the last status and reports through `statusError`.
+  !state.statusError &&
   !useProject.getState().opening;
 
 /**
