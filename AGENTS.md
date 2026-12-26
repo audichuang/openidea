@@ -82,6 +82,15 @@ colours and metrics).
   a commit pushed after the merge goes in a follow-up PR cherry-picked onto `fork/develop` (#1081 merged without
   its last Codex fix, #1086).
 
+## Where a lesson goes
+
+- How this project works (code, checks, CI, rebase, upstream PRs): here when almost every task needs it, else
+  `FORK.md`, `docs/fork/` or the skill that owns the step. Edit the existing sentence before adding one.
+- How the Openidea管理員 bot handles events (patrol, dispatch, worker slots, what it reports): its own files in
+  `~/.orca/bots/bot-3`, never here. Those point to this repo's rules instead of restating them.
+- java-analyzer: the knowledge base on ubuntu (`~/Project/java-analyzer-research`).
+- For a bug the user reports from their own machine, ask them for the app log; do not read it from the MacBook Pro.
+
 ## Checks
 
 Run what Fork CI runs for the parts you touched before opening a PR:

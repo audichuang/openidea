@@ -7,7 +7,7 @@ while IFS= read -r f; do
   case "$f" in
     # Never reaches the app or a test: agent docs, fork rules, the auto-rebase skill.
     # The release workflow only runs on a fork tag; CI cannot exercise it.
-    *.md|docs/*|LICENSE|NOTICE|.claude/*|scripts/fork/*|.github/workflows/fork-release.yml|.github/actions/fork-release-setup/*) ;;
+    *.md|docs/*|LICENSE|NOTICE|.agents/*|.claude/*|scripts/fork/*|.github/workflows/fork-release.yml|.github/actions/fork-release-setup/*) ;;
     # The crate manifests are read by a frontend test too (scripts/smoke-paths.test.ts, upstream's ci.yml).
     Cargo.toml|crates/*/Cargo.toml) rust=true; web=true ;;
     # Backend files frontend tests and e2e fixtures load (upstream's ci.yml read_by_web).
