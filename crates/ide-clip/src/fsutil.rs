@@ -182,8 +182,9 @@ fn write_bytes_file_observed(path: &Path, content: &[u8], written: &mut dyn FnMu
     // Our own exclusive create: a fresh random name, never an existing
     // entry or link. tempfile's default would mark the file temporary on
     // Windows. It starts 0600, so no other user reads the bytes through it,
-    // and gets its final mode only once they are written.
-    let mut tmp = tempfile::Builder::new().prefix(".snip-write.").make_in(parent, |p| {
+    // and gets its final mode only once they are written. The marker is the one ide-vfs's watcher skips
+    // (`is_atomic_temp`): a reported temporary file could be added to Git by "Add silently".
+    let mut tmp = tempfile::Builder::new().prefix(".snip-write.openidea-tmp-").make_in(parent, |p| {
         let mut opts = fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -291,6 +292,15 @@ mod tests {
                 WalkItem::SymlinkedDir(p) => format!("@{}", p.strip_prefix(root).unwrap().display()),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_temporary_file_has_a_name_the_watcher_skips() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut seen = None;
+        write_bytes_file_observed(&dir.path().join("a.zip"), b"x", &mut |tmp| seen = Some(tmp.to_owned())).unwrap();
+        let name = seen.unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with('.') && name.contains(".openidea-tmp-"), "{name}");
     }
 
     #[test]
