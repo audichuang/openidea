@@ -11,7 +11,7 @@ on:
     types: [opened, synchronize, reopened]
   # A dispatch can leave job groups out (all on by default), e.g. only macOS for an upstream PR's
   # ci/<name> branch. A run that leaves any out skips "Fork CI release gate", so it is no release evidence,
-  # and on develop and rebase/** the inputs are ignored: every run there checks everything.
+  # and on develop and rebase/** those inputs are ignored (not "hosted"): every run there checks everything.
   workflow_dispatch:
     inputs:
       macos: { description: "Rust tests on macOS (with macOS clippy)", type: boolean, default: true }

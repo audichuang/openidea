@@ -51,9 +51,9 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
 - vOLD＝`git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-fork*' fork/develop`。vNEW 比它新、但 `git ls-remote --tags fork "refs/tags/vNEW-fork.*"` 已有東西時，vOLD＝vNEW（和 precheck 相同）：旁支 release 的 tag 不在 develop 的歷史上，`git describe` 找不到它。
 - 鎖用 `git ls-remote fork 'refs/heads/rebase/*'` 判斷。
 - 每次 run（排程、管理員 bot、使用者要求跑或續跑都一樣）在做下面的判斷前先跑一次 `"$SKILL_DIR/scripts/precheck.sh"`：bot 在核可後會直接啟動，不一定經過它。有 `rebase/*` 鎖時照結束碼與它印的最後一行：
-  - 印 `in flight` 或 `stale lock`，而鎖的 tip 就是這個 session 最後推上去的 sha：接著原本的步驟做，不走下面的清單。
+  - 印 `in flight` 或 `stale lock`，而這把鎖是這個 session 的（tip 是它最後推上去的 sha，或它就是從這把鎖的 hold 核可、develop-moved、approved 接手，而 tip 之後沒變過）：接著原本的步驟做，不走下面的清單。
   - 印 `in flight` 而使用者確認前一輪已經死了：照下面的清單往下做。
-  - 其他結束碼不是 0 的（別人的 `in flight`、`waiting for the user`、`release held`、查詢失敗的 `… skipped`、`precheck failed`）：停，不動鎖，回報那一行。`waiting for the user` 與 `release held` 沒有例外，鎖是自己上的也要等核可。
+  - 其他結束碼不是 0 的（別人的 `in flight`、`waiting for the user`、`release held`、查詢失敗的 `… skipped`、`precheck failed`）：停，不動鎖，回報那一行。`waiting for the user` 與 `release held` 沒有例外，鎖是自己上的也要等核可。查詢失敗而鎖是這個 session 的（定義同第一點）：隔 5 分鐘重跑 precheck，連續 3 次都失敗才停。
   - 其他結束碼是 0 的：照下面的清單往下做。
 
 ### 有 `rebase/vX`：由上往下，做第一個符合的
