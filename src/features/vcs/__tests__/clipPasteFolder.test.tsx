@@ -173,6 +173,77 @@ describe("Paste and Restore on a folder", () => {
     expect(under.getAttribute("aria-checked")).toBe("false");
   });
 
+  it("keeps what was unticked by hand off after every change of destination", async () => {
+    const files = (at: string) => [
+      file(`${at}a.ts`, "create", 0, "a.ts"),
+      file(`${at}b.ts`, "create", 1, "b.ts"),
+      file(`${at}c.ts`, at === "docs/" ? "overwrite" : "create", 2, "c.ts"),
+    ];
+    const again = vi.spyOn(commands, "clipPastePreview");
+    vi.spyOn(commands, "pathCompletions").mockResolvedValue({ status: "ok", data: [] });
+    vi.spyOn(commands, "fsEntryKind").mockResolvedValue({ status: "ok", data: "dir" });
+    const apply = vi.spyOn(commands, "clipPasteApply").mockResolvedValue({ status: "ok", data: {} as never });
+    render(<VcsDialogHost />);
+    render(
+      <PastePreviewDialog
+        text="payload"
+        target={{ dest: "/p", repo: null }}
+        initial={preview(7, files("demo/"))}
+        start={{ folder: "demo", remaps: ["a.ts", "b.ts", "c.ts"].map((f) => [f, `demo/${f}`]) }}
+        onClose={() => {}}
+      />,
+    );
+    fireEvent.mouseDown(screen.getByRole("checkbox", { name: "Restore demo/a.ts" }), { button: 0 });
+    again.mockResolvedValue({ status: "ok", data: preview(8, files("docs/")) });
+    fireEvent.click(screen.getByRole("button", { name: /Move All To/ }));
+    const to = await screen.findByRole<HTMLInputElement>("combobox");
+    fireEvent.change(to, { target: { value: "docs" } });
+    fireEvent.submit(to.form!);
+    await screen.findByText("/p/docs");
+    again.mockResolvedValue({ status: "ok", data: preview(9, files("")) });
+    fireEvent.click(screen.getByRole("button", { name: "Reset Destinations" }));
+    await screen.findByText("/p");
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(apply).toHaveBeenCalled());
+    // a.ts stays off; c.ts was off only because it would have overwritten docs/c.ts.
+    expect(apply.mock.calls[0]![0]).toMatchObject({ id: 9, uncheckedCreates: [0], overwrite: [] });
+  });
+
+  it("keeps deletions off under the suggestion once one was unticked, whatever was ticked again", async () => {
+    const suggestion = { suggestion: 'place everything under "backup/"', suggestionFolder: null };
+    const deletions = (at: string) => [
+      file("a.ts"),
+      file(`${at}x.ts`, "delete", 0, null),
+      file(`${at}y.ts`, "delete", 1, null),
+    ];
+    vi.spyOn(commands, "clipPastePreview").mockResolvedValue({
+      status: "ok",
+      data: preview(8, deletions("backup/"), { ...suggestion, adjusted: true }),
+    });
+    render(
+      <PastePreviewDialog
+        text="payload"
+        target={{ dest: "/p", repo: null }}
+        initial={preview(7, deletions(""), suggestion)}
+        onClose={() => {}}
+      />,
+    );
+    const press = (name: string) => fireEvent.mouseDown(screen.getByRole("checkbox", { name }), { button: 0 });
+    press("Restore x.ts");
+    press("Restore y.ts");
+    press("Restore y.ts");
+    fireEvent.click(screen.getByRole("checkbox", { name: /place everything/ }));
+    const under = await screen.findByRole("checkbox", { name: "Restore the files in backup" });
+    expect(under.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("releases the preview when the dialog is cancelled", () => {
+    const discard = vi.spyOn(commands, "clipPasteDiscard").mockResolvedValue({ status: "ok", data: null });
+    show(moved);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(discard).toHaveBeenCalledWith(7);
+  });
+
   it("keeps showing the old destination when moving there is refused", async () => {
     const again = vi
       .spyOn(commands, "clipPastePreview")

@@ -742,6 +742,8 @@ export const commands = {
 	clipPasteApply: (apply: ClipPasteApply) => typedError<ClipPasteResult, IdeError>(__TAURI_INVOKE("clip_paste_apply", { apply })),
 	/**  Paste Branch Commits: restores an mbox as the new branch `name` (`git am --3way`). */
 	clipPasteBranchSeries: (repo: string, text: string, name: string, onHead: boolean) => typedError<ClipBranchRestore, IdeError>(__TAURI_INVOKE("clip_paste_branch_series", { repo, text, name, onHead })),
+	/**  The dialog of the preview `id` closed without applying it: its files are no longer held in memory. */
+	clipPasteDiscard: (id: number) => typedError<null, IdeError>(__TAURI_INVOKE("clip_paste_discard", { id })),
 	/**
 	 *  Plans pasting `text`: files restore under `dest` (default: the project root),
 	 *  commits replay into `repo` (the selected repository; default: `dest`'s). Nothing
