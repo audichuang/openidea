@@ -50,7 +50,7 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
 - vNEW＝`gh api repos/l0ng-ai/openidea/releases/latest --jq .tag_name`（須符合 `^v[0-9]+\.[0-9]+\.[0-9]+$`）。
 - vOLD＝`git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-fork*' fork/develop`。vNEW 比它新、但 `git ls-remote --tags fork "refs/tags/vNEW-fork.*"` 已有東西時，vOLD＝vNEW（和 precheck 相同）：旁支 release 的 tag 不在 develop 的歷史上，`git describe` 找不到它。
 - 鎖用 `git ls-remote fork 'refs/heads/rebase/*'` 判斷。
-- 不是由排程啟動（使用者要求跑或續跑）時，先跑 `"$SKILL_DIR/scripts/precheck.sh"`：印 `in flight`、`waiting for the user` 或 `release held` 就停，不動鎖，回報那一行。
+- 使用者要求跑或續跑時（排程，以及管理員 bot 在 precheck 放行後開的 run 都不算），先跑一次 `"$SKILL_DIR/scripts/precheck.sh"`。有 `rebase/*` 鎖而結束碼不是 0（`in flight`、`waiting for the user`、`release held`，或查詢失敗的 `… skipped`）就停，不動鎖，回報那一行。只有兩個例外：鎖是這個 session 自己上的，就接著原本的步驟做，不重跑 precheck；印的是 `in flight` 而使用者確認前一輪已經死了，就照下面的清單往下做。`waiting for the user` 與 `release held` 沒有例外，要等核可。
 
 ### 有 `rebase/vX`：由上往下，做第一個符合的
 
@@ -134,7 +134,7 @@ main 基底的鎖（`vX.Y.Z-main-<9 碼>`）走 develop-moved 或 approved 時�
    - 腳本拒絕（exit 1）或其他任何檔 → MANUAL：保留 fork 功能、採上游新結構自己解；沒把握就 `git rebase --abort`，鎖留著，跳到第 7 步（開 PR、標 needs-human）。
    - **上游改寫 macOS 專案視窗群組（Tab 或全螢幕）而衝突** → MANUAL，但不是交人的產品決策，也不做 `revert(macos)`：這批檔從 2026-12-02 起以上游為底（FORK.md 的 standing decision）。
      - `titlebar.rs`、`closeGuard.ts`、`commands/window_group.rs` 沒有 fork hunk，整檔取上游。
-     - `macos.rs`、`window_groups.rs`、`windows.rs`、`commands/window.rs` 取上游那邊，再把 FORK.md「Standing decision: macOS window groups」列的 fork 保留項與 fork 修正逐項搬回新結構；上游改了保留項呼叫的函式就照上游改接。
+     - `macos.rs`、`window_groups.rs`、`windows.rs`、`commands/window.rs` 的衝突 hunk 取上游那邊，再把 FORK.md「Standing decision: macOS window groups」列的 fork 保留項與 fork 修正逐項搬回新結構；上游改了保留項呼叫的函式就照上游改接。同檔的其他 fork hunk 也要留著：`commands/window.rs` 還有更新器的接點（FORK.md「Standing decision: the updater」）與 `app_build_info` 的 fork 版本號。解完用 `git diff NB -- <檔>` 核對。
      - 照常跑完閘門。這些檔在 FORK.md「Reserved for the user」第一項，由第 3c 步實機檢查全螢幕與 tab，沒過才交人。
    - **上游合進了 fork 某個功能的上游版**：
      1. 只對該上游 PR 的 hunk 取上游；同檔還有其他 fork hunk 就禁止整檔 `git checkout --ours`。解完對照 `git diff OB OT -- <檔>` 與 `git diff NB -- <檔>`（NB 是新上游基底），確認其餘 fork hunk 都在。
