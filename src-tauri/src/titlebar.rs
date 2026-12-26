@@ -305,7 +305,7 @@ fn overlaps(a: NSRect, b: NSRect) -> bool {
         && b.origin.y < a.origin.y + a.size.height
 }
 
-fn same_window(a: &NSWindow, b: &NSWindow) -> bool {
+pub(crate) fn same_window(a: &NSWindow, b: &NSWindow) -> bool {
     std::ptr::from_ref(a) == std::ptr::from_ref(b)
 }
 
@@ -414,7 +414,7 @@ fn watch_strip_updates(strip: &NSWindow, state: &Rc<Fullscreen>) -> Observer {
     Observer(observer)
 }
 
-fn noted_window(note: std::ptr::NonNull<objc2_foundation::NSNotification>) -> Option<Retained<NSWindow>> {
+pub(crate) fn noted_window(note: std::ptr::NonNull<objc2_foundation::NSNotification>) -> Option<Retained<NSWindow>> {
     let note = unsafe { note.as_ref() };
     note.object()?.downcast().ok()
 }

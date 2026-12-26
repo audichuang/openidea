@@ -247,6 +247,9 @@ pub fn focused(app: &AppHandle, label: &str) {
     let shown = groups.shown(label);
     drop(groups);
     if shown {
+        for member in members.iter().filter(|m| m.label() != label) {
+            crate::background_tab::schedule(member);
+        }
         state.clear_backgrounded(label);
         if let Some(group) = state.groups.lock().group(label) {
             for member in &group.members {
