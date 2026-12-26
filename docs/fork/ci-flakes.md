@@ -9,7 +9,7 @@
 | 原 issue | 測試 | 平台 | 最近狀況 | 下一步 |
 | --- | --- | --- | --- | --- |
 | #560 | `ide-build jbuild` Gradle 測試（檔案鎖競爭） | ubuntu、Windows | 12-09 前 Windows 2 次（runs 48140353938、48010450016） | 上游未修 |
-| #779 | `ide-run xcode::tests::a_debug_launch_waits_for_the_debugger_and_prints_the_apps_pid` | macOS | 12-05 紅 3 次（#808、#822）；12-21 develop run 50709625875 第一次卡滿 600 秒逾時，重試才過 | 已超過三次，要開 issue 查原因 |
+| #779 | `ide-run xcode::tests::a_debug_launch_waits_for_the_debugger_and_prints_the_apps_pid` | macOS | 12-05 紅 3 次（#808、#822）；12-21 develop run 50709625875 第一次卡滿 600 秒逾時，重試才過 | 原因：bash 3.2（macOS 的 `/bin/sh`）的訊號競態，12-26 本機各重現（1500 次卡 12 次）。Stop 的訊號落在印出 pid 與 `wait $launch` 之間時，`launch_script` 的 `wait` 醒不來，產品程式也會。交 Openidea管理員排上游 PR |
 | #829 | `ide-host` `tests/integration/agent_automations.rs` 的 `wait_until`（400 × 20 ms）與 cron 減 60 秒（:616） | 三平台 | 12-09 盤點後沒再記到 | 上游 PR 候選 |
 | — | `ide-search line::tests::a_long_line_with_many_windows_is_cut_in_linear_time`（2 秒處理 4 MB 的時間門檻） | macOS | run 48146812462 紅 1 次 | 再出現就開 issue |
 | — | 其他重試才過一次：`ide-terminal windows_busy::idle_git_bash_is_not_busy`、`ide-profiler a_coroutines_time_includes_its_awaits`（2 次）、E2E `commentFolding:21`、`dotnetSolutionEdit:105`、`switcherLayout:3` | 各平台 | 12-08～09 | 觀察 |
@@ -17,9 +17,9 @@
 | #1186 | `ide-host::integration remote_daemon::a_phone_pairs_with_the_remote_host_without_a_desktop_grant` | 自架 macOS 27（openidea-mbp） | **排除中**（只在 self-hosted）。原本 4 次裡 2 次連紅；12-22 拿掉排除跑 1 次過，之後 MacBook Pro 離線沒再跑 | MacBook Pro 在家時連三次不加排除都過就拿掉排除 |
 | — | `e2e/markdownLargePreview.spec.ts:287`（large previews preserve table navigation…） | Linux E2E 容器 | 12-22 develop run 50942084125 的 E2E 7/12 job 內連紅兩次（第 1 次） | 再出現時查原因 |
 | — | `src/editor/core/extendSelection.test.ts`「selects a block's content as whole lines, not from the brace's line end」 | Frontend tests（Linux） | 12-22 develop run 50960569597 的 3/3 紅一次，重跑通過；同一份程式在 PR #1238 是綠的 | 再出現時查原因 |
-| — | `ide-run xcode::tests::the_log_stream_ends_with_a_failed_or_stopped_build` | hosted macOS | 3 次都是第一次卡滿 600 秒逾時、重試才過：runs 49474548939（12-15）、50942084125（12-22）、51229399840（12-23） | 已到三次，要開 issue 查原因（和 #779 一起看） |
+| — | `ide-run xcode::tests::the_log_stream_ends_with_a_failed_or_stopped_build` | hosted macOS | 3 次都是第一次卡滿 600 秒逾時、重試才過：runs 49474548939（12-15）、50942084125（12-22）、51229399840（12-23） | 原因：bash 3.2（macOS 的 `/bin/sh`）的訊號競態，12-26 本機各重現（1500 次卡 38 次）。假 `xcodebuild` 的 `while … sleep 0.05` 在 `sleep` 正常結束的瞬間收到 SIGINT 會吞掉訊號；加 INT trap 或改 `exec sleep` 後 1500 次都沒卡。交 Openidea管理員排上游 PR |
 | — | `ide-host::integration groovy_excluded_classpath` 的 `a_project_in_a_folder_the_window_skips_keeps_its_own_classpath`、`a_folder_excluded_in_an_attached_project_leaves_its_classpath` | Windows | 12-23 run 51229399840 各重試才過 1 次 | 觀察 |
-| — | `ide-profiler::dotnet_trace a_stopped_run_keeps_its_samples` | Windows | 12-17～24 共 7 個 job；develop run 50152910087、51051168231 都在同一個 job 內連紅兩次 | 已超過三次，要開 issue 查原因 |
-| — | `ide-host::integration groovy_excluded_classpath` 的 `a_nested_project_in_an_excluded_folder…` | Windows | 12-20～25 共 6 個 job，看到的都是重試才過（develop run 51733246558） | 已超過三次，要開 issue 查原因 |
+| — | `ide-profiler::dotnet_trace a_stopped_run_keeps_its_samples` | Windows | 12-17～24 共 7 個 job；develop run 50152910087、51051168231 都在同一個 job 內連紅兩次 | 原因：`stopped_with` 固定跑 4 秒就停，runner 慢時 dotnet 還在啟動，trace 沒寫出或 `IsPrime` 不到 500 ms。改成等到有樣本再停。交 Openidea管理員排上游 PR |
+| — | `ide-host::integration groovy_excluded_classpath` 的 `a_nested_project_in_an_excluded_folder…` | Windows | 12-20～25 共 6 個 job，看到的都是重試才過（develop run 51733246558） | 該 run 的紅是 `eventually` 等伺服器就緒只給約 5 秒（500 × 10 ms），重試 1 秒內就過；放寬上限即可。交 Openidea管理員排上游 PR |
 
 <!-- prettier-ignore-end -->
