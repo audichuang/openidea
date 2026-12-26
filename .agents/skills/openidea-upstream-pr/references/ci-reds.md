@@ -49,7 +49,9 @@ To reproduce an E2E red on the base without a local `heavy` slot, run Playwright
 ## Local runs that are red for reasons of their own
 
 - A full `pnpm test` needs `~/.cargo/bin` on `PATH` (`scripts/smoke-paths.test.ts` spawns cargo and fails with `EACCES` without it), and must not overlap a dev-app Rust build: `perf/lib/causality.test.ts` then hits its timeouts.
+- Playwright on a loaded machine, with the default workers (half the cores), times out in the `workbench` fixture's startup in every spec, before the changed UI. Start with `--workers=2` there.
 - On the ubuntu host under load, full vitest passes show different timeout reds each time: rerun the failed files with `--no-file-parallelism` before counting them. `src/features/vcs/__tests__/activeChangelist.test.tsx` fails there on `main` too, because changelist names come out in Chinese.
+- On the ubuntu host, `ide-host`'s `kotlin_bridge::replace_tests::deleting_the_linked_pom_clears_the_diagnostic_when_withdrawal_is_refused` and `linked_reactor_failure_is_visible_until_the_next_success` time out after 30 s on `main` too (checked 2026-12-26 at `6d898d50d7`, cause not looked into). Unless the change touches the Kotlin bridge, don't rerun them on the base.
 - A test that makes Git distrust its repository (`GIT_TEST_ASSUME_DIFFERENT_OWNER`) passes locally and fails on every Linux and macOS runner: their images trust all directories (`[safe] directory = *`). Run that git with `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=/dev/null`, as `crates/ide-vcs/src/compare.rs` does; reproduce the runner by pointing `GIT_CONFIG_GLOBAL` at a file with that line.
 
 ## Fork CI for an upstream branch

@@ -190,6 +190,7 @@ Starting:
 While it runs:
 
 - Vite hot-reloads frontend edits. Rust edits rebuild and restart the app, closing the windows you set up.
+- After a rebase, a branch switch or a swapped frontend file, launch again before you drive or measure through `import("/src/…")`: the bare URL can be a second module instance with its own stores, so the app doesn't react and the numbers are void. To keep the session, import the URL the app uses (`openidea-upstream-pr`'s `references/measuring.md`, "Drive the copy the app uses").
 - For a before/after run that swaps a frontend file to the base's version, check that Vite serves the swapped text (`curl -s localhost:<vite port>/<f>`) before you click: the watcher can miss an overwrite, and the before run then shows the fixed behaviour.
 - For an A/B of a frontend change that queues background requests, reload the webview (`location.reload()` through the bridge) before each arm: the previous arm's queue keeps sending requests and counts in the next arm's numbers.
 - If the `pnpm dev:app` process exits while the app window stays open, Vite is gone and any webview reload shows an empty `#root`: stop that app and launch again.
