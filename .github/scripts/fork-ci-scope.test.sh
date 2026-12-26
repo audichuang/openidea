@@ -10,6 +10,7 @@ check() {
 }
 check docs/en/guide/vcs.mdx "rust=false web=false"
 check scripts/fork/regroup-map.toml "rust=false web=false"
+check .agents/skills/fork-verify/evals/must_keep.json "rust=false web=false"
 check crates/ide-vcs/src/lib.rs "rust=true web=false"
 check src/features/vcs/CommitView.tsx "rust=false web=true"
 check src/bindings.ts "rust=true web=true"
