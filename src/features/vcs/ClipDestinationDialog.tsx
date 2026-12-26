@@ -115,7 +115,9 @@ export function DestinationDialog({
     if (query === null) return;
     let live = true;
     call(commands.pathCompletions(`${root}/_`, query))
-      .then((all) => all.filter((f) => f.dir && f.name !== ".git").map((f) => f.name))
+      // Not a name the field would read as another path (outer spaces, a backslash).
+      .then((all) => all.filter((f) => f.dir && f.name !== ".git" && destinationInput(f.name, root) === f.name))
+      .then((dirs) => dirs.map((f) => f.name))
       .catch(() => [])
       .then((names) => live && setFound({ query, folders: names }));
     return () => {

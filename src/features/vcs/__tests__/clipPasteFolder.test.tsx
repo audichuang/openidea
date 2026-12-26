@@ -41,23 +41,41 @@ afterEach(() => {
 
 describe("folderRemaps", () => {
   it("puts the payload under the clicked folder, deletions aside", () => {
-    expect(folderRemaps([file("web/src/a.ts"), file("web/old.ts", "delete", 0, null)], "demo")).toEqual([
+    expect(folderRemaps([file("web/src/a.ts"), file("web/old.ts", "delete", 0, null)], "demo", "/p")).toEqual([
       ["web/src/a.ts", "demo/web/src/a.ts"],
     ]);
   });
 
   it("does not wrap a payload that is already inside the folder", () => {
     const absent = { ...file("docs/gone.md", "skip"), reason: "ALREADY_ABSENT" };
-    expect(folderRemaps([file("web/src/a.ts"), file("web/b.ts", "overwrite"), absent], "web")).toEqual([]);
-    expect(folderRemaps([file("web/a.ts"), file("webapp/b.ts")], "web")).toEqual([
+    const dotted = file("web/c.ts", "create", 2, "./web/c.ts");
+    expect(folderRemaps([file("web/src/a.ts"), file("web/b.ts", "overwrite"), dotted, absent], "web", "/p")).toEqual(
+      [],
+    );
+    expect(folderRemaps([file("web/a.ts"), file("webapp/b.ts")], "web", "/p")).toEqual([
       ["web/a.ts", "web/web/a.ts"],
       ["webapp/b.ts", "web/webapp/b.ts"],
     ]);
   });
 
+  it("compares a Windows folder without case", () => {
+    const upper = { ...file("web/a.ts"), target: "C:\\p\\web\\a.ts" };
+    expect(folderRemaps([upper], "Web", "C:\\p")).toEqual([]);
+  });
+
   it("keeps the label of a file that belongs to another project root", () => {
-    expect(folderRemaps([file("src/a.ts", "create", 0, "ext/src/a.ts")], "src")).toEqual([
+    const ext = { ...file("src/a.ts", "create", 0, "ext/src/a.ts"), target: "/other/ext/src/a.ts" };
+    const back = { ...file("src/b.ts", "create", 1, "ext\\src\\b.ts"), target: "/other/ext/src/b.ts" };
+    expect(folderRemaps([ext, back], "src", "/p")).toEqual([
       ["ext/src/a.ts", "src/ext/src/a.ts"],
+      ["ext\\src\\b.ts", "src/ext/src/b.ts"],
+    ]);
+  });
+
+  it("brings a file that resolved into the same folder of another root to the clicked one", () => {
+    const elsewhere = { ...file("demo/a.ts"), target: "/other/demo/a.ts" };
+    expect(folderRemaps([elsewhere, file("demo/b.ts", "create", 1)], "demo", "/p")).toEqual([
+      ["demo/a.ts", "demo/a.ts"],
     ]);
   });
 
@@ -98,12 +116,34 @@ describe("Paste and Restore on a folder", () => {
     const suggestion = { suggestion: '"bbb/web/" instead of "web/"', suggestionFolder: "bbb/web" };
     const again = vi.spyOn(commands, "clipPastePreview").mockResolvedValue({
       status: "ok",
-      data: preview(8, [file("bbb/web/src/a.ts", "create", 0, "web/src/a.ts")], { ...suggestion, adjusted: true }),
+      data: preview(
+        8,
+        [file("bbb/web/src/a.ts", "create", 0, "web/src/a.ts"), file("bbb/web/old.ts", "delete", 0, null)],
+        { ...suggestion, adjusted: true },
+      ),
     });
     show({ ...moved, ...suggestion });
     fireEvent.click(screen.getByRole("checkbox", { name: /bbb\/web/ }));
     await waitFor(() => expect(screen.getByText("/p/bbb/web")).toBeTruthy());
     expect(again.mock.calls[0]!.slice(3)).toEqual([true, [], []]);
+    // The file is on and the deletion is off.
+    const folder = screen.getByRole("checkbox", { name: "Restore the files in bbb/web" });
+    expect(folder.getAttribute("aria-checked")).toBe("mixed");
+  });
+
+  it("keeps deletions off when nothing had to move", () => {
+    render(
+      <PastePreviewDialog
+        text="payload"
+        target={{ dest: "/p", repo: null }}
+        initial={preview(7, [file("demo/a.ts"), file("old.ts", "delete", 0, null)])}
+        start={{ folder: "", remaps: [] }}
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.getByText("/p")).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Restore old.ts" }).getAttribute("aria-checked")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Reset Destinations" })).toBeNull();
   });
 });
 
@@ -114,6 +154,8 @@ describe("Change Destination folder list", () => {
       { name: "web", dir: true },
       { name: "100%", dir: true },
       { name: "README.md", dir: false },
+      { name: " web", dir: true },
+      { name: "a\\b", dir: true },
     ],
     "./.": [
       { name: ".git", dir: true },

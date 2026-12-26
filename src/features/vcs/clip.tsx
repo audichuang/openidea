@@ -415,9 +415,10 @@ export async function pasteClip(target: PasteTarget = pasteTarget(), folder: str
   const preview = await preparing(tx("Preparing paste preview…"), async () => {
     const atRoot = await loadPreview(text, target, false, []);
     const to = folder && target.dest ? chosenFolder(folder, target.dest) : null;
-    const remaps = atRoot && to ? folderRemaps(atRoot.files, to) : [];
-    if (!to || !remaps.length) return atRoot;
-    start = { folder: to, remaps };
+    if (!atRoot || !to || !target.dest) return atRoot;
+    const remaps = folderRemaps(atRoot.files, to, target.dest);
+    start = { folder: remaps.length ? to : "", remaps };
+    if (!remaps.length) return atRoot;
     return loadPreview(text, target, false, asRemaps(remaps));
   });
   if (!preview) return;
@@ -519,15 +520,24 @@ export function remapsAll(files: readonly ClipPasteFile[], from: string, to: str
   });
 }
 
-/** The remaps of a paste invoked on `folder`: none when the whole payload is inside it already. */
-export function folderRemaps(files: readonly ClipPasteFile[], folder: string): [string, string][] {
-  // A file of another project root shows its path there; as the payload spells it, it keeps that root's label.
-  const labelled = files.map((f) =>
-    f.source?.endsWith(`/${f.path}`) && !isFilesystemPath(f.source) ? { ...f, path: f.source } : f,
+/**
+ * The remaps of a paste invoked on `folder` of `root`: none when the whole payload lands inside it already.
+ * A file of another project root shows its path in that root, so its label comes from the payload's spelling.
+ */
+export function folderRemaps(files: readonly ClipPasteFile[], folder: string, root: string): [string, string][] {
+  const spelled = files.map((f) => {
+    const source = f.source?.replace(/\\/g, "/").replace(/^(\.\/)+/, "");
+    return source?.endsWith(`/${f.path}`) && !isFilesystemPath(source) ? { ...f, path: source } : f;
+  });
+  const below = (path: string) => !!chosenFolder(path, `${root}/${folder}`);
+  const movable = spelled.filter((f) => remapsAll([f], "", folder).length > 0);
+  if (!movable.every((f) => below(`${root}/${f.path}`))) return remapsAll(movable, "", folder);
+  // Already spelled inside the folder: only a file that resolved into another root moves, to the same path here.
+  return remapsAll(
+    movable.filter((f) => f.target && !below(f.target)),
+    "",
+    "",
   );
-  const remaps = remapsAll(labelled, "", folder);
-  // The folder twice in every new path: the payload had it already.
-  return remaps.every(([, to]) => to.startsWith(`${folder}/${folder}/`)) ? [] : remaps;
 }
 
 /** Folders open, and the first file to restore selected, so the pane shows something at once. */
@@ -608,7 +618,7 @@ export function PastePreviewDialog({
             .filter((f) => f.action === "create" && kept.has(refreshKey(f)))
             .map((f) => rowKey(f.action, f.index)),
         )
-      : defaultChecks(next.files, nextRemaps.size > 0);
+      : defaultChecks(next.files, nextRemaps.size > 0 || (on && remaps.size > 0));
     if (kept) setAllowOverwrite(false);
     setChecked(checks);
     return true;
