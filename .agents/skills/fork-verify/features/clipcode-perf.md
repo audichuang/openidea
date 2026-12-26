@@ -1,6 +1,6 @@
 # ClipCode copy and paste performance (60k-file fixture)
 
-What the perf work (#783 #786 #793 #795) must keep: copying a large folder (picker, copy, the non-text dialog) and pasting it back (preview, restore). Read SKILL.md "Backend time" first: measure on this Mac, crates optimized, A/B interleaved.
+What a change to ClipCode performance must keep: copying a large folder (picker, copy, the non-text dialog) and pasting it back (preview, restore). Read "Backend time" in `../SKILL.md` (Measuring jank) first: measure on this Mac, crates optimized, A/B interleaved.
 
 ## Fixture
 
@@ -41,4 +41,4 @@ Then wait until `ps -Ao pcpu,comm | grep fseventsd` stays under ~10% (5+ minutes
 
 ## Reference numbers (Mac mini, 2026-12-04)
 
-Picker 2.4–6.5 s → 1.0–1.5 s; text-only copy 15.3–18.4 s → 9.9–10.5 s; first copy with one non-text file 28–40 s → 10–16 s; restore 286.7 s → 19.7 s. Restore of files that already exist stays slow on purpose (full sync per overwrite).
+Picker 1.0–1.5 s; text-only copy 9.9–10.5 s; first copy with one non-text file 10–16 s; restore 19.7 s. Restore of files that already exist stays slow on purpose (full sync per overwrite).

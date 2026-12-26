@@ -2,7 +2,7 @@
 
 Git Log and Git Graph right-click → Copy Log and Diff (`clip.copyCommitsLog`) puts the selected commits on the clipboard as `git show` text, oldest first, each with a `Parents:` line; a merge shows its `--cc` diff. It is plain text for a reader (a person or a model), not a ClipCode payload.
 
-## Driving it (verified 2026-12-22 with `bridge-js.mjs`)
+## Driving it (works with `bridge-js.mjs` alone)
 
 - Fixture: `scripts/merge-shapes-repo.sh "$S/repo"` (24 commits, 6 merges, fixed hashes), opened with `openProjectInWindow`.
 - Git Log rows are virtualised: pick rows by their text, not by index, and scroll the list for rows outside the viewport. Shift-click selects a range, ⌘-click adds one.
