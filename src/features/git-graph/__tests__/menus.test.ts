@@ -166,7 +166,7 @@ describe("drop menu", () => {
   });
 
   it("rebases or resets the current branch dropped on another commit", async () => {
-    const items = dropMenu({ kind: "ref", ref: { kind: "local", name: "main" }, at: "h" }, other, REPO, head);
+    const items = dropMenu({ kind: "ref", ref: { kind: "local", name: "main" }, at: "h" }, other, REPO, head, []);
     expect(labels(items)[0]).toBe("Rebase 'main' onto o");
     expect(items.some((i) => i.kind === "action" && i.action === "vcs.log.resetToHere")).toBe(true);
     await runLabel(items, "Rebase 'main' onto o");
@@ -175,23 +175,27 @@ describe("drop menu", () => {
 
   it("cherry-picks a commit dropped on the current branch's commit", () => {
     const c = commit("x", ["p"]);
-    const items = dropMenu({ kind: "commit", commit: c }, headEntry, REPO, head);
+    const items = dropMenu({ kind: "commit", commit: c }, headEntry, REPO, head, []);
     expect(items).toEqual([expect.objectContaining({ kind: "action", action: "vcs.log.cherryPick", arg: c })]);
   });
 
   it("offers nothing for drops that mean nothing", () => {
-    expect(dropMenu({ kind: "ref", ref: { kind: "local", name: "feature" }, at: "f" }, other, REPO, head)).toEqual([]);
-    expect(dropMenu({ kind: "commit", commit: commit("x", []) }, other, REPO, head)).toEqual([]);
-    expect(dropMenu({ kind: "ref", ref: { kind: "head", name: "HEAD" }, at: "h" }, headEntry, REPO, head)).toEqual([]);
+    expect(dropMenu({ kind: "ref", ref: { kind: "local", name: "feature" }, at: "f" }, other, REPO, head, [])).toEqual(
+      [],
+    );
+    expect(dropMenu({ kind: "commit", commit: commit("x", []) }, other, REPO, head, [])).toEqual([]);
+    expect(dropMenu({ kind: "ref", ref: { kind: "head", name: "HEAD" }, at: "h" }, headEntry, REPO, head, [])).toEqual(
+      [],
+    );
     const working: GraphEntry = {
       kind: "working",
       id: WORKING_ID,
       parents: ["h"],
       state: { staged: 1, unstaged: 0, untracked: 0, conflicted: 0, files: 1 },
     };
-    expect(dropMenu({ kind: "ref", ref: { kind: "local", name: "feature" }, at: "f" }, working, REPO, head)).toEqual(
-      [],
-    );
+    expect(
+      dropMenu({ kind: "ref", ref: { kind: "local", name: "feature" }, at: "f" }, working, REPO, head, []),
+    ).toEqual([]);
   });
 });
 

@@ -209,7 +209,7 @@ export function dropMenu(
   target: GraphEntry,
   repo: string,
   head: { head: string | null; headCommit: string | null } | null,
-  branches: readonly Branch[] = [],
+  branches: readonly Branch[],
 ): MenuItem[] {
   const bridge = gitGraphBridge();
   if (!bridge || target.kind !== "commit") return [];
