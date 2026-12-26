@@ -1,0 +1,35 @@
+name: Linux dependencies
+description: Install Ubuntu dependencies with bounded network time.
+inputs:
+  packages:
+    description: Space-separated apt package names.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Download and install dependencies
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        rewrite_sources() {
+          sudo find /etc/apt -type f \( -name '*.list' -o -name '*.sources' -o -name '*mirrors.txt' \) \
+            -exec sed -Ei "$1" {} +
+        }
+        # Azure's mirror has taken 24 minutes at 16–39 kB/s. Keep archive.ubuntu.com first.
+        rewrite_sources 's|https?://azure\.archive\.ubuntu\.com/ubuntu|https://archive.ubuntu.com/ubuntu|g'
+        opts=(-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+        read -r -a packages <<< "$PACKAGES"
+        fetch_packages() {
+          sudo timeout --signal=TERM --kill-after=10s 180s apt-get "${opts[@]}" update &&
+            sudo timeout --signal=TERM --kill-after=10s 180s apt-get "${opts[@]}" install -y --download-only "${packages[@]}"
+        }
+        echo '::notice::APT: archive.ubuntu.com; index and package downloads each limited to 180s'
+        if ! fetch_packages; then
+          echo '::warning::APT: retrying index and package downloads on azure.archive.ubuntu.com'
+          rewrite_sources 's|https?://archive\.ubuntu\.com/ubuntu|https://azure.archive.ubuntu.com/ubuntu|g'
+          fetch_packages
+        fi
+        # Never interrupt dpkg or retry a failed install on another mirror.
+        sudo apt-get --no-download install -y "${packages[@]}"
