@@ -139,6 +139,7 @@ Mouse wheel:
 - **The UI language follows the system** (`navigator.language`, `src/platform/i18n.ts`) unless a setting overrides it; on the Mac mini it is `zh-TW`. Match `aria-label`s in both languages, or look the label up in `src/platform/locales/text/zh-TW.json`.
 - CSS-module edits often trigger a full page reload in dev: dialogs close, Run sessions and terminal scrollback reset, and each reload spawns a fresh shell. Re-open what you were testing.
 - **On macOS, `OPENIDEA_CONFIG_DIR` / `OPENIDEA_DATA_DIR` / `OPENIDEA_LOCAL_DATA_DIR` / `OPENIDEA_LOG_DIR` do not move the webview's localStorage** (only Windows does, `webview_profile` in `src-tauri/src/windows.rs`). Two launches of one worktree's dev app with different directories share localStorage, so a test that plays two devices sets each one's localStorage keys itself before it opens anything. The app appends its dev identifier to each of these directories.
+- **Testing with a fake or isolated tool (a mise shim, another `JAVA_HOME`)**: `BASH_ENV` (the machine's toolchain script) and the login shell's environment, which the app imports at startup, put the machine's own `JAVA_HOME` and `PATH` back, and a before run then passes or fails for the wrong reason. Launch with `BASH_ENV= OPENIDEA_SKIP_SHELL_ENV=1` and first have the app run the tool's `-version` to see which one it used.
 - Background windows throttle timers: `manage_window action=focus` before timing-sensitive steps (debounced LSP/VCS refreshes, `setTimeout` in scripts). Unfocused visible windows screenshot fine; focus if a capture is black.
 
 ### Recipes
@@ -148,6 +149,8 @@ Dev build only, since Vite serves `/src/...`. Internal imports are for setup: dr
 - **Open a fixture project + file**:
   `webview_execute_js windowId=main script=import("/src/features/app/windows.ts").then(m => m.openProjectInWindow("<S>/repo", true, ["<S>/repo/app.txt"])).then(() => "ok")`.
   A path not trusted before shows **"Trust and Open Project?"** in the window that made the call, and the call does not return until it is answered, so don't await it through `bridge-js.mjs`: snapshot `[role=dialog]`, click the `Trust Project` ref. A path trusted in an earlier run opens without it (the dev data dir persists).
+- **A window with several projects**: open the first one, then `commands.projectTrustSet("<path>", true, false)` and `commands.workspaceAttach("<path>")` from `/src/platform/ipc.ts`, and reload the webview.
+- **Completion**: set the caret through the view and dispatch a Ctrl+Space `keydown` on its `contentDOM`. `startCompletion` imported from Vite's `deps` returns `false` and shows nothing, which looks like missing completion. Try it first where completion is known to work.
 - **Settings** through the same call the Settings page makes:
   `import("/src/bindings.ts").then(m => m.commands.settingsSet("global", "appearance.theme", JSON.stringify("dark"))).then(r => r.status)`.
   Keys and defaults live in `src/features/settings/model/schema.ts` (appearance, general, files …) and `src/platform/workflowSettings.ts` (`vcs.*`). Restore them afterwards.
