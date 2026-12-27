@@ -93,14 +93,21 @@
   flex-direction: column;
   min-height: 0;
 }
+/* A column that does not fit wraps below the row's one line, where it is clipped: the last one goes first. */
 .header,
 .row {
+  --description-min: min(180px, 60%);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  align-content: flex-start;
+  gap: 0 var(--space-2);
   padding-right: 8px;
+  overflow: hidden;
 }
 .header {
+  /* Plus the rows' scrollbar (`global.css`), so both have the same room and drop the same columns. */
+  padding-right: 18px;
   height: 24px;
   border-bottom: 1px solid var(--border);
   color: var(--fg-subtle);
@@ -109,7 +116,7 @@
 .scroll {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden scroll;
   outline: none;
 }
 .row {
@@ -147,6 +154,8 @@
 }
 .colGraph {
   flex: none;
+  /* Many lanes are cut off before they push the description out; 1px keeps rounding from wrapping it. */
+  max-width: calc(100% - var(--description-min) - var(--space-2) - 1px);
   height: 100%;
   display: flex;
   align-items: center;
@@ -154,7 +163,7 @@
   overflow: hidden;
 }
 .colDescription {
-  flex: 1;
+  flex: 1 0 var(--description-min);
   min-width: 0;
   display: flex;
   align-items: center;
