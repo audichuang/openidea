@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::gitrun::RunOptions;
+use crate::gitrun::{RunOptions, RunOutput};
 use crate::gitsrc::{Git, GitError, path_from_git_bytes};
 
 /// The date Git writes on every mail, which tells a mail's first line from text.
@@ -55,7 +55,7 @@ const COPY_OPTIONS: [&str; 26] = [
 
 /// Settings of the user's that would change what a restore commits, start a background process on the
 /// scratch folder, or write to the repository.
-const RESTORE_CONFIG: [&str; 30] = [
+const RESTORE_CONFIG: [&str; 32] = [
     "-c",
     "i18n.commitEncoding=UTF-8",
     "-c",
@@ -85,6 +85,8 @@ const RESTORE_CONFIG: [&str; 30] = [
     "submodule.recurse=false",
     "-c",
     "merge.renames=true",
+    "-c",
+    "merge.default=text",
     "-c",
     // `git am` writes the whole index for every patch: two thirds of its time on 60,000 files.
     "index.skipHash=true",
@@ -117,8 +119,15 @@ fn options() -> RunOptions {
     RunOptions { timeout: Duration::from_secs(3600), max_stdout: usize::MAX, ..RunOptions::default() }
 }
 
+fn run(git: &Git, args: &[&str], input: Option<&[u8]>) -> Result<RunOutput, GitError> {
+    let mut cmd = git.command();
+    // Set when a Git hook or alias started the application: it names another repository's index.
+    cmd.args(args).env_remove("GIT_INDEX_FILE");
+    git.exec(cmd, args[0], input, &options())
+}
+
 fn out(git: &Git, args: &[&str]) -> Result<String, String> {
-    let out = git.run_with(args, &options()).map_err(message)?;
+    let out = run(git, args, None).map_err(message)?;
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
@@ -166,8 +175,8 @@ pub fn copy(git: &Git, range: &[&str]) -> Result<String, String> {
     Ok(text)
 }
 
-/// The text to feed `git am --keep`, and whether a commit in it changes no file.
-fn mbox(text: &str) -> (String, bool) {
+/// The text to feed `git am --keep`, how many commits it holds, and whether one of them changes no file.
+fn mbox(text: &str) -> (String, usize, bool) {
     let mut text = text.to_string();
     // An application turned every line end into CRLF; a CRLF of a file is `\r\r\n` then.
     if text.split('\n').next().is_some_and(|l| l.ends_with('\r')) {
@@ -176,12 +185,13 @@ fn mbox(text: &str) -> (String, bool) {
     if !text.ends_with('\n') {
         text.push('\n');
     }
-    let (mut out, mut any_empty) = (String::with_capacity(text.len()), false);
+    let (mut out, mut count, mut any_empty) = (String::with_capacity(text.len()), 0, false);
     for mail in mails(&text) {
         let empty = !mail.contains("\ndiff --git ");
         if empty && split_subject(mail).is_some_and(|(_, s)| split_number(s).0 == Some(0)) {
             continue; // A cover letter: `[PATCH 0/m]`.
         }
+        count += 1;
         any_empty |= empty;
         // Without a patch, the text after the message would become part of it.
         let mail = if empty { without_trailer(mail) } else { mail };
@@ -197,7 +207,7 @@ fn mbox(text: &str) -> (String, bool) {
             out.push_str("\n\n");
         }
     }
-    (out, any_empty)
+    (out, count, any_empty)
 }
 
 /// The n of the `[PATCH n/m] ` that `git format-patch` puts before a subject, and the subject without it.
@@ -242,23 +252,27 @@ struct Scratch {
 }
 
 impl Scratch {
+    fn create_in(folder: &Path) -> std::io::Result<Self> {
+        let dir = tempfile::Builder::new().prefix(SCRATCH_PREFIX).tempdir_in(folder)?;
+        let lock = File::create(dir.path().join("lock"))?;
+        lock.lock()?;
+        Ok(Self { _lock: lock, dir, config: Vec::new() })
+    }
+
     /// On the commit `start`, or on a ref only this Git folder has, which does not exist yet.
     fn create(git: &Git, common_dir: &Path, start: Option<&str>, config: &[String]) -> Result<Self, String> {
         let io = |e: std::io::Error| e.to_string();
-        let dir = tempfile::Builder::new().prefix(SCRATCH_PREFIX).tempdir().map_err(io)?;
-        let lock = File::create(dir.path().join("lock")).map_err(io)?;
-        lock.lock().map_err(io)?;
-        let at = |p: &str| dir.path().join(p);
+        let mut scratch = Self::create_in(&std::env::temp_dir()).map_err(io)?;
+        scratch.config = config.to_vec();
+        let at = |p: &str| scratch.dir.path().join(p);
         for p in ["tree", "hooks", "git/refs"] {
             fs::create_dir_all(at(p)).map_err(io)?;
         }
         fs::write(at("git/commondir"), common_dir.as_os_str().as_encoded_bytes()).map_err(io)?;
         let head = start.map_or("ref: refs/worktree/restore\n".to_string(), |id| format!("{id}\n"));
         fs::write(at("git/HEAD"), head).map_err(io)?;
-        let scratch = Self { _lock: lock, dir, config: config.to_vec() };
         if common_dir.join("reftable").is_dir() {
             // There HEAD is a record of the table, and the file only marks a Git folder.
-            let at = |p: &str| scratch.dir.path().join(p);
             fs::create_dir_all(at("git/reftable")).map_err(io)?;
             fs::write(at("git/reftable/tables.list"), "").map_err(io)?;
             fs::write(at("git/HEAD"), "ref: refs/heads/.invalid\n").map_err(io)?;
@@ -276,8 +290,7 @@ impl Scratch {
         hooks.push(at("hooks"));
         let mut cmd = git.command();
         cmd.current_dir(at("tree")).env("GIT_DIR", at("git")).env("GIT_WORK_TREE", at("tree"));
-        // Inherited from whatever started the application, it would name the user's index.
-        cmd.env("GIT_INDEX_FILE", at("git/index")).env_remove("GIT_COMMON_DIR");
+        cmd.env_remove("GIT_COMMON_DIR").env_remove("GIT_INDEX_FILE");
         cmd.args(&self.config).args(RESTORE_CONFIG).arg("-c").arg(hooks).args(args);
         let out = git.exec(cmd, args[0], input, &options()).map_err(message)?;
         Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
@@ -305,7 +318,7 @@ fn sweep(folder: &Path) {
 /// The repository's settings on who commits and how a commit is signed, as `-c` options.
 fn identity(git: &Git) -> Result<Vec<String>, String> {
     let args = ["config", "-z", "--get-regexp", r"^(user|author|committer|commit|gpg)\."];
-    let found = match git.run_with(&args, &options()) {
+    let found = match run(git, &args, None) {
         Ok(found) => found.stdout,
         Err(GitError::Failed { code: Some(1), .. }) => Vec::new(), // none
         Err(e) => return Err(message(e)),
@@ -341,28 +354,78 @@ fn apply(
     scratch.run(git, &["rev-parse", "HEAD"], None)
 }
 
-/// Restores `text` as the new branch `name` and switches to it: on `base`, or on the current commit
-/// (`on_head`), or without a parent (an entire history). Until every commit applied, neither the
-/// repository's branches nor the user's files are touched. Returns how many commits it made.
-pub fn restore(git: &Git, text: &str, name: &str, base: Option<&str>, on_head: bool) -> Result<u32, String> {
-    let (mbox, any_empty) = mbox(text);
-    if mbox.is_empty() {
-        return Err("The clipboard holds no branch commits (git format-patch)".into());
-    }
-    let dirs = git.run_with(&["rev-parse", "--git-dir", "--git-common-dir"], &options()).map_err(message)?.stdout;
-    let mut dirs = dirs
-        .split(|&b| b == b'\n')
-        .map(|d| Ok::<PathBuf, String>(git.root().join(path_from_git_bytes(d).map_err(message)?)));
-    let (git_dir, common_dir) = (dirs.next().ok_or("no git dir")??, dirs.next().ok_or("no common git dir")??);
+/// Whether a branch can be switched to without cancelling an operation or carrying changes along.
+fn ready(git: &Git, git_dir: &Path) -> Result<(), String> {
     if let Some((_, what)) = IN_PROGRESS.iter().find(|(f, _)| git_dir.join(f).exists()) {
         return Err(format!("Finish or abort the {what} in progress before restoring branch commits"));
     }
     if !out(git, &["status", "--porcelain", "--untracked-files=no"])?.is_empty() {
         return Err("Commit or stash your changes before restoring branch commits".into());
     }
-    out(git, &["check-ref-format", "--branch", name])?;
+    Ok(())
+}
+
+/// Git deletes a submodule's folder, with whatever is in it, to put a file in its place.
+fn keeps_submodules(git: &Git, tip: &str) -> Result<(), String> {
+    if out(git, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+        return Ok(());
+    }
+    let args = ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--diff-filter=T", "HEAD", tip];
+    let changed = out(git, &args)?;
+    let mut fields = changed.split('\0');
+    while let (Some(entry), Some(path)) = (fields.next(), fields.next()) {
+        if entry.starts_with(":160000 ") {
+            return Err(format!("Nothing was restored: the commits replace the submodule {path} with a file"));
+        }
+    }
+    Ok(())
+}
+
+/// Creates the branch `name` at `tip` and switches to it, or changes nothing.
+fn switch(git: &Git, name: &str, tip: &str) -> Result<(), String> {
     let branch = format!("refs/heads/{name}");
-    if out(git, &["rev-parse", "--verify", "--quiet", &branch]).is_ok() {
+    // A name below or above another branch's fails only after a switch wrote the files, so try it first.
+    let ask = format!("start\ncreate {branch} {tip}\nprepare\nabort\n");
+    run(git, &["update-ref", "--stdin"], Some(ask.as_bytes()))
+        .map_err(|e| format!("Nothing was restored: {}", message(e)))?;
+    // One command, so a refused switch leaves no branch. It names the files in the way.
+    let args = ["switch", "-q", "--no-overwrite-ignore", "--no-recurse-submodules", "-c", name, tip];
+    let Err(e) = run(git, &args, None) else { return Ok(()) };
+    let at = |rev: &str| out(git, &["rev-parse", "--verify", "--quiet", rev]).ok();
+    let on_branch = out(git, &["symbolic-ref", "--quiet", "HEAD"]).ok().as_ref() == Some(&branch);
+    if on_branch && at("HEAD").as_deref() == Some(tip) {
+        return Ok(()); // Only the post-checkout hook failed.
+    }
+    if at(&branch).is_some() {
+        let e = message(e);
+        return Err(format!("The commits are on the new branch {name}, but Git could not finish switching to it: {e}"));
+    }
+    // 1 is a refusal before the first write. Anything else, such as a Git LFS file that cannot be fetched,
+    // stopped halfway; the files had no changes just before.
+    if !matches!(e, GitError::Failed { code: Some(1), .. }) && at("HEAD").is_some() {
+        out(git, &["reset", "-q", "--hard", "--no-recurse-submodules", "HEAD"])?;
+        let e = message(e);
+        return Err(format!("Nothing was restored, but new files Git already wrote may be left: {e}"));
+    }
+    Err(format!("Nothing was restored: {}", message(e)))
+}
+
+/// Restores `text` as the new branch `name` and switches to it: on `base`, or on the current commit
+/// (`on_head`), or without a parent (an entire history). Until every commit applied, neither the
+/// repository's branches nor the user's files are touched. Returns how many commits it made.
+pub fn restore(git: &Git, text: &str, name: &str, base: Option<&str>, on_head: bool) -> Result<u32, String> {
+    let (mbox, count, any_empty) = mbox(text);
+    if mbox.is_empty() {
+        return Err("The clipboard holds no branch commits (git format-patch)".into());
+    }
+    let dirs = run(git, &["rev-parse", "--git-dir", "--git-common-dir"], None).map_err(message)?.stdout;
+    let mut dirs = dirs
+        .split(|&b| b == b'\n')
+        .map(|d| Ok::<PathBuf, String>(git.root().join(path_from_git_bytes(d).map_err(message)?)));
+    let (git_dir, common_dir) = (dirs.next().ok_or("no git dir")??, dirs.next().ok_or("no common git dir")??);
+    ready(git, &git_dir)?;
+    out(git, &["check-ref-format", "--branch", name])?;
+    if out(git, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")]).is_ok() {
         return Err(format!("A branch named '{name}' already exists"));
     }
     let start = match base {
@@ -393,28 +456,20 @@ pub fn restore(git: &Git, text: &str, name: &str, base: Option<&str>, on_head: b
         done => done?,
     };
 
-    // A name below or above another branch's fails only after a switch wrote the files, so try it first.
-    let ask = format!("start\ncreate {branch} {tip}\nprepare\nabort\n");
-    let mut cmd = git.command();
-    cmd.args(["update-ref", "--stdin"]);
-    git.exec(cmd, "update-ref", Some(ask.as_bytes()), &options())
-        .map_err(|e| format!("Nothing was restored: {}", message(e)))?;
-    // One command, so a refused switch leaves no branch. It names the files in the way, and refuses while a
-    // merge, rebase or `git am` that began in the meantime runs.
-    let switch = ["switch", "-q", "--no-overwrite-ignore", "--no-recurse-submodules", "-c", name, &tip];
-    if let Err(e) = out(git, &switch) {
-        // A failing post-checkout hook also fails the command, after the switch.
-        if out(git, &["symbolic-ref", "--quiet", "HEAD"]).ok().as_ref() != Some(&branch) {
-            return Err(match out(git, &["rev-parse", "--verify", "--quiet", &branch]) {
-                Ok(_) => {
-                    format!("The commits are on the new branch {name}, but Git could not finish switching to it: {e}")
-                }
-                Err(_) => format!("Nothing was restored: {e}"),
-            });
-        }
-    }
+    // `git am` leaves out a patch whose changes are already there, and still succeeds.
     let range = start.map_or_else(|| tip.clone(), |s| format!("{s}..{tip}"));
-    out(git, &["rev-list", "--count", &range])?.parse().map_err(|e| format!("unexpected git output: {e}"))
+    let made: usize =
+        out(git, &["rev-list", "--count", &range])?.parse().map_err(|e| format!("unexpected git output: {e}"))?;
+    if made != count {
+        return Err(format!(
+            "Only {made} of {count} commits applied; the changes of the others are already there. Nothing was restored"
+        ));
+    }
+    keeps_submodules(git, &tip)?;
+    // Applying can take minutes, and the user may have gone on working.
+    ready(git, &git_dir)?;
+    switch(git, name, &tip)?;
+    Ok(count as u32)
 }
 
 #[cfg(test)]
@@ -427,15 +482,13 @@ mod tests {
         let folder = |name: &str| {
             let dir = tmp.path().join(name);
             fs::create_dir_all(dir.join("tree")).unwrap();
-            let lock = File::create(dir.join("lock")).unwrap();
-            (dir, lock)
+            File::create(dir.join("lock")).unwrap();
+            dir
         };
-        let (running, lock) = folder("openidea-restore-running");
-        lock.lock().unwrap();
-        let (abandoned, _) = folder("openidea-restore-abandoned");
-        let (other, _) = folder("other");
+        let running = Scratch::create_in(tmp.path()).unwrap();
+        let (abandoned, other) = (folder("openidea-restore-abandoned"), folder("other"));
         sweep(tmp.path());
-        assert!(running.exists() && other.exists() && !abandoned.exists());
+        assert!(running.dir.path().join("lock").exists() && other.exists() && !abandoned.exists());
     }
 
     #[test]

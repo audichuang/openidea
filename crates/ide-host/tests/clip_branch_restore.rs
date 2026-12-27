@@ -273,6 +273,105 @@ fn a_failing_checkout_hook_does_not_hide_the_restore() {
     assert_eq!(git(&r, &["rev-parse", "--abbrev-ref", "HEAD"]), "restored");
 }
 
+/// Git LFS, for one, stops a checkout when an object cannot be fetched.
+#[test]
+fn a_filter_that_stops_the_switch_puts_the_files_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "one.txt", "branch\n", "one");
+    git(&r, &["rm", "-q", "base.txt"]);
+    commit(&r, "z.bin", "pointer\n", "filtered");
+    commit(&r, ".gitattributes", "*.bin filter=broken\n", "attributes");
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    git(&r, &["config", "filter.broken.smudge", "exit 1"]);
+    git(&r, &["config", "filter.broken.required", "true"]);
+    let head = git(&r, &["rev-parse", "HEAD"]);
+    paste(&r, &text).unwrap_err();
+    assert_eq!(git(&r, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&r, &["status", "--porcelain", "--untracked-files=no"]), "");
+    assert!(git(&r, &["branch", "--list", "restored"]).is_empty());
+}
+
+#[test]
+fn a_file_in_the_way_of_an_unborn_branch_is_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(&tmp.path().join("from"));
+    let text = copy_branch_series(&r, "topic", None, true).unwrap().text;
+    let to = init(&tmp.path().join("to"));
+    fs::write(to.join("base.txt"), "mine\n").unwrap();
+    let before = state(&to);
+    let e = paste_branch_series(&to, &text, "main", false).unwrap_err().message;
+    assert!(e.contains("base.txt"), "{e}");
+    assert_eq!(state(&to), before);
+    assert_eq!(read(&to, "base.txt"), "mine\n");
+}
+
+/// `git am` leaves out a patch whose changes are already there, and still succeeds.
+#[test]
+fn a_commit_that_is_already_there_is_not_dropped_silently() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "a.txt", "a\n", "a");
+    commit(&r, "b.txt", "b\n", "b");
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    commit(&r, "a.txt", "a\n", "the same change");
+    let before = state(&r);
+    let e = paste_branch_series(&r, &text, "restored", true).unwrap_err().message;
+    assert!(e.contains("1 of 2"), "{e}");
+    assert_eq!(state(&r), before);
+}
+
+#[test]
+fn a_submodule_is_not_replaced_by_a_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sub = init(&tmp.path().join("sub"));
+    commit(&sub, "a.txt", "a\n", "one");
+    let other = start(&tmp.path().join("other"));
+    commit(&other, "lib", "a file\n", "lib");
+    let text = copy_branch_series(&other, "topic", None, true).unwrap().text;
+    let r = init(&tmp.path().join("app"));
+    git(&r, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", sub.to_str().unwrap(), "lib"]);
+    git(&r, &["commit", "-q", "-m", "submodule"]);
+    fs::write(r.join(".git/modules/lib/info/exclude"), "notes\n").unwrap();
+    fs::write(r.join("lib/notes"), "only local copy\n").unwrap();
+    let before = state(&r);
+    let e = paste(&r, &text).unwrap_err();
+    assert!(e.contains("lib"), "{e}");
+    assert_eq!(state(&r), before);
+    assert_eq!(read(&r, "lib/notes"), "only local copy\n");
+}
+
+/// Conflicts must stop a restore, also where the user lets Git settle them.
+#[test]
+fn a_conflict_is_not_settled_by_a_merge_setting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "base.txt", "one\ntwo\nthree\nbranch\nfive\nsix\nseven\n", "branch");
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    commit(&r, "base.txt", "one\ntwo\nthree\nmine\nfive\nsix\nseven\n", "mine");
+    git(&r, &["config", "merge.default", "union"]);
+    let before = state(&r);
+    paste_branch_series(&r, &text, "restored", true).unwrap_err();
+    assert_eq!(state(&r), before);
+}
+
+/// ClipCode for VS Code runs `git am --3way` on what is copied here.
+#[test]
+fn plain_git_am_reads_the_copied_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "a.txt", "a\n", "修正一個標題很長很長很長很長很長很長很長很長很長很長很長很長很長的問題 😀\n\n內文");
+    commit(&r, "b.txt", "b\n", "b");
+    let patch = tmp.path().join(".git/text.patch");
+    fs::write(&patch, copy(&r)).unwrap();
+    git(&r, &["checkout", "-q", "-b", "plain", "main"]);
+    git(&r, &["am", "-q", "--3way", patch.to_str().unwrap()]);
+    assert_eq!(commits(&r, "plain"), commits(&r, "topic"));
+}
+
 #[test]
 fn a_locked_head_changes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
