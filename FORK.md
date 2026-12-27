@@ -38,6 +38,7 @@ Personal fork of OpenIDEA (`audichuang/openidea`, remote `fork`; upstream `l0ng-
 - Fork features must work on macOS, Windows and Linux, and a ClipCode payload copied on one OS must paste correctly on another (the user copies on the Mac and pastes on a Windows machine, and back). Paths inside a payload are always `/`-spelled; each OS converts at the edge. `crates/ide-clip/fixtures/clipboard-contract.json` is the shared contract and passes in the macOS, Linux and Windows test jobs.
 - The ClipCode format is shared with the IntelliJ, VS Code and Orca implementations. A fix that would change the format is a four-repo change: stop and take it to the user, never change it here alone.
 - Copying non-text files (images, archives, Big5) as Base64 follows `docs/clipcode/non-text-files.md` in all four implementations.
+- ClipCode must read Git inside the app to copy a log or a pull request, without starting `git` (the user's call, 2026-12-27). Where it still needs `git`, it goes through `crates/ide-clip/src/gitrun.rs`, which opens no console window on Windows and can be cancelled. A branch restore must not apply patches in the user's working folder: a failed one deleted files Git ignores and cancelled the user's own `git am`.
 - Releases ship the macOS arm64 app and the Windows x64 installer.
 - Windows refuses to rename or move a folder whose repository the Git metadata watch holds open (`os error 5`, Access is denied), so a Rust test that unplugs a drive by renaming a watched repository's folder is `#[cfg(unix)]`; say "Unix only" where the PR body lists it.
 
