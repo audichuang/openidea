@@ -150,6 +150,8 @@ pub struct Copied {
     pub cut: Vec<String>,
     /// Commits whose message is not UTF-8 text.
     pub lossy: Vec<String>,
+    /// The commits had merges among them; the text restores as a straight line that ends in the same files.
+    pub flattened: bool,
     /// The commits do not apply in a row, so each merge became one commit with everything it merged.
     pub squashed: bool,
 }
@@ -406,6 +408,7 @@ pub fn copy(git: &Git, branch: &str, base: Option<&str>, full: bool) -> Result<C
         base: start,
         cut: mails.cut,
         lossy: mails.lossy,
+        flattened: !merges.is_empty(),
         squashed,
     })
 }

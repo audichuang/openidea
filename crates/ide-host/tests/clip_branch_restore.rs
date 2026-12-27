@@ -740,6 +740,7 @@ fn round_trip_of_merges(r: &Path, full: bool) -> Vec<String> {
     let objects = git(r, &["count-objects"]);
     let copied = copy_branch_series(r, "topic", None, full).unwrap();
     assert_eq!(git(r, &["count-objects"]), objects, "copying wrote to the repository");
+    assert!(copied.flattened, "the user is not told that the merge is gone");
     let tmp = tempfile::tempdir().unwrap();
     let to = init(&tmp.path().join("to"));
     if let Some(base) = &copied.base {
@@ -837,7 +838,7 @@ fn a_copy_names_the_messages_other_tools_cut() {
     commit(&r, "b.txt", "x\n", "title\n\nabove\n---\nbelow");
     let copied = copy_branch_series(&r, "topic", None, false).unwrap();
     assert_eq!(copied.cut, [git(&r, &["rev-parse", "--short=8", "topic"])]);
-    assert!(!copied.squashed && copied.lossy.is_empty());
+    assert!(!copied.flattened && !copied.squashed && copied.lossy.is_empty());
 }
 
 /// The side branch's second change fits only with a file version the other repository never had.

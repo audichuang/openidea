@@ -395,14 +395,19 @@ it("takes only git format-patch text for branch commits", () => {
 });
 
 it("says what copied branch commits do not carry", async () => {
-  const series = { text: "x", commits: 2, base: null, cut: [], lossy: [], squashed: false };
+  const series = { text: "x", commits: 2, base: null, cut: [], lossy: [], flattened: false, squashed: false };
   notify.mockClear();
   call.mockResolvedValueOnce(series);
   await copyBranchSeries("topic", true);
   expect(notify.mock.calls[0]![0].body).toBeUndefined();
+  call.mockResolvedValueOnce({ ...series, flattened: true });
+  await copyBranchSeries("topic", true);
+  expect(notify.mock.calls[1]![0].body).toBe(
+    "Merges become a straight line of commits when restored; the final files are the same.",
+  );
   call.mockResolvedValueOnce({ ...series, cut: ["1234abcd"], lossy: ["5678abcd"], squashed: true });
   await copyBranchSeries("topic", true);
-  const { body } = notify.mock.calls[1]![0];
+  const { body } = notify.mock.calls[2]![0];
   for (const said of ["each merge", "1234abcd", "5678abcd"]) expect(body).toContain(said);
 });
 

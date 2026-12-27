@@ -1021,10 +1021,11 @@ export function PastePreviewDialog({
 const currentRepoPath = () => useVcs.getState().repo ?? useVcs.getState().root ?? "";
 
 /** What the copied commits do not carry as they were. */
-function branchCopyNotes({ cut, lossy, squashed }: ClipBranchSeries): string[] {
+function branchCopyNotes({ cut, lossy, flattened, squashed }: ClipBranchSeries): string[] {
   const named = (ids: string[]) => ids.slice(0, 5).join(", ") + (ids.length > 5 ? "…" : "");
   const [cutIds, lossyIds] = [named(cut), named(lossy)];
   return [
+    flattened ? tx("Merges become a straight line of commits when restored; the final files are the same.") : "",
     squashed
       ? tx(
           "The commits do not apply one after another, so each merge was copied as one commit with everything it merged.",

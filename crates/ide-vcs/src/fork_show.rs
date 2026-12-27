@@ -1308,12 +1308,35 @@ fn commits_by_git(path: &Path, revs: &[String], cancel: &CancellationToken) -> I
     git(path, &args, &revs.join("\n"), cancel)
 }
 
+const SHALLOW: &str = "; this clone is shallow, so fetch more history first (git fetch --unshallow)";
+
+/// A ref without its folder, a commit id cut short.
+fn short_name(rev: &str) -> &str {
+    if rev.len() >= 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return &rev[..10];
+    }
+    ["refs/heads/", "refs/remotes/", "refs/tags/"].iter().find_map(|kind| rev.strip_prefix(kind)).unwrap_or(rev)
+}
+
 fn range_by_git(path: &Path, base: &str, tip: &str, cancel: &CancellationToken) -> IdeResult<String> {
     // Resolved first: a name could read as an option, and a branch could move between the commands.
     let one = |args: &[&str]| git(path, &[args], "", cancel).map(|id| id.trim().to_string());
     let commit = |rev: &str| one(&["rev-parse", "--verify", "--end-of-options", &format!("{rev}^{{commit}}")]);
+    let names = [tip, base];
     let (base, tip) = (commit(base)?, commit(tip)?);
-    let merge_base = one(&["merge-base", &base, &tip])?;
+    let args = ["merge-base", &base, &tip];
+    let found = crate::cli::run_cancellable_raw(path, &args, cancel)?;
+    let merge_base = match found.code {
+        Some(0) => into_text(found.stdout).trim().to_string(),
+        // Said as Copy Branch Commits says it (`fork_point` in ide-clip).
+        Some(1) => {
+            let [tip, base] = names.map(short_name);
+            let shallow = one(&["rev-parse", "--is-shallow-repository"])? == "true";
+            let why = if shallow { SHALLOW } else { "" };
+            return Err(IdeError::invalid(format!("{tip} and {base} have no common commit{why}")));
+        }
+        code => return Err(crate::cli::failure(&args, &found.stderr, &found.stdout, code)),
+    };
     let log: [&[&str]; 4] = [
         &LOG_CONFIG,
         &["log", "--no-color", "--no-patch", "--topo-order", "--reverse"],
@@ -1778,6 +1801,25 @@ mod tests {
         assert!(app(&origin, &ids[1..2]).is_err());
         assert!(commits_log(&origin, &ids[1..2], &never).unwrap().contains("    rename"));
         assert!(commits_log(&origin, &["dead".repeat(10)], &never).unwrap_err().message.contains("bad object"));
+    }
+
+    #[test]
+    fn a_range_without_a_common_commit_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let never = CancellationToken::new();
+        let origin = tmp.path().join("origin");
+        std::fs::create_dir(&origin).unwrap();
+        history(&origin);
+        git(&origin, &["checkout", "-q", "--orphan", "alone"]);
+        let tip = commit(&origin, "alone");
+        let e = range_log(&origin, "refs/heads/main", &tip, &never).unwrap_err().message;
+        assert_eq!(e, format!("{} and main have no common commit", &tip[..10]));
+
+        let url = format!("file://{}{}", if cfg!(windows) { "/" } else { "" }, origin.display()).replace('\\', "/");
+        let shallow = tmp.path().join("shallow");
+        git(tmp.path(), &["clone", "-q", "--depth=1", "--no-single-branch", &url, shallow.to_str().unwrap()]);
+        let e = range_log(&shallow, "refs/remotes/origin/main", "origin/topic", &never).unwrap_err().message;
+        assert!(e.starts_with("origin/topic and origin/main have no common commit; this clone is shallow"), "{e}");
     }
 
     #[test]
