@@ -415,7 +415,7 @@ git push --force-with-lease=develop:OLD_DEVELOP fork HEAD:develop
 
 只取消這種；新 SHA 的 run 已經在跑就不動別的 run。發版不等這個 run（第 6 步第 3 點用同一個 SHA 在 `rebase/vNEW` 上的 run 當證據）；它照跑，負責暖快取與第二次驗證，第 6 步第 5 點發版後等它。
 
-**停用帶進來的 workflow**：develop 一移動（含已在 HEAD 不重推的情況）就列出這次 rebase 帶進 develop 的 workflow：`git diff --diff-filter=A --name-only OLD_DEVELOP <develop sha> -- .github/workflows/`，`<develop sha>` 在這裡是 HEAD。兩端都用 sha、不用 vOLD／vNEW：tag 可變，恢復時重新解析會漏列。
+**停用帶進來的 workflow**：develop 一移動（含已在 HEAD 不重推的情況）就列出這次 rebase 帶進 develop 的 workflow：`git diff --diff-filter=A --name-only OLD_DEVELOP <develop sha> -- .github/workflows/ ':!.github/workflows/pr-closed.yml' ':!.github/workflows/cancel-on-close.yml'`（排除的兩個照 FORK.md 保持啟用），`<develop sha>` 在這裡是 HEAD。兩端都用 sha、不用 vOLD／vNEW：tag 可變，恢復時重新解析會漏列。
 
 - `gh workflow list -R audichuang/openidea --all --json path,state,name` 裡 path 在這份清單、state 是 active 的，照 FORK.md 馬上 `gh workflow disable`，寫進通知。要快：`pull_request_target` 從 PR 的 base 分支讀 workflow，下一個對 develop 開的 PR 就會觸發它。
 - 只比對這份路徑清單：fork 自己的 workflow（包括已刪分支留下的 `zz-*` 註冊）也是 active、名稱也不是 Fork CI，用名稱篩會誤停。
