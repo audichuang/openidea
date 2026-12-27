@@ -2440,7 +2440,7 @@ struct Undo<'a> {
     scope: &'a Path,
     /// Holds the earlier files until the commit exists. In the worktree, so that moving there is a rename; its
     /// name and theirs are ones ide-vfs's watcher skips.
-    aside: Option<tempfile::TempDir>,
+    aside: Vec<tempfile::TempDir>,
     moved: Vec<(PathBuf, String, PathBuf)>,
     wrote: Vec<(PathBuf, String, [u8; 32])>,
     /// The index entries of the commit's paths, when they are not HEAD's.
@@ -2469,15 +2469,31 @@ impl Undo<'_> {
             }
             Err(e) => return Err(format!("{rel}: {e}")),
         }
-        if self.aside.is_none() {
-            let dir = tempfile::Builder::new().prefix(".snip-write.openidea-tmp-").tempdir_in(self.root);
-            self.aside = Some(dir.map_err(|e| format!("{rel}: {e}"))?);
-        }
-        let dir = self.aside.as_ref().expect("just created").path();
-        let kept = dir.join(format!(".{}.openidea-tmp-old", self.moved.len()));
-        move_file(abs, &kept).map_err(|e| format!("{rel}: {e}"))?;
+        let kept = self.move_aside(abs).map_err(|e| format!("{rel}: {e}"))?;
         self.moved.push((abs.to_path_buf(), rel.to_string(), kept.clone()));
         if content_hash(&kept)? == was { Ok(()) } else { changed() }
+    }
+
+    fn move_aside(&mut self, abs: &Path) -> io::Result<PathBuf> {
+        let folder = |at: &Path| tempfile::Builder::new().prefix(".snip-write.openidea-tmp-").tempdir_in(at);
+        let name = format!(".{}.openidea-tmp-old", self.moved.len());
+        if self.aside.is_empty() {
+            self.aside.push(folder(self.root)?);
+        }
+        for dir in &self.aside {
+            let kept = dir.path().join(&name);
+            match fs::rename(abs, &kept) {
+                Ok(()) => return Ok(kept),
+                Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // A folder of the worktree is another volume (a mounted `assets`, say): keep the file on it. Copying
+        // to the first one could miss what another program saves meanwhile.
+        let dir = folder(abs.parent().unwrap_or(self.root))?;
+        let kept = dir.path().join(&name);
+        self.aside.push(dir);
+        fs::rename(abs, &kept).map(|()| kept)
     }
 
     fn write(&mut self, expected: &mut Expected, abs: &Path, rel: &str, bytes: &[u8]) -> Result<(), String> {
@@ -2492,7 +2508,9 @@ impl Undo<'_> {
         if !matches!(landed, Ok(true)) {
             // The folders made for it may be in the way of the file they replace.
             if let Some((replaced, ..)) = self.moved.iter().find(|(old, ..)| old != abs && abs.starts_with(old)) {
-                prune_empty_parents(replaced.parent().unwrap_or(self.root), abs);
+                for dir in abs.ancestors().skip(1).take_while(|dir| dir.starts_with(replaced)) {
+                    let _ = fs::remove_dir(dir);
+                }
             }
         }
         if !landed? {
@@ -2525,28 +2543,15 @@ impl Undo<'_> {
         let mut keep = false;
         for (abs, rel, kept) in self.moved.iter().rev() {
             let _ = abs.parent().map(fs::create_dir_all);
-            if fs::symlink_metadata(abs).is_ok() || move_file(kept, abs).is_err() {
+            if fs::symlink_metadata(abs).is_ok() || fs::rename(kept, abs).is_err() {
                 lost.push(format!("{rel} ({}): {NOT_RESTORED}", kept.display()));
                 keep = true;
             }
         }
-        if let Some(mut dir) = self.aside {
+        for mut dir in self.aside {
             dir.disable_cleanup(keep);
         }
         lost
-    }
-}
-
-/// A rename that also works when a folder of the worktree is another volume (a mounted `assets`, say).
-fn move_file(from: &Path, to: &Path) -> io::Result<()> {
-    match fs::rename(from, to) {
-        // `copy` would follow a symlink.
-        Err(e) if e.kind() == io::ErrorKind::CrossesDevices && !is_symlink(from) => {
-            fs::copy(from, to).and_then(|_| fs::remove_file(from)).inspect_err(|_| {
-                let _ = fs::remove_file(to);
-            })
-        }
-        moved => moved,
     }
 }
 
@@ -2785,7 +2790,7 @@ fn replay_commit(
     let mut undo = Undo {
         root: git.root(),
         scope,
-        aside: None,
+        aside: Vec::new(),
         moved: Vec::new(),
         wrote: Vec::new(),
         staged,
@@ -2911,6 +2916,9 @@ fn write_and_commit(
         "-c",
         no_hooks,
         "--literal-pathspecs",
+        // Its message goes in as UTF-8.
+        "-c",
+        "i18n.commitEncoding=UTF-8",
         "commit",
         "--quiet",
         "--only",
@@ -3000,18 +3008,6 @@ mod tests {
     thread_local! {
         pub(super) static FORCE_FOLD_CASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         pub(super) static CASE_ALIAS_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
-    /// `/dev/shm` is a volume of its own on Linux.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_file_moves_between_volumes() {
-        let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir_in("/dev/shm").unwrap());
-        let (from, to) = (here.path().join("a"), there.path().join("b"));
-        fs::write(&from, "x").unwrap();
-        assert_eq!(fs::rename(&from, &to).unwrap_err().kind(), io::ErrorKind::CrossesDevices);
-        move_file(&from, &to).unwrap();
-        assert_eq!((from.exists(), fs::read_to_string(&to).unwrap().as_str()), (false, "x"));
     }
 
     #[test]

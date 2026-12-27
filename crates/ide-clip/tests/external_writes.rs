@@ -333,10 +333,12 @@ fn an_empty_commit_git_refuses_leaves_the_index_alone() {
 fn a_file_comes_back_when_the_folder_in_its_place_cannot_be_filled() {
     let repo = Repo::base(&[("file", "0")]);
     let before = repo.state();
-    let inside = format!("file/sub/{}", "x".repeat(300));
-    let r = repo.replay(vec![commit("x", vec![del("file"), put(&inside, "1")])], || ());
-    assert_eq!(r.failure.unwrap().not_restored, Vec::<String>::new());
-    assert_eq!(repo.state(), before);
+    let long = "x".repeat(300);
+    for inside in [format!("file/sub/{long}"), format!("file/{long}/x")] {
+        let r = repo.replay(vec![commit("x", vec![del("file"), put(&inside, "1")])], || ());
+        assert_eq!(r.failure.unwrap().not_restored, Vec::<String>::new());
+        assert_eq!(repo.state(), before);
+    }
 }
 
 /// The signing program is the other program here: it runs after the files are written, and fails the commit.
