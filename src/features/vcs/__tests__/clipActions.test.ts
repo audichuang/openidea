@@ -40,6 +40,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       clipCopy: (_request: number, source: unknown) => ({ source }),
+      clipCopyBranchSeries: (...series: unknown[]) => ({ series }),
       clipCopyCommitsLog: (...log: unknown[]) => ({ log }),
       clipCopyRangeLog: (...log: unknown[]) => ({ log }),
       clipPastePreview: (...preview: unknown[]) => ({ preview }),
@@ -52,7 +53,14 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { menuGroupItems } from "@/workbench/contributions";
-import { copyClip, copyCommitsLog, copyRangesLog, registerClipActions } from "../clip";
+import {
+  copyBranchSeries,
+  copyClip,
+  copyCommitsLog,
+  copyRangesLog,
+  isBranchSeries,
+  registerClipActions,
+} from "../clip";
 import { useVcs } from "../store";
 
 it("keeps file actions available when Git is disabled, even with a repository still selected", () => {
@@ -293,4 +301,23 @@ describe("ClipCode: Copy to Clipboard with unreadable entries", () => {
       }),
     );
   });
+});
+
+it("takes only git format-patch text for branch commits", () => {
+  const id = "0123456789abcdef0123456789abcdef01234567";
+  expect(isBranchSeries(`From ${id} Mon Sep 17 00:00:00 2001\nFrom: A <a@b.c>`)).toBe(true);
+  expect(isBranchSeries(`From ${id} Mon Sep 17 00:00:00 2001\r\nFrom: A <a@b.c>`)).toBe(true);
+  expect(isBranchSeries("From abcdef0 here is what I found")).toBe(false);
+});
+
+it("says what copied branch commits do not carry", async () => {
+  const series = { text: "x", commits: 2, base: null, cut: [], lossy: [], squashed: false };
+  notify.mockClear();
+  call.mockResolvedValueOnce(series);
+  await copyBranchSeries("topic", true);
+  expect(notify.mock.calls[0]![0].body).toBeUndefined();
+  call.mockResolvedValueOnce({ ...series, cut: ["1234abcd"], lossy: ["5678abcd"], squashed: true });
+  await copyBranchSeries("topic", true);
+  const { body } = notify.mock.calls[1]![0];
+  for (const said of ["each merge", "1234abcd", "5678abcd"]) expect(body).toContain(said);
 });

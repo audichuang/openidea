@@ -8991,6 +8991,12 @@ export type ClipBranchSeries = {
 	commits: number,
 	/**  The fork point the patches apply onto; `None`: the entire history (self-contained). */
 	base: string | null,
+	/**  Commits whose message other tools cut at a line such as `---`. */
+	cut: string[],
+	/**  Commits whose message is not UTF-8 text, so characters were replaced. */
+	lossy: string[],
+	/**  The commits do not apply without their merges, so each merge became one commit. */
+	squashed: boolean,
 };
 
 /**  Which uncommitted side a Commit tool window copy reads. */

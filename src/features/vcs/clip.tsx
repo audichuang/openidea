@@ -7,6 +7,7 @@
 import { useMemo, useState } from "react";
 import clsx from "clsx";
 import type {
+  ClipBranchSeries,
   ClipCopyResult,
   ClipCopySource,
   ClipPasteFile,
@@ -391,6 +392,9 @@ export const pasteTarget = (): PasteTarget => ({
   repo: currentRepoPath() || null,
 });
 
+/** The first line of `git format-patch` text: a commit id and a date that is always the same. */
+export const isBranchSeries = (text: string) => /^From [0-9a-f]{40,64} Mon Sep 17 00:00:00 2001\r?(\n|$)/.test(text);
+
 /** The folder a paste starts in, relative to the destination root, and the remaps that put it there. */
 interface PasteStart {
   folder: string;
@@ -407,7 +411,7 @@ export async function pasteClip(target: PasteTarget = pasteTarget(), folder: str
     notifications().notify({ group: "clipcode", level: "info", title: "The clipboard is empty" });
     return;
   }
-  if (/^From [0-9a-f]{7,64} /.test(text)) return pasteBranchSeries(text);
+  if (isBranchSeries(text)) return pasteBranchSeries(text);
   // Save dirty editors first: the preview snapshots the targets' freshness, and the blur autosave
   // when the dialog takes focus would otherwise change them and fail Restore's revalidation.
   await saveAll();
@@ -959,6 +963,19 @@ export function PastePreviewDialog({
 
 const currentRepoPath = () => useVcs.getState().repo ?? useVcs.getState().root ?? "";
 
+/** What the copied commits do not carry as they were. */
+function branchCopyNotes({ cut, lossy, squashed }: ClipBranchSeries): string[] {
+  const named = (ids: string[]) => ids.slice(0, 5).join(", ") + (ids.length > 5 ? "…" : "");
+  const [cutIds, lossyIds] = [named(cut), named(lossy)];
+  return [
+    squashed
+      ? tx("The merges settled conflicts, so each merge was copied as one commit with everything it merged.")
+      : "",
+    cut.length ? tx`Other tools cut the message of ${cutIds} at a line such as “---”. OpenIDEA restores it whole.` : "",
+    lossy.length ? tx`The message of ${lossyIds} is not UTF-8 text; unreadable characters were replaced.` : "",
+  ].filter(Boolean);
+}
+
 /** Copy Branch Commits: `branch` since its fork point from main / master / develop… (or its entire history). */
 export async function copyBranchSeries(branch: string, full: boolean) {
   try {
@@ -972,6 +989,7 @@ export async function copyBranchSeries(branch: string, full: boolean) {
       title: base
         ? tx`Copied ${commits} commits from ${branch}. Restoring needs commit ${base} on the other side.`
         : tx`Copied ${commits} commits from ${branch}, self-contained: restores into any repository.`,
+      body: branchCopyNotes(r).join("\n") || undefined,
     });
   } catch (e) {
     notifications().notify({
