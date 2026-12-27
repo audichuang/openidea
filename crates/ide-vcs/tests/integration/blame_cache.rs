@@ -478,3 +478,72 @@ fn utf16_with_a_lone_carriage_return_gives_no_line_a_wrong_commit() {
     assert_eq!(lines[..2], [first.as_str(), second.as_str()]);
     assert!(lines.get(2).is_none_or(|c| *c == second), "{lines:?}");
 }
+
+/// fork #902: blame of a revision with a lone `\r` at the revision, not with the working tree's
+/// line endings.
+#[test]
+fn annotating_a_revision_with_a_lone_cr_ignores_the_working_trees_line_endings() {
+    let fx = Fixture::new();
+    let first = fx.commit("f.txt", "first\nsecond\nthird\rfourth\nlast\n", "first");
+    let path = fx.dir.join("f.txt");
+    std::fs::write(&path, "first\rSECOND\rthird\rfourth\rlast\r").unwrap();
+    let repo = fx.repo();
+    for ignore_whitespace in [false, true] {
+        let options = ide_core::workflow_settings::GitAnnotateSettings { ignore_whitespace, ..Default::default() };
+        let text = "first\nsecond\nthird\nfourth\nlast\n";
+        let lines = repo.blame_with_options(&path, Some(text), Some(&first), UTF8.into(), options).unwrap();
+        let lines: Vec<_> = lines.into_iter().map(|l| l.commit).collect();
+        assert_eq!(lines, vec![first.clone(); 5], "-w {ignore_whitespace}");
+    }
+}
+
+/// fork #902: unchanged CRLF lines of a file mixing CRLF, LF and a lone `\r` stay committed.
+#[test]
+fn a_file_mixing_crlf_lf_and_a_lone_cr_keeps_its_unchanged_lines() {
+    let fx = Fixture::new();
+    let first = fx.commit("f.txt", "prefix\r\nsecond\r\na\rb\nlast\r\n", "first");
+    let repo = fx.repo();
+    let path = fx.dir.join("f.txt");
+    let expected = [first.clone(), first.clone(), first.clone(), first.clone(), uncommitted()];
+    for ignore_whitespace in [false, true] {
+        let lines = commits_with(&repo, &path, Some("prefix\nsecond\na\nb\nLAST\n"), ignore_whitespace);
+        assert_eq!(lines, expected, "-w {ignore_whitespace}");
+    }
+}
+
+/// fork #902: unsaved text the file's encoding can't hold still gets a blame.
+#[test]
+fn a_lone_cr_file_with_text_its_encoding_cannot_hold_is_blamed() {
+    let fx = Fixture::new();
+    let first = fx.commit("f.txt", "one\ntwo\nthree\rfour\n", "first");
+    let repo = fx.repo();
+    let text = Some("one\ntwo\nthree\nfour\u{1F600}\n");
+    let lines = repo.blame(&fx.dir.join("f.txt"), text, None, encoding_rs::WINDOWS_1252).unwrap();
+    let lines: Vec<_> = lines.into_iter().map(|l| l.commit).collect();
+    assert_eq!(lines, [first.clone(), first.clone(), first, uncommitted()]);
+}
+
+/// fork #902: Git before 2.41 refuses `--contents` with a revision; a lone `\r` needs no such
+/// call.
+#[test]
+fn a_lone_cr_is_mapped_without_git_blame_contents() {
+    let fx = Fixture::new();
+    let first = fx.commit("cr.txt", "a\rb\nc\n", "first");
+    let old_git = fx.dir.parent().unwrap().join("old-git");
+    std::fs::write(
+        &old_git,
+        format!(
+            "#!/bin/sh\ncase \" $* \" in *' --contents '*) echo \"$*\" >> '{log}'; echo 'fatal: cannot use --contents with final commit object name' >&2; exit 128;; esac\nexec '{git}' \"$@\"\n",
+            log = fx.log.display(),
+            git = fx.wrapper.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&old_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let repo = fx.repo();
+    repo.set_git_executable(Some(&old_git));
+    let path = fx.dir.join("cr.txt");
+    assert_eq!(commits(&repo, &path, Some("a\nB\nc\n")), [first.clone(), uncommitted(), first.clone()]);
+    assert_eq!(commits(&repo, &path, Some("A\nB\nc\n")), [uncommitted(), uncommitted(), first]);
+    assert_eq!(fx.blames(), 1, "{}", std::fs::read_to_string(&fx.log).unwrap());
+}
