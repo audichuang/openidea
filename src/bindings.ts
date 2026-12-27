@@ -8983,6 +8983,12 @@ export type CliInstallation = {
 export type ClipBranchRestore = {
 	branch: string,
 	commits: number,
+	/**  Commits that may be missing: the numbers start above 1. */
+	maybeMissing: number,
+	/**  Nothing marks where the last commit ends, so a cut there does not show. */
+	openEnd: boolean,
+	/**  The text does not say how many commits there are. */
+	unnumbered: boolean,
 };
 
 /**  A branch's commits as a `git format-patch` mbox. */
@@ -8991,6 +8997,12 @@ export type ClipBranchSeries = {
 	commits: number,
 	/**  The fork point the patches apply onto; `None`: the entire history (self-contained). */
 	base: string | null,
+	/**  Commits whose message other tools cut at a line such as `---`. */
+	cut: string[],
+	/**  Commits whose message is not UTF-8 text, so characters were replaced. */
+	lossy: string[],
+	/**  The commits do not apply without their merges, so each merge became one commit. */
+	squashed: boolean,
 };
 
 /**  Which uncommitted side a Commit tool window copy reads. */

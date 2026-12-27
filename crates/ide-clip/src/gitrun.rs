@@ -59,6 +59,9 @@ pub const MAX_CONCURRENT_SERVED_GIT: usize = 1;
 /// Callers allowed to wait for a served Git process slot.
 pub const MAX_QUEUED_SERVED_GIT: usize = 4;
 const TICK: Duration = Duration::from_millis(20);
+/// A process that closed its pipes, or was killed, is gone within a moment: a whole tick there would be most
+/// of what a short Git command takes.
+const EXIT_TICK: Duration = Duration::from_millis(1);
 /// How long cleanup waits for a killed tree to die and its pipes to close.
 const GRACE: Duration = Duration::from_secs(5);
 const STDERR_CAP: usize = 64 * 1024;
@@ -1444,7 +1447,7 @@ impl ManagedChild {
             if Instant::now() >= deadline {
                 return Ok(None);
             }
-            std::thread::sleep(TICK);
+            std::thread::sleep(EXIT_TICK);
         }
     }
 
@@ -1509,7 +1512,7 @@ impl ManagedChild {
         }
         let wait = TICK.min(deadline - now);
         if !self.pipes.is_open() {
-            std::thread::sleep(wait);
+            std::thread::sleep(wait.min(EXIT_TICK));
             return Ok(Event::Idle);
         }
         self.pipes.next(wait).map_err(GitError::Io)
