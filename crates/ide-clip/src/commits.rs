@@ -10,6 +10,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -392,9 +393,13 @@ pub fn copy_commits_of_paths(
     non_text: CommitNonTextOptions,
 ) -> Result<CommitExport, CommitError> {
     let mut state = NonTextState { options: non_text, ..Default::default() };
-    let (payload, total_wire_len) =
-        export_commits_counted(git, shas, opts, Some(max_serialized_bytes), only, &mut state)?;
-    let text = to_clipboard_text_bounded(&payload, total_wire_len, max_serialized_bytes, opts.cancel.as_ref())?;
+    let (payload, ends) = export_commits_counted(git, shas, opts, Some(max_serialized_bytes), only, &mut state)?;
+    let total_wire_len = ends.last().copied().unwrap_or(EMPTY_PAYLOAD_WIRE_LEN);
+    let text = if ends.len() > 1 && total_wire_len >= PARALLEL_WIRE_LEN {
+        to_clipboard_text_parallel(&payload, &ends, opts.cancel.as_ref())?
+    } else {
+        to_clipboard_text_bounded(&payload, total_wire_len, max_serialized_bytes, opts.cancel.as_ref())?
+    };
     debug_assert_eq!(text.len(), total_wire_len);
     let mut summary = state.summary;
     summary.estimated_include_payload_bytes = text.len().saturating_add(state.include_extra);
@@ -402,6 +407,9 @@ pub fn copy_commits_of_paths(
 }
 
 const EMPTY_PAYLOAD_WIRE_LEN: usize = COMMIT_MARKER.len() + 1 + 14;
+
+/// From this size on, commits are written on several threads.
+const PARALLEL_WIRE_LEN: usize = 1 << 20;
 
 /// Lower bound on the clipboard document for `count` commits.
 ///
@@ -421,6 +429,7 @@ fn empty_commit_record_json_len() -> usize {
     })
 }
 
+/// The payload, and the length of the document up to and with each commit.
 fn export_commits_counted(
     git: &Git,
     shas: &[String],
@@ -428,7 +437,7 @@ fn export_commits_counted(
     limit: Option<usize>,
     only: Option<&BTreeSet<String>>,
     non_text: &mut NonTextState,
-) -> Result<(CommitsPayload, usize), CommitError> {
+) -> Result<(CommitsPayload, Vec<usize>), CommitError> {
     refuse_if_cancelled(opts, "commits")?;
     let empty_wire_len = EMPTY_PAYLOAD_WIRE_LEN;
     if let Some(max) = limit {
@@ -437,6 +446,7 @@ fn export_commits_counted(
         }
     }
     let mut commits = Vec::new();
+    let mut ends = Vec::new();
     let mut current_wire_len = empty_wire_len;
     for chunk in shas.chunks(commit_batch::BATCH) {
         refuse_if_cancelled(opts, "commits")?;
@@ -444,6 +454,7 @@ fn export_commits_counted(
             for sha in chunk {
                 refuse_if_cancelled(opts, "commits")?;
                 export_one(git, sha, opts, limit, only, &mut commits, &mut current_wire_len, non_text)?;
+                ends.resize(commits.len(), current_wire_len);
             }
             continue;
         };
@@ -464,11 +475,12 @@ fn export_commits_counted(
                 non_text,
             )?;
             drop_emptied(batch.diff(i), &mut commits, &mut current_wire_len, before);
+            ends.resize(commits.len(), current_wire_len);
         }
         blobs.close()?;
     }
     refuse_if_cancelled(opts, "commits")?;
-    Ok((CommitsPayload { commits }, current_wire_len))
+    Ok((CommitsPayload { commits }, ends))
 }
 
 /// Takes back the last commit when it changed files and `only` kept none of them.
@@ -751,7 +763,7 @@ fn admit_blob(
         file.not_copied = None;
         let commit = commits.last().expect("commit under admission");
         let file_comma = if commit.files.is_empty() { 0 } else { 1 };
-        let empty_file_wire_len = measure_file(&file, opts.cancel.as_ref())?;
+        let empty_file_wire_len = measure_file(&mut file, opts.cancel.as_ref())?;
         let len_empty = *current_wire_len + file_comma + empty_file_wire_len;
         file.content = None;
         if len_empty > max {
@@ -820,14 +832,14 @@ fn admit_blob(
 fn push_file(
     commits: &mut [CommitRecord],
     current_wire_len: &mut usize,
-    file: CommitFile,
+    mut file: CommitFile,
     limit: Option<usize>,
     opts: &RunOptions,
 ) -> Result<(), CommitError> {
     refuse_if_cancelled(opts, "commit file admission")?;
     let commit = commits.last_mut().expect("commit under admission");
     let file_comma = if commit.files.is_empty() { 0 } else { 1 };
-    let file_wire_len = measure_file(&file, opts.cancel.as_ref())?;
+    let file_wire_len = measure_file(&mut file, opts.cancel.as_ref())?;
     let new_wire_len = *current_wire_len + file_comma + file_wire_len;
     if let Some(max) = limit {
         if new_wire_len > max {
@@ -980,7 +992,35 @@ fn measure_meta(meta: &CommitRecordMetaView<'_>, cancel: Option<&CancelToken>) -
     Ok(counter.count)
 }
 
-fn measure_file(file: &CommitFile, cancel: Option<&CancelToken>) -> Result<usize, CommitError> {
+/// Bytes serde writes for `text` between the quotes. Block counts without a branch, as in `payload_stats`.
+fn escaped_len(text: &str) -> usize {
+    let mut len = text.len();
+    for block in text.as_bytes().chunks(255) {
+        let (mut short, mut long) = (0u8, 0u8);
+        for &b in block {
+            let named = (b == 8) | (b == 9) | (b == 10) | (b == 12) | (b == 13);
+            short += u8::from(named | (b == b'"') | (b == b'\\'));
+            long += u8::from((b < 0x20) & !named);
+        }
+        // `\n` for a short one, `\u0001` for any other control character.
+        len += usize::from(short) + 5 * usize::from(long);
+    }
+    len
+}
+
+fn measure_file(file: &mut CommitFile, cancel: Option<&CancelToken>) -> Result<usize, CommitError> {
+    let content = file.content.take();
+    file.content = content.as_ref().map(|_| String::new());
+    let rest = measure_whole_file(file, cancel);
+    file.content = content;
+    let len = rest? + file.content.as_deref().map_or(0, escaped_len);
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(CommitError::Git(GitError::Cancelled { args: "file serialize".to_string() }));
+    }
+    Ok(len)
+}
+
+fn measure_whole_file(file: &CommitFile, cancel: Option<&CancelToken>) -> Result<usize, CommitError> {
     let mut counter = ByteCounter { count: 0, cancel };
     serde_json::to_writer(&mut counter, file).map_err(|e| {
         if cancel.is_some_and(CancelToken::is_cancelled) {
@@ -1054,6 +1094,66 @@ fn to_clipboard_text_bounded(
     }
     let text = String::from_utf8(writer.buffer).expect("serde JSON is valid utf-8");
     Ok(text)
+}
+
+/// [`to_clipboard_text_bounded`] on several threads: each commit is written into its own part of the text, whose
+/// place follows from `ends` (the document's length when it ends with that commit).
+fn to_clipboard_text_parallel(
+    payload: &CommitsPayload,
+    ends: &[usize],
+    cancel: Option<&CancelToken>,
+) -> Result<String, CommitError> {
+    let head = format!("{COMMIT_MARKER}\n{{\"commits\":[");
+    let tail = b"]}";
+    // Zeroed, so its pages take memory only as the commits are written.
+    let mut buffer = vec![0; ends.last().copied().unwrap_or(EMPTY_PAYLOAD_WIRE_LEN)];
+    let len = buffer.len();
+    buffer[..head.len()].copy_from_slice(head.as_bytes());
+    buffer[len - tail.len()..].copy_from_slice(tail);
+    let mut rest = &mut buffer[head.len()..len - tail.len()];
+    let mut at = head.len();
+    let mut parts = Vec::with_capacity(ends.len());
+    for (i, end) in ends.iter().enumerate() {
+        let comma = usize::from(i > 0);
+        rest[..comma].fill(b',');
+        let (part, after) = std::mem::take(&mut rest)[comma..].split_at_mut(end - tail.len() - at - comma);
+        parts.push(part);
+        rest = after;
+        at = end - tail.len();
+    }
+    payload.commits.par_iter().zip(parts).try_for_each(|(commit, part)| {
+        let max_bytes = part.len();
+        let mut writer = CancellableWriter { inner: part, cancel };
+        let written = serde_json::to_writer(&mut writer, commit);
+        // Room left over would mean a wrong length, and a text no reader takes.
+        if written.is_ok() && writer.inner.is_empty() {
+            return Ok(());
+        }
+        Err(if cancel.is_some_and(CancelToken::is_cancelled) {
+            CommitError::Git(GitError::Cancelled { args: "serialize".to_string() })
+        } else {
+            CommitError::PayloadLimit { limit: max_bytes, actual: max_bytes }
+        })
+    })?;
+    Ok(String::from_utf8(buffer).expect("serde JSON is valid utf-8"))
+}
+
+struct CancellableWriter<'a> {
+    inner: &'a mut [u8],
+    cancel: Option<&'a CancelToken>,
+}
+
+impl Write for CancellableWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(io::Error::other("cancelled"));
+        }
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Marker, newline, and serde JSON of `commits`. Same bytes as
@@ -4431,6 +4531,44 @@ mod tests {
     }
 
     #[test]
+    fn parallel_text_and_counted_lengths_are_what_serde_writes() {
+        let every: String = (0..300u32).filter_map(char::from_u32).chain("\"\\中👍".chars()).collect();
+        let commits: Vec<CommitRecord> = (0..40)
+            .map(|i| CommitRecord {
+                message: format!("m \"{i}\"\n"),
+                author_name: "名".into(),
+                author_email: String::new(),
+                author_date: String::new(),
+                files: (0..i % 4)
+                    .map(|f| CommitFile {
+                        path: format!("{f}\\"),
+                        old_path: None,
+                        change: FileChange::Added,
+                        content: (f != 1).then(|| every.repeat(i * f)),
+                        not_copied: None,
+                        non_text: None,
+                    })
+                    .collect(),
+            })
+            .collect();
+        for text in [every.repeat(3), "\u{1}".repeat(600), "\"".repeat(600), String::new()] {
+            assert_eq!(escaped_len(&text) + 2, serde_json::to_string(&text).unwrap().len());
+        }
+        for mut file in commits.iter().flat_map(|c| c.files.clone()) {
+            assert_eq!(measure_file(&mut file, None).unwrap(), serde_json::to_string(&file).unwrap().len());
+        }
+        let ends: Vec<usize> = (1..=commits.len()).map(|n| wire_len(&commits[..n])).collect();
+        let payload = CommitsPayload { commits };
+        assert_eq!(to_clipboard_text_parallel(&payload, &ends, None).unwrap(), to_clipboard_text(&payload));
+        let too_long: Vec<usize> = ends.iter().map(|end| end + 1).collect();
+        assert!(to_clipboard_text_parallel(&payload, &too_long, None).is_err());
+        let cancelled = CancelToken::default();
+        cancelled.cancel();
+        let res = to_clipboard_text_parallel(&payload, &ends, Some(&cancelled));
+        assert!(matches!(res, Err(CommitError::Git(GitError::Cancelled { .. }))));
+    }
+
+    #[test]
     fn wire_len_matches_clipboard_text_for_escapes() {
         let file = |path: &str, content: Option<&str>, reason| CommitFile {
             path: path.into(),
@@ -4518,7 +4656,7 @@ mod tests {
     #[test]
     fn mid_count_cancellation_aborts_immediately_without_looping() {
         let token = CancelToken::new();
-        let file = CommitFile {
+        let mut file = CommitFile {
             path: "foo.txt".to_string(),
             old_path: None,
             change: FileChange::Added,
@@ -4535,7 +4673,7 @@ mod tests {
                 ..TestHookState::default()
             });
             assert!(!token_clone.is_cancelled(), "token must be uncancelled at entry guard");
-            let res = measure_file(&file, Some(&token_clone));
+            let res = measure_file(&mut file, Some(&token_clone));
             let state = get_test_hook_state();
             let _ = tx.send((res, state));
         });

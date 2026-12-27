@@ -22,35 +22,44 @@ pub fn utf16_len(text: &str) -> usize {
 }
 
 pub fn payload_stats(text: &str) -> PayloadStats {
-    let mut words = 0;
-    let mut punctuation = 0;
-    let mut newlines = 0;
+    let bytes = text.as_bytes();
+    let (mut chars, mut newlines, mut words, mut punctuation) = (0, 0, 0, 0);
     let mut in_word = false;
-    // Byte scan is exact: every byte of a multi-byte UTF-8 char is >= 0x80, so it
-    // never matches a separator or punctuation and only ever extends a word.
-    for &b in text.as_bytes() {
-        if b == b'\n' {
-            newlines += 1;
-        }
+    // Byte counts in short blocks, without a branch, so the compiler can count many bytes at once.
+    for block in bytes.chunks(255) {
+        let (mut c, mut n, mut w, mut p) = (0u8, 0u8, 0u8, 0u8);
+        let mut wide = 0u8;
+        // Byte scan is exact: every byte of a multi-byte UTF-8 char is >= 0x80, so it
+        // never matches a separator or punctuation and only ever extends a word.
         // Space plus 0x09-0x0D (\t \n \x0B \f \r); u8::is_ascii_whitespace lacks \x0B.
-        if b == b' ' || (0x09..=0x0D).contains(&b) {
-            in_word = false;
-            continue;
+        let word = |b: u8| (b != b' ') & (b.wrapping_sub(0x09) > 4);
+        w += u8::from(word(block[0]) & !in_word);
+        for pair in block.windows(2) {
+            w += u8::from(word(pair[1]) & !word(pair[0]));
         }
-        if !in_word {
-            in_word = true;
-            words += 1;
+        for &b in block {
+            // UTF-16 code units: one per character, two when it is spelled in four bytes.
+            c += u8::from(b & 0xC0 != 0x80);
+            wide += u8::from(b >= 0xF0);
+            n += u8::from(b == b'\n');
+            p += u8::from(
+                (b == b';')
+                    | (b == b',')
+                    | (b == b'(')
+                    | (b == b')')
+                    | (b == b'{')
+                    | (b == b'}')
+                    | (b == b'[')
+                    | (b == b']'),
+            );
         }
-        if matches!(b, b';' | b',' | b'(' | b')' | b'{' | b'}' | b'[' | b']') {
-            punctuation += 1;
-        }
+        in_word = word(block[block.len() - 1]);
+        chars += usize::from(c) + usize::from(wide);
+        newlines += usize::from(n);
+        words += usize::from(w);
+        punctuation += usize::from(p);
     }
-    PayloadStats {
-        chars: utf16_len(text),
-        lines: if text.is_empty() { 0 } else { newlines + 1 },
-        words,
-        tokens: words + punctuation,
-    }
+    PayloadStats { chars, lines: if text.is_empty() { 0 } else { newlines + 1 }, words, tokens: words + punctuation }
 }
 
 /// The `tokens` field alone; the name the contract fixture uses.
@@ -104,6 +113,26 @@ mod tests {
         assert_eq!(payload_stats("a\nb").lines, 2);
         assert_eq!(payload_stats("a\nb\n").lines, 3);
         assert_eq!(payload_stats("a\r\nb\rc").lines, 2);
+    }
+
+    /// Against a plain character-by-character count, at every length around the blocks it is counted in.
+    #[test]
+    fn counts_the_same_as_a_plain_scan() {
+        let pieces = ["a", " ", "\t", "\n", "\x0B", "(", "x;y", "é", "中", "👍", "\r\n", "}", "\u{A0}"];
+        let mut seed = 1u32;
+        let mut text = String::new();
+        for _ in 0..3000 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            text.push_str(pieces[(seed >> 16) as usize % pieces.len()]);
+            let words = text.split([' ', '\t', '\n', '\x0B', '\x0C', '\r']).filter(|w| !w.is_empty()).count();
+            let plain = PayloadStats {
+                chars: text.encode_utf16().count(),
+                lines: text.matches('\n').count() + 1,
+                words,
+                tokens: words + text.matches([';', ',', '(', ')', '{', '}', '[', ']']).count(),
+            };
+            assert_eq!(payload_stats(&text), plain);
+        }
     }
 
     #[test]
