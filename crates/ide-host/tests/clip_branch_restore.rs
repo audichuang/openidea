@@ -513,7 +513,9 @@ fn a_reftable_repository_restores() {
     let to = configure(&tmp.path().join("to"));
     paste_branch_series(&to, &full, "full", false).unwrap();
     assert_eq!(commits(&to, "full"), commits(&r, "topic"));
-    paste(&to, &copy(&r)).unwrap();
+    git(&to, &["checkout", "-q", "-b", "base", "full~1"]);
+    let since = copy_branch_series(&to, "full", Some("base"), false).unwrap().text;
+    paste(&to, &since).unwrap();
     assert_eq!(commits(&to, "restored"), commits(&r, "topic"));
 }
 
