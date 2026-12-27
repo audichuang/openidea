@@ -1124,7 +1124,7 @@ fn commits(pool: &Pool, ids: &[ObjectId]) -> Res<String> {
         return Err("the edge of a shallow clone".into());
     }
     let labels = pool.with(|r| r.labels(ids))?;
-    let mut out = String::new();
+    let mut out: Vec<String> = Vec::new();
     for window in ids.chunks(256) {
         let read: Vec<(Vec<u8>, bool, Vec<Job>)> = window
             .par_chunks(8)
@@ -1160,30 +1160,28 @@ fn commits(pool: &Pool, ids: &[ObjectId]) -> Res<String> {
             .flatten()
             .collect();
         texts.sort_unstable_by_key(|t| (t.0, t.1));
-        // At once: growing step by step leaves a trail of large freed blocks, which macOS keeps for a while.
-        let size: usize = read.iter().map(|r| r.0.len() + 2).chain(texts.iter().map(|t| t.2.len())).sum();
-        out.reserve(size);
         let mut texts = texts.into_iter().peekable();
         for (c, (head, merge, _)) in read.into_iter().enumerate() {
             if !out.is_empty() {
-                out.push('\n');
+                out.push("\n".into());
             }
-            out.push_str(&into_text(head));
+            out.push(into_text(head));
             // Git ends a merge's header with a newline even when no diff follows.
             let mut first = !merge;
             if merge {
-                out.push('\n');
+                out.push("\n".into());
             }
             while let Some((_, _, text)) = texts.next_if(|t| t.0 == c) {
                 if first && !text.is_empty() {
-                    out.push('\n');
+                    out.push("\n".into());
                     first = false;
                 }
-                out.push_str(&text);
+                out.push(text);
             }
         }
     }
-    Ok(out)
+    // At once: macOS does not reuse a large freed block that grew, and keeps it for minutes.
+    Ok(out.concat())
 }
 
 fn range(pool: &Pool, base: &str, tip: &str) -> Res<String> {
