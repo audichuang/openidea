@@ -36,6 +36,9 @@ goes to the user), and before rebasing, merging into `develop`, or releasing.
 - Frontend features never import each other; communicate via actions, contributions
   and services. All user-invocable behaviour is an action with a stable id; default
   shortcuts live in `src/platform/keymaps/`.
+- A feature's `index.ts` registers; views, dialogs, parsers and what actions do load on first use
+  (`lazyComponent`, `lazyWhen`, `lazyFunction`, `activateForLanguages`). `pnpm check:bundle` budgets
+  what each window loads at start (`docs/en/contribute/architecture/frontend.mdx`).
 - Styling: CSS Modules + tokens only (no hex literals in components); `src/styles/tokens.css` is the source of
   truth for colours and metrics, and `gap` uses its `--space-*` scale where a value is on it. The look is dark,
   low-contrast greys with one cool accent.
@@ -101,7 +104,7 @@ goes to the user), and before rebasing, merging into `develop`, or releasing.
 Run what Fork CI runs for the parts you touched before opening a PR:
 
 - Frontend: `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm knip`, `pnpm test`, `pnpm build`,
-  and `pnpm e2e` for UI flows. Run a subset with `pnpm vitest run <path>`: `pnpm test -- <path>` ignores the
+  `pnpm check:bundle` after a build, and `pnpm e2e` for UI flows. Run a subset with `pnpm vitest run <path>`: `pnpm test -- <path>` ignores the
   filter and runs the whole suite (several minutes). Format with `pnpm format <path>` (oxfmt); there is no prettier.
 - Local Playwright reuses whatever already answers on its port (1450), which can be another worktree's Vite: set
   `OPENIDEA_E2E_PORT` to a free port per worktree. A log without `[WebServer]` lines tested someone else's server.

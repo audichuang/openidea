@@ -159,7 +159,7 @@ jobs:
       - uses: actions/checkout@v5
       - run: |
           # Port upstream's ci.yml edits into this file, then update the pin.
-          pin=33b4e4807efd07e6444b4623bbddd82993619c0f6a1bbb05d1bf03463fec0200
+          pin=fdcabad351d644da13e3c8fc710623924eb5b61ebbfb8102f8ba5290b1f1b034
           sha=$(sha256sum .github/workflows/ci.yml | cut -d' ' -f1)
           [ "$sha" = "$pin" ] || { echo "::error::upstream ci.yml changed ($sha); port it into fork-ci.yml and update the pin"; exit 1; }
 
@@ -634,6 +634,7 @@ jobs:
       - run: pnpm format:check
       - run: pnpm knip
       - run: pnpm build
+      - run: pnpm check:bundle
 
   # A Rust-only change can still drop a string the text catalog uses: run that one test when the
   # frontend jobs are skipped (ported from upstream's ci.yml `catalog`).
