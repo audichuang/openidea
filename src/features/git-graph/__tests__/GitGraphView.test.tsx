@@ -993,6 +993,30 @@ describe("Git Graph PR view", () => {
     expect(await screen.findByText("No common history")).toBeTruthy();
     expect(screen.getByText("main and feature have no common commit to compare from.")).toBeTruthy();
     expect(vcsDiffRevisions).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Fetch Full History" })).toBeNull();
+  });
+
+  it("blames a shallow clone for the missing common commit and offers the full history", async () => {
+    const run = vi.fn();
+    const unregister = registerActions([{ id: "vcs.unshallow", title: "Fetch Full History", run }]);
+    state = { ...state, heads: { [REPO]: { ...state.heads[REPO]!, shallow: true } } };
+    vcsMergeBase.mockImplementation(() => ok(null));
+    render(<GitGraphEditor />);
+    fireEvent.click(screen.getByRole("tab", { name: "PR" }));
+    expect(await screen.findByText("This repository is a shallow clone.")).toBeTruthy();
+    expect(screen.getByText(/^Its history is incomplete, so main and feature /)).toBeTruthy();
+    expect(screen.queryByText("No common history")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Fetch Full History" }));
+    await waitFor(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({ arg: { repo: REPO } })));
+    unregister();
+  });
+
+  it("compares and copies in a shallow clone that holds the common commit", async () => {
+    state = { ...state, heads: { [REPO]: { ...state.heads[REPO]!, shallow: true } } };
+    render(<GitGraphEditor />);
+    fireEvent.click(screen.getByRole("tab", { name: "PR" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Copy Log and Diff" })).toBeEnabled());
+    expect(screen.queryByText("This repository is a shallow clone.")).toBeNull();
   });
 
   it("shows an empty state for the same branch and an inline error on failure", async () => {
@@ -1266,6 +1290,12 @@ describe("Git Graph PR view", () => {
         expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "warning", body: "docs" })),
       );
       expect(bridge.copyRanges.mock.lastCall![0]).toHaveLength(2);
+      act(() => {
+        const docs = { ...state.heads["/work/docs"]!, shallow: true };
+        state = { ...state, heads: { ...state.heads, "/work/docs": docs } };
+        useGraphView.setState({ query: "x" });
+      });
+      expect(within(row("docs")).getByText("This repository is a shallow clone.")).toBeTruthy();
     });
   });
 });

@@ -42,7 +42,7 @@ export function PrMultiView(p: {
   /** The repository whose files and commits show below; the toolbar acts on it too. */
   focused: string;
   onFocus: (repo: string) => void;
-  heads: Record<string, { head: string | null }>;
+  heads: Record<string, { head: string | null; shallow?: boolean }>;
   version: number;
   reload: number;
 }) {
@@ -170,6 +170,7 @@ export function PrMultiView(p: {
                 repo={repo}
                 color={color(repo)}
                 current={p.heads[repo]?.head ?? null}
+                shallow={p.heads[repo]?.shallow}
                 version={p.version}
                 reload={p.reload}
                 commonHead={head}
@@ -214,6 +215,7 @@ export function PrMultiView(p: {
                 key={focused}
                 repo={focused}
                 target={body}
+                shallow={p.heads[focused]?.shallow}
                 summary={false}
                 // The same tab for all, so moving through the repositories keeps showing files or commits.
                 onTab={(tab) => repos.forEach((repo) => setPrChoice(repo, { tab }))}
@@ -238,6 +240,7 @@ function PrRepoRow(p: {
   repo: string;
   color: string | null;
   current: string | null;
+  shallow?: boolean;
   version: number;
   reload: number;
   /** The branches at the top, which a row that has them does not repeat. */
@@ -255,7 +258,7 @@ function PrRepoRow(p: {
     data?.status !== "same" &&
     ((commonHead && branchName(head) !== branchName(commonHead)) ||
       (base && commonBase && branchName(base) !== branchName(commonBase)));
-  const problem = rowProblem(target);
+  const problem = rowProblem(target, p.shallow);
   return (
     <div role="listitem">
       <button
@@ -286,9 +289,10 @@ function PrRepoRow(p: {
 }
 
 /** Why a repository has nothing to copy, or null. */
-function rowProblem({ base, data, refs }: PrTarget): ReactNode {
+function rowProblem({ base, data, refs }: PrTarget, shallow?: boolean): ReactNode {
   if (refs && (!base || !data)) return <T>Choose a base branch to compare</T>;
   if (data?.status === "same") return <T>Base and head are the same</T>;
-  if (data?.status === "unrelated") return <T>No common history</T>;
+  if (data?.status === "unrelated")
+    return shallow ? <T>This repository is a shallow clone.</T> : <T>No common history</T>;
   return data?.status === "error" ? data.error : null;
 }

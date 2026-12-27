@@ -182,7 +182,13 @@ export function GitGraphEditor() {
           reload={prReload}
         />
       ) : view.mode === "pr" ? (
-        <PrView repo={activeRepo} current={head?.head ?? null} version={repoState.version} reload={prReload} />
+        <PrView
+          repo={activeRepo}
+          current={head?.head ?? null}
+          shallow={head?.shallow}
+          version={repoState.version}
+          reload={prReload}
+        />
       ) : (
         <>
           {data.error ? (
