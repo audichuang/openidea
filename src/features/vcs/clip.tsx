@@ -802,7 +802,7 @@ export function PastePreviewDialog({
               title: "The target files changed on disk. The preview was refreshed.",
               body: e.message,
             }
-          : { group: "clipcode", level: "error", title: "Paste failed", body: String(e) },
+          : { group: "clipcode", level: "error", title: "Paste failed", body: errorLineText(String(e)) },
       );
       if (!refreshed) onClose();
     }

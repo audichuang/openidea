@@ -368,12 +368,16 @@ fn is_placeholder_body(content: &str) -> bool {
 /// Operations run serially in plan order, so ops that depend on each other
 /// (see [`has_path_dependencies`]) are always deterministic.
 pub fn execute_restore_plan(plan: &RestorePlan, selection: &RestoreSelection) -> RestoreExecutionResult {
-    execute_restore_plan_observed(plan, selection, &|_| true, &mut |_, _| {})
+    execute_restore_plan_observed(plan, selection, &|_| true, &|_| true, &mut |_, _| {}, &mut |_| {})
 }
 
 /// Why a row was left alone: another program wrote its file after the preview. The UI translates this text,
 /// like those of `io_error_text`.
 pub(crate) const CHANGED_SINCE_PREVIEW: &str = "Another program changed it after the preview, so it was left as it is";
+
+/// Why a row was left alone: replacing or deleting its file would have lost the only copy. Translated like
+/// [`CHANGED_SINCE_PREVIEW`].
+pub const NOT_KEPT: &str = "Its current content could not be saved to Local History, so it was left as it is";
 
 /// [`execute_restore_plan`] with a sink that observes every file as soon
 /// as its write committed (created or overwritten; a skipped row wrote
@@ -381,11 +385,15 @@ pub(crate) const CHANGED_SINCE_PREVIEW: &str = "Another program changed it after
 ///
 /// `unchanged` says whether an existing file is still the one the preview showed; it is asked right before
 /// that file is replaced or deleted. A file planned as new is never written over one that appeared since.
+/// `keep` is told every file before that check, while it holds its content; `false` leaves the file alone.
+/// `after_delete` is told each file that was deleted.
 pub fn execute_restore_plan_observed(
     plan: &RestorePlan,
     selection: &RestoreSelection,
+    keep: &dyn Fn(&Path) -> bool,
     unchanged: &dyn Fn(&Path) -> bool,
     after_write: &mut dyn FnMut(&CreateOperation, &CreateOutcome),
+    after_delete: &mut dyn FnMut(&Path),
 ) -> RestoreExecutionResult {
     let mut result =
         RestoreExecutionResult { planned_skipped_count: plan.skipped_operations.len(), ..Default::default() };
@@ -395,7 +403,7 @@ pub fn execute_restore_plan_observed(
             continue;
         }
         // The plan's FULL root set, not only the op's own root.
-        match run_create(&plan.roots, selection, op, unchanged) {
+        match run_create(&plan.roots, selection, op, keep, unchanged) {
             Ok(outcome @ (CreateOutcome::Created | CreateOutcome::Overwritten)) => {
                 match outcome {
                     CreateOutcome::Created => result.created_count += 1,
@@ -421,12 +429,19 @@ pub fn execute_restore_plan_observed(
             continue;
         }
         if op.absolute_path.exists() {
+            if !keep(&op.absolute_path) {
+                result.errors.push(format!("{}: {NOT_KEPT}", op.relative_path));
+                continue;
+            }
             if !unchanged(&op.absolute_path) {
                 result.errors.push(format!("{}: {CHANGED_SINCE_PREVIEW}", op.relative_path));
                 continue;
             }
             match delete_file(&op.absolute_path) {
-                Ok(()) => result.deleted_count += 1,
+                Ok(()) => {
+                    result.deleted_count += 1;
+                    after_delete(&op.absolute_path);
+                }
                 Err(e) => result.errors.push(format!("{}: {}", op.relative_path, io_error_text(&e))),
             }
         }
@@ -453,6 +468,7 @@ fn run_create(
     roots: &[PathBuf],
     selection: &RestoreSelection,
     op: &CreateOperation,
+    keep: &dyn Fn(&Path) -> bool,
     unchanged: &dyn Fn(&Path) -> bool,
 ) -> Result<CreateOutcome, String> {
     let path = &op.absolute_path;
@@ -473,8 +489,12 @@ fn run_create(
             Ok(_) if selection.skip_existing || !selection.overwrite_existing => return Ok(CreateOutcome::Skipped),
             // A hard link that appeared after the preview needs no check of its
             // own: the write replaces this entry, never the shared file.
+            _ if !keep(path) => return Err(format!("{}: {NOT_KEPT}", op.relative_path)),
             _ => replace_file_if(path, bytes, || unchanged(path)),
         }
+    } else if !keep(path) {
+        // Its file is gone, but an editor can still have the text unsaved.
+        return Err(format!("{}: {NOT_KEPT}", op.relative_path));
     } else {
         create_file(path, bytes)
     };

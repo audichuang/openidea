@@ -131,13 +131,18 @@ fn a_paste_leaves_files_another_program_wrote_after_the_preview() {
     let plan = plan_import(&text, "// file: $FILE_PATH", std::slice::from_ref(&root), &mapping).unwrap();
     let selection = RestoreSelection { overwrite_existing: true, ..Default::default() };
     let r = plan
-        .apply_observed(&selection, &mut |op, _| {
-            if op.relative_path == "first" {
-                for name in ["new", "over", "gone"] {
-                    fs::write(root.join(name), "external").unwrap();
+        .apply_observed(
+            &selection,
+            &|_| true,
+            &mut |op, _| {
+                if op.relative_path == "first" {
+                    for name in ["new", "over", "gone"] {
+                        fs::write(root.join(name), "external").unwrap();
+                    }
                 }
-            }
-        })
+            },
+            &mut |path| assert!(path.ends_with("gone-2")),
+        )
         .unwrap();
 
     for name in ["new", "over", "gone"] {

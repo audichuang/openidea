@@ -5230,6 +5230,7 @@
   "The file system is read-only": "文件系统为只读",
   "Could not apply the change": "无法应用该更改",
   "Another program changed it after the preview, so it was left as it is": "预览后被其他程序更改，因此保持原样",
+  "Its current content could not be saved to Local History, so it was left as it is": "当前内容无法保存到本地历史记录，因此保持原样",
   "Git has no user name and email to commit with": "Git 没有可用于提交的用户名和邮箱",
   "Outside the sparse checkout of this repository, or marked skip-worktree": "不在此仓库的稀疏检出范围内，或已标记为 skip-worktree",
   "Could not be put back after the failed commit": "提交失败后无法恢复原状",

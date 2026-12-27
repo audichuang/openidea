@@ -5,6 +5,7 @@
 //! [`ClipText`]) and plan / apply a paste of it.
 
 use crate::Host;
+use crate::project::Project;
 use ide_clip::commits::CommitNonTextOptions;
 use ide_clip::commits::{self, CommitsPayload, FilePlan, ReplaySkipReason};
 use ide_clip::gitrun::RunOptions;
@@ -12,7 +13,7 @@ use ide_clip::gitsrc::{Git, GitSource};
 use ide_clip::measure::{CopiedFile, MeasuredFile, measure};
 use ide_clip::nontext::NonTextSummary;
 use ide_clip::restore::{
-    FsProbe, RestoreBase, RestoreSelection, SkipReason, suggest_folder_match, suggest_restore_base,
+    FsProbe, NOT_KEPT, RestoreBase, RestoreSelection, SkipReason, suggest_folder_match, suggest_restore_base,
 };
 use ide_clip::settings::{NonTextMode, Settings};
 use ide_clip::transfer::{
@@ -1461,14 +1462,16 @@ pub fn paste_apply(req: ClipPasteApply) -> IdeResult<ClipPasteResult> {
 /// Like [`paste_apply`], also returning the files the restore wrote (created
 /// or overwritten), so open documents can be reloaded from disk.
 pub fn paste_apply_with_paths(req: ClipPasteApply) -> IdeResult<(ClipPasteResult, Vec<PathBuf>)> {
-    apply_with_git_access(req, Ok(()), &|_, _| {})
+    apply_with_git_access(req, Ok(()), &|_| true, &|_, _| {})
 }
 
-/// `on_write` is told each restored file and what was written to it, as it lands.
+/// `keep` is told each existing file right before it is replaced or deleted, and `false` leaves it alone;
+/// `on_write` each restored file and what was written to it (`None`: it was deleted), as it lands.
 fn apply_with_git_access(
     req: ClipPasteApply,
     git_access: IdeResult<()>,
-    on_write: &dyn Fn(&Path, &[u8]),
+    keep: &dyn Fn(&Path) -> bool,
+    on_write: &dyn Fn(&Path, Option<&[u8]>),
 ) -> IdeResult<(ClipPasteResult, Vec<PathBuf>)> {
     let (_, pending) = {
         let mut guard = PENDING.lock().unwrap_or_else(|e| e.into_inner());
@@ -1503,10 +1506,16 @@ fn apply_with_git_access(
                 .map(|op| op.relative_path.clone().unwrap_or_else(|| op.raw_path.clone()))
                 .collect();
             let r = plan
-                .apply_observed(&selection, &mut |op, _| {
-                    on_write(&op.absolute_path, op.non_text.as_ref().map_or(op.content.as_bytes(), |n| &n.bytes));
-                    written.push(op.absolute_path.clone());
-                })
+                .apply_observed(
+                    &selection,
+                    keep,
+                    &mut |op, _| {
+                        let bytes = op.non_text.as_ref().map_or(op.content.as_bytes(), |n| &n.bytes);
+                        on_write(&op.absolute_path, Some(bytes));
+                        written.push(op.absolute_path.clone());
+                    },
+                    &mut |path| on_write(path, None),
+                )
                 .map_err(|e| IdeError::invalid(e.paste_message()))?;
             let result = ClipPasteResult {
                 created: n(r.created_count),
@@ -1535,6 +1544,19 @@ fn apply_with_git_access(
                 .filter(|f| f.skip_reason == Some(ReplaySkipReason::CorruptNonText))
                 .map(|f| f.path.clone())
                 .collect();
+            let existing: BTreeSet<&PathBuf> = preview
+                .plan()
+                .commits
+                .iter()
+                .flat_map(|c| &c.files)
+                .filter(|f| f.action != commits::ReplayAction::Skip)
+                .flat_map(|f| [&f.absolute_path, &f.old_absolute_path])
+                .flatten()
+                .filter(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_file()))
+                .collect();
+            if let Some(path) = existing.into_iter().find(|path| !keep(path)) {
+                return Err(IdeError::invalid(format!("{}: {NOT_KEPT}", path.display())));
+            }
             let r = preview.apply().map_err(|e| IdeError::invalid(e.paste_message()))?;
             let not_created: Vec<ClipNotCreated> = r
                 .not_created
@@ -2167,36 +2189,124 @@ pub async fn clip_paste_discard(host: &Host, window: &str, id: u32) -> IdeResult
     Ok(())
 }
 
+const BEFORE_PASTE: &str = "Before Paste and Restore";
+const UNSAVED_BEFORE_PASTE: &str = "Unsaved changes before Paste and Restore";
+const PASTED: &str = "Paste and Restore";
+const PASTED_LIMIT: u64 = 2 * 1024 * 1024;
+
+/// Puts `bytes`, the content of `path` around an overwrite, into the Local History of `open`.
+/// Binary content has no place there.
+fn keep_version(open: &Project, path: &Path, bytes: &[u8], label: &str, utf8: bool) -> IdeResult<()> {
+    if ide_vfs::looks_binary(bytes) {
+        return Ok(());
+    }
+    let encoding = if utf8 { encoding_rs::UTF_8 } else { open.documents.detect_encoding(path, bytes) };
+    open.history.record_overwritten(path, &encoding.decode_with_bom_removal(bytes).0, label, Some(bytes))
+}
+
 /// Writes the preview `apply.id` as confirmed.
 #[command(trust = trusted)]
 pub async fn clip_paste_apply(host: &Host, window: &str, apply: ClipPasteApply) -> IdeResult<ClipPasteResult> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     let git_access = host.ensure_git_enabled(window);
-    let projects = host.projects();
-    let (result, written) = blocking(move || {
-        // The user restored these files: an agent's running command must not get them to undo.
-        // Told as each one lands, before the watcher sees it.
-        apply_with_git_access(apply, git_access, &|path, bytes| {
-            for open in &projects {
-                // The restore replaces an unsaved buffer, as a save would: the queue forgets it.
-                open.agents.review_edit(path, ide_agent::review::Origin::Save, "", "");
-                open.agents.review_ide_created(path);
-                // What the agent changes in it later can be undone to these bytes.
-                open.agents.review_user_saved(path, bytes);
+    // Asked again for each file: a project can open while a large paste runs.
+    let (shared, at_start) = (host.this.clone(), host.projects());
+    let target = project.clone();
+    let (result, utf8) = blocking(move || {
+        let utf8 = std::cell::RefCell::new(Vec::new());
+        let projects = || {
+            let mut open = shared.upgrade().map(|host| host.projects()).unwrap_or_default();
+            // A window can close meanwhile: what is still written counts for its project too.
+            let closed: Vec<_> =
+                at_start.iter().filter(|known| !open.iter().any(|open| open.root == known.root)).cloned().collect();
+            open.extend(closed);
+            open
+        };
+        // The real name of the file and the unsaved texts recorded before it is replaced.
+        let (real, recorded) = (std::cell::RefCell::new(PathBuf::new()), std::cell::RefCell::new(Vec::new()));
+        // The projects whose Local History has `path`.
+        let keeps = |open: &Project, path: &Path| open.root == target.root || path.starts_with(&open.root);
+        let keep = |path: &Path| -> IdeResult<()> {
+            let projects = projects();
+            recorded.borrow_mut().clear();
+            let link = path.is_symlink();
+            *real.borrow_mut() = ide_core::canonicalize(path).ok().filter(|_| !link).unwrap_or_else(|| path.to_owned());
+            let bytes = match std::fs::metadata(path) {
+                Ok(meta) if meta.is_file() && meta.len() <= ide_vfs::READ_ONLY_THRESHOLD => Some(std::fs::read(path)?),
+                Ok(_) => None,
+                // Gone since the preview: the paste says so itself.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            };
+            if let Some(bytes) = bytes {
+                for open in projects.iter().filter(|open| keeps(open, path)) {
+                    keep_version(open, path, &bytes, BEFORE_PASTE, false)?;
+                }
             }
-        })
+            for open in &projects {
+                if let Some((unsaved, true)) = open.documents.open_text(path) {
+                    open.history.record_overwritten(path, &unsaved, UNSAVED_BEFORE_PASTE, None)?;
+                    recorded.borrow_mut().push(unsaved);
+                }
+            }
+            Ok(())
+        };
+        let kept =
+            |path: &Path| keep(path).inspect_err(|e| tracing::warn!("local history: {}: {e}", path.display())).is_ok();
+        // Told as each file lands: an agent at work can write it again right away. The user
+        // confirmed the overwrite, so open editors in every project and window show the restored
+        // content, not their unsaved buffer (a stale one could save over it), and what an agent
+        // changes in it later is undone to these bytes.
+        let written = |path: &Path, bytes: Option<&[u8]>| {
+            let projects = projects();
+            // Every queue first: the rest takes longer, and an agent's turn can end meanwhile.
+            let mut shown = Vec::new();
+            for open in &projects {
+                let text = bytes.and_then(|bytes| open.documents.overwritten_text(path, bytes));
+                shown.push(text.clone());
+                // A deleted file no longer tells its real name.
+                let path = if bytes.is_some() { path.to_owned() } else { real.borrow().clone() };
+                open.agents.review_replaced(&path, bytes, text);
+            }
+            let Some(bytes) = bytes else { return };
+            for (open, shown) in projects.iter().zip(shown) {
+                let warn = |e: &IdeError| tracing::warn!("local history: {}: {e}", path.display());
+                let typed_since = |unsaved: &str| {
+                    recorded.borrow().iter().any(|text| text == unsaved)
+                        || open
+                            .history
+                            .record_overwritten(path, unsaved, UNSAVED_BEFORE_PASTE, None)
+                            .inspect_err(warn)
+                            .is_ok()
+                };
+                let misread = open.documents.reload_overwritten(path, bytes, &typed_since);
+                // The watcher may have shown an agent's text before its queue knew of the replacement.
+                if let Some(shown) = shown
+                    && let Some((now, false)) = open.documents.open_text(path)
+                    && now != shown
+                {
+                    open.agents.review_edit(path, ide_agent::review::Origin::Disk, &shown, &now);
+                }
+                if misread {
+                    utf8.borrow_mut().push((open.clone(), path.to_owned()));
+                }
+                // Not a large one: it could push the version it replaced out of a small history.
+                if keeps(open, path) && bytes.len() as u64 <= PASTED_LIMIT {
+                    let _ = keep_version(open, path, bytes, PASTED, misread).inspect_err(warn);
+                }
+            }
+        };
+        let (result, _) = apply_with_git_access(apply, git_access, &kept, &written)?;
+        Ok((result, utf8.into_inner()))
     })
     .await?;
-    // The user confirmed the overwrite: open editors in every project and window show the restored
-    // content, not their unsaved buffer (a stale one could save over it). Projects that do not have
-    // a path open skip it. Text is written as UTF-8: a file kept in an encoding that misreads it
-    // is kept as UTF-8 from now on, or it would open garbled again.
-    for open in host.projects() {
-        for path in open.documents.reload_overwritten(&written) {
-            if let Err(e) = crate::ops::doc::remember_encoding(&open, &path, "utf-8") {
-                tracing::warn!("the encoding of {} was not kept: {e}", path.display());
-            }
+    // Text is written as UTF-8: a file kept in an encoding that misreads it is kept as UTF-8 from now
+    // on, or it would open garbled again. Only once all are written: this changes the project's
+    // settings file, which the same paste may be about to restore.
+    for (open, path) in utf8 {
+        if let Err(e) = crate::ops::doc::remember_encoding(&open, &path, "utf-8") {
+            tracing::warn!("the encoding of {} was not kept: {e}", path.display());
         }
     }
     project.sink.emit(ide_core::IdeEvent::VcsChanged { root: project.root.clone().into() });
