@@ -3,6 +3,7 @@
 //! restore planning.
 
 pub mod blob;
+pub mod branch_series;
 pub mod browser;
 pub mod clip;
 mod commit_batch;

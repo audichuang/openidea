@@ -1524,7 +1524,8 @@ fn default_base(repo: &Path, branch: &str) -> Option<String> {
 /// develop / dev / trunk), or its entire history (`full`).
 pub fn copy_branch_series(repo: &Path, branch: &str, base: Option<&str>, full: bool) -> IdeResult<ClipBranchSeries> {
     if full {
-        let text = git_out(repo, &["format-patch", "--stdout", "--root", branch], None)?;
+        let git = Git::open(repo).map_err(err)?;
+        let text = ide_clip::branch_series::copy(&git, &["--root", branch]).map_err(err)?;
         let commits = git_out(repo, &["rev-list", "--count", branch], None)?.trim().parse().unwrap_or(0);
         return Ok(ClipBranchSeries { text, commits, base: None });
     }
@@ -1538,7 +1539,9 @@ pub fn copy_branch_series(repo: &Path, branch: &str, base: Option<&str>, full: b
     if commits == 0 {
         return Err(IdeError::invalid(format!("{branch} has no commits that {base} does not have (already merged)")));
     }
-    let text = git_out(repo, &["format-patch", "--stdout", &format!("--base={mb}"), &format!("{mb}..{branch}")], None)?;
+    let git = Git::open(repo).map_err(err)?;
+    let text =
+        ide_clip::branch_series::copy(&git, &[&format!("--base={mb}"), &format!("{mb}..{branch}")]).map_err(err)?;
     Ok(ClipBranchSeries { text, commits, base: Some(mb) })
 }
 
@@ -1618,43 +1621,15 @@ pub struct ClipBranchRestore {
 }
 
 /// Restores a branch series as the new branch `name`: at its base commit (or the current
-/// HEAD with `on_head`, or an orphan branch for an entire history), then `git am --3way`.
-/// A failed apply is aborted and the previous branch checked out again.
+/// HEAD with `on_head`, or an orphan branch for an entire history). All or nothing: the branch appears
+/// and is checked out once every commit applied.
 pub fn paste_branch_series(repo: &Path, text: &str, name: &str, on_head: bool) -> IdeResult<ClipBranchRestore> {
     if !is_branch_series(text) {
         return Err(IdeError::invalid("The clipboard holds no branch commits (git format-patch)"));
     }
-    if !git_out(repo, &["status", "--porcelain", "--untracked-files=no"], None)?.trim().is_empty() {
-        return Err(IdeError::invalid("Commit or stash your changes before restoring branch commits"));
-    }
-    git_out(repo, &["check-ref-format", "--branch", name], None)?;
-    let previous = git_out(repo, &["rev-parse", "--abbrev-ref", "HEAD"], None)?.trim().to_string();
-    match series_base(text) {
-        _ if on_head => git_out(repo, &["checkout", "-q", "-b", name], None)?,
-        Some(base) => {
-            if git_out(repo, &["cat-file", "-e", &format!("{base}^{{commit}}")], None).is_err() {
-                return Err(IdeError::invalid(format!(
-                    "Base commit {} is not in this repository; fetch it, or restore on the current HEAD",
-                    &base[..base.len().min(8)]
-                )));
-            }
-            git_out(repo, &["checkout", "-q", "-b", name, &base], None)?
-        }
-        None => {
-            git_out(repo, &["checkout", "-q", "--orphan", name], None)?;
-            git_out(repo, &["rm", "-r", "-f", "-q", "--ignore-unmatch", "."], None)?
-        }
-    };
-    // Where the restored commits start (none on an orphan branch).
-    let start = git_out(repo, &["rev-parse", "--verify", "--quiet", "HEAD"], None).ok().map(|s| s.trim().to_string());
-    if let Err(e) = git_out(repo, &["am", "--3way", "--quiet"], Some(text)) {
-        let _ = git_out(repo, &["am", "--abort"], None);
-        let _ = git_out(repo, &["checkout", "-q", "-f", &previous], None);
-        let _ = git_out(repo, &["branch", "-D", name], None);
-        return Err(IdeError::invalid(format!("The commits did not apply; nothing was restored: {}", e.message)));
-    }
-    let range = start.map_or_else(|| "HEAD".to_string(), |s| format!("{s}..HEAD"));
-    let commits = git_out(repo, &["rev-list", "--count", &range], None)?.trim().parse().unwrap_or(0);
+    let git = Git::open(repo).map_err(err)?;
+    let commits =
+        ide_clip::branch_series::restore(&git, text, name, series_base(text).as_deref(), on_head).map_err(err)?;
     Ok(ClipBranchRestore { branch: name.to_string(), commits })
 }
 

@@ -49,6 +49,7 @@ These ClipCode features exist in OpenIDEA only, without a format change; Intelli
   - A copy confirmed there skips the large-copy confirm, which still guards a single file copied without the picker. The per-file size limit is unchanged.
   - The Git Log's Copy Commits and Copy Full Source open the same picker over the files the commits touch: everything ticked, a file's size summed over the commits for Copy Commits. One file copies at once, a commit left without files is not copied, and a path that was both a file and a folder is one row.
 - **Move All To** in the paste preview (`ClipDestinationDialog.tsx`, `ClipPasteRemap` → `map_entry`) puts the whole paste under one folder, each entry keeping its path below it; the user wanted no per-row move. Deletions never move. A folder that does not exist yet is named before it is created.
+- **Paste Branch Commits** (`crates/ide-clip/src/branch_series.rs`) applies the patches in a scratch Git folder in the system temp folder and switches to the new branch once all of them applied. `sweep_scratch`, one line in `Host::new`, deletes what a killed application left there. The copied text stays what plain `git am --3way` (ClipCode for VS Code) reads.
 - **Folder match** in the paste preview (`suggest_folder_match`, the user's request): offered unticked, it swaps payload folders sitting elsewhere here (`aaa/ccc/repo-1/…` into a project holding `bbb/ddd/repo-1`) for the one folder named like the deepest shared one. Deletions move with it, and Move All To starts from it.
 
 ## Merge gate
