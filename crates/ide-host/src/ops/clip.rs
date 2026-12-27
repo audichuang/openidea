@@ -565,14 +565,10 @@ fn is_project_worktree(project: &Path, root: &Path) -> IdeResult<bool> {
 }
 
 fn commit_result(export: commits::CommitExport, settings: &Settings) -> ClipCopyResult {
-    let summary = commits::copy_summary(&export.payload, &export.text);
+    let files = || export.payload.commits.iter().flat_map(|c| &c.files);
     // Carried non-text files keep their `notCopied` reason on the wire: not skipped.
-    let carried = export.payload.commits.iter().flat_map(|c| &c.files).filter(|f| f.non_text.is_some()).count();
-    let largest_file_bytes = export
-        .payload
-        .commits
-        .iter()
-        .flat_map(|c| &c.files)
+    let carried = files().filter(|f| f.non_text.is_some()).count();
+    let largest_file_bytes = files()
         .map(|f| {
             if let Some(nt) = &f.non_text {
                 nt.size
@@ -584,13 +580,13 @@ fn commit_result(export: commits::CommitExport, settings: &Settings) -> ClipCopy
         })
         .max()
         .unwrap_or(0);
-    let not_copied = summary.not_copied_count.saturating_sub(carried);
+    let not_copied = files().filter(|f| f.not_copied.is_some()).count().saturating_sub(carried);
     let stats = ide_clip::stats::payload_stats(&export.text);
     ClipCopyResult {
         mode: "commits".into(),
-        files: n(summary.file_count),
-        commits: n(summary.commit_count),
-        chars: n(summary.chars),
+        files: n(files().count()),
+        commits: n(export.payload.commits.len()),
+        chars: n(stats.chars),
         lines: n(stats.lines),
         words: n(stats.words),
         tokens: n(stats.tokens),

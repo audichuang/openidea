@@ -2158,62 +2158,43 @@ pub fn plan_export_with(
     Ok(plan)
 }
 
-/// The length of the payload Include would build: `files` with Include's entries for the non-text files
-/// put in place (moved, not copied), serialized as the plan serializes it, then put back.
-fn include_payload_len(
-    files: &mut Vec<PayloadFile>,
-    entries: Vec<(usize, bool, PayloadFile)>,
+/// Bytes of one file in the payload, with the line break before it.
+fn payload_file_len(
+    file: &PayloadFile,
     settings: &Settings,
-    source_root: Option<String>,
-    fallback: bool,
-    opts: &RunOptions,
+    custom: Option<&format::HeaderPattern>,
 ) -> Result<usize, TransferError> {
-    enum Origin {
-        Shared,
-        Replaced(PayloadFile),
-        Added,
-    }
-    let exclude = std::mem::take(files);
-    let mut entries = entries.into_iter().peekable();
-    let mut include = Vec::with_capacity(exclude.len() + entries.len());
-    let mut origin = Vec::with_capacity(include.capacity());
-    for (i, file) in exclude.into_iter().enumerate() {
-        // Files Exclude left out before this one, then Include's entry for this one if it differs.
-        while let Some((_, _, entry)) = entries.next_if(|(at, replaces, _)| *at == i && !replaces) {
-            include.push(entry);
-            origin.push(Origin::Added);
-        }
-        match entries.next_if(|(at, replaces, _)| *at == i && *replaces) {
-            Some((_, _, entry)) => {
-                include.push(entry);
-                origin.push(Origin::Replaced(file));
-            }
-            None => {
-                include.push(file);
-                origin.push(Origin::Shared);
-            }
-        }
-    }
-    for (_, _, entry) in entries {
-        include.push(entry);
-        origin.push(Origin::Added);
-    }
     let mut counter = format::CountingWriter::default();
-    let written = write_export_payload(
-        &mut counter,
-        &make_payload_opts(settings, source_root.as_deref(), &include, !fallback),
-        opts,
-    );
-    *files = include
-        .into_iter()
-        .zip(origin)
-        .filter_map(|(file, origin)| match origin {
-            Origin::Shared => Some(file),
-            Origin::Replaced(own) => Some(own),
-            Origin::Added => None,
-        })
-        .collect();
-    written?;
+    let mut writer = format::PayloadLineWriter::new_with_written(&mut counter, true);
+    format::write_payload_file(
+        &mut writer,
+        file,
+        &settings.header_format,
+        settings.add_extra_line_between_files,
+        custom,
+    )
+    .map_err(|_| TransferError::UnsafePath("formatting error".into()))?;
+    Ok(counter.count)
+}
+
+/// The length of the whole payload, whose files take `files_len` bytes by [`payload_file_len`]; `None` without files.
+fn payload_len(
+    wrappers: &BorrowedPayloadOptions<'_, '_>,
+    files_len: Option<usize>,
+    custom: Option<&format::HeaderPattern>,
+) -> Result<usize, TransferError> {
+    let fail = |_| TransferError::UnsafePath("formatting error".into());
+    let mut counter = format::CountingWriter::default();
+    let mut writer = format::PayloadLineWriter::new(&mut counter);
+    format::write_payload_envelope(&mut writer, wrappers, custom).map_err(fail)?;
+    let mut has_written = writer.has_written_line;
+    if let Some(len) = files_len {
+        // The very first line has no line break before it.
+        counter.count += len - usize::from(!has_written);
+        has_written = true;
+    }
+    let mut writer = format::PayloadLineWriter::new_with_written(&mut counter, has_written);
+    format::write_payload_footer(&mut writer, wrappers, custom).map_err(fail)?;
     Ok(counter.count)
 }
 
@@ -2387,9 +2368,10 @@ fn plan_export_once(
             ..NonTextSummary::default()
         };
         let mut skipped_unreadable_paths: Vec<String> = Vec::new();
-        // Include's entry for each non-text file Exclude leaves out or keeps differently, by position in `files`
-        // (`true`: replaces the entry there). `None` once Include would need bytes this pass did not keep.
-        let mut include_entries: Option<Vec<(usize, bool, PayloadFile)>> = shadow_include.then(Vec::new);
+        // For the non-text files Exclude leaves out or keeps differently: the bytes of Include's entries, and of
+        // the entries they replace. `None` once Include would need bytes this pass did not keep.
+        let mut include_entries: Option<Vec<(usize, usize)>> = shadow_include.then(Vec::new);
+        let mut files_len = 0usize;
         let mut include_fallback = false;
         let non_text_max = settings.max_non_text_file_bytes();
         // Past this many held non-text bytes Include's payload cannot pass the check after the walk (it is at
@@ -2827,7 +2809,7 @@ fn plan_export_once(
                         skipped_reason: reason,
                         non_text: bytes,
                     };
-                    entries.push((files.len(), false, entry));
+                    entries.push((payload_file_len(&entry, settings, custom)?, 0));
                 }
                 continue;
             }
@@ -2859,18 +2841,7 @@ fn plan_export_once(
                 PayloadFile { path: wire_path, content, change_type: item.change_type, skipped_reason, non_text };
 
             cancelled_err(opts, "serialize-export")?;
-            let mut file_counter = format::CountingWriter::default();
-            let mut file_writer = format::PayloadLineWriter::new_with_written(&mut file_counter, true);
-            format::write_payload_file(
-                &mut file_writer,
-                &payload_file,
-                &settings.header_format,
-                settings.add_extra_line_between_files,
-                custom,
-            )
-            .map_err(|_| TransferError::UnsafePath("formatting error".into()))?;
-
-            let file_delta = file_counter.count;
+            let file_delta = payload_file_len(&payload_file, settings, custom)?;
 
             if let Some(max_bytes) = max_payload_bytes {
                 if current_total_bytes + file_delta > max_bytes {
@@ -2885,6 +2856,7 @@ fn plan_export_once(
                 }
             }
             current_total_bytes += file_delta;
+            files_len += file_delta;
 
             if let (Some(entries), Some((reason, bytes))) = (include_entries.as_mut(), include_alt) {
                 let entry = PayloadFile {
@@ -2894,7 +2866,7 @@ fn plan_export_once(
                     skipped_reason: reason,
                     non_text: bytes,
                 };
-                entries.push((files.len(), true, entry));
+                entries.push((payload_file_len(&entry, settings, custom)?, file_delta));
             }
             files.push(payload_file);
         }
@@ -2913,22 +2885,22 @@ fn plan_export_once(
         freshness.revalidate_with(opts)?;
 
         let payload_opts = make_payload_opts(settings, final_source_root.as_deref(), &files, !fallback);
-        let mut final_counter = format::CountingWriter::default();
-        write_export_payload(&mut final_counter, &payload_opts, opts)?;
+        let final_len = payload_len(&payload_opts, (!files.is_empty()).then_some(files_len), custom)?;
 
         if let Some(max_bytes) = max_payload_bytes {
-            if final_counter.count > max_bytes {
+            if final_len > max_bytes {
                 return Err(TransferError::PayloadLimitExceeded {
                     limit: max_bytes,
-                    actual: final_counter.count,
+                    actual: final_len,
                     reason: "serialized payload with headers/wrappers exceeds limit".to_string(),
                 });
             }
         }
 
         cancelled_err(opts, "serialize-export")?;
-        let mut payload = String::with_capacity(final_counter.count);
+        let mut payload = String::with_capacity(final_len);
         write_export_payload(&mut payload, &payload_opts, opts)?;
+        debug_assert_eq!(payload.len(), final_len);
 
         let stats = payload_stats(&payload);
         cancelled_err(opts, "serialize-export")?;
@@ -2937,14 +2909,10 @@ fn plan_export_once(
         let include_len = match include_entries {
             // No non-text file: the dialog shows no Include size, so skip serializing it.
             Some(entries) if !entries.is_empty() => {
-                let len = include_payload_len(
-                    &mut files,
-                    entries,
-                    settings,
-                    include_source_root,
-                    fallback || include_fallback,
-                    opts,
-                )?;
+                let (added, replaced) = entries.iter().fold((0, 0), |(a, r), e| (a + e.0, r + e.1));
+                let wrappers =
+                    make_payload_opts(settings, include_source_root.as_deref(), &[], !(fallback || include_fallback));
+                let len = payload_len(&wrappers, Some(files_len + added - replaced), custom)?;
                 // Include reads with what is left after its running total (at most its payload plus the
                 // wrappers counted up front): its reads equal this pass's only when that never dropped below a
                 // per-file read cap.
