@@ -22,5 +22,10 @@
 | — | `ide-profiler::dotnet_trace a_stopped_run_keeps_its_samples` | Windows | 12-17～26 至少 39 個 job；3 個 job 內連紅兩次 | 原因（42 次失敗的 log 都符合，還沒注入延遲證明）：固定 4 秒就停，runner 慢時 dotnet 還在啟動。修法與數據在 #1295；只在 Windows 紅，Openidea管理員不接 |
 | — | `ide-host::integration groovy_excluded_classpath` 的 `a_nested_project_in_an_excluded_folder…` | Windows | 12-18～25 共 54 個 job，看到的都是重試才過 | 等伺服器就緒逾時（Windows 上約 8 秒），第一次為什麼慢還沒查，#1295；只在 Windows 紅，Openidea管理員不接 |
 | — | `ide-agent tests::stop_ends_the_opencode_children_with_their_session`（`while it asks`：得到 `(Ready, false)`，預期 `(Ready, true)`） | Windows | 12-27 PR #1312 run 52033881006 的 1/3 job 內連紅兩次（第 1 次）；該 PR 沒動 `ide-agent`，同日另外 5 次 run 的同一個 job 都過 | 再出現時查原因 |
+| — | E2E 每輪紅不同的測試，都停在 `e2e/fixtures.ts` 的啟動等待（10 秒內沒有 `Project` 樹，或 `#splash` 沒消失） | Linux E2E 容器 | 12-25～27 每輪都有，#1273 | 主要原因：上游設定 `trace: retain-on-failure` 替每個測試錄 trace，而每個測試要向 dev server 載入約 2400 個模組（90 MB），4 核 CPU 用到 91%，慢的 runner 啟動就超過 10 秒。`fork-ci.yml` 改用 `--trace=on-first-retry`；同一台 runner 輪流量，測試時間中位數少 35～40%（run 52038037304）；改後同一個 commit 跑兩輪（runs 52042543514、52042546705）這種失敗 0 次，最慢的 shard 從 23～24 分降到 13～16 分。再出現先看 job 用的 CPU 與模組數，不放寬逾時 |
+| — | E2E `agentScroll:573`（點擊時歷史還在載入，之後 10 秒停在 36～48 列，應為 180） | Linux E2E 容器 | 12-27 起不錄 trace 後兩輪都是第一次失敗、重試才過；之前 14 個 shard 全過 | 先查是不是產品問題：點擊落在載入途中後，後面的批次沒再載入。重試有錄 trace 比較慢，會蓋掉它 |
+| — | E2E `gitLogToolbarMenus:78`（`openLogPathEditor` 等不到 More Filters） | Linux E2E 容器 | 同上，兩輪都是重試才過 | 看來是測試的競態：版面還沒排好就用 `isVisible()` 決定要按哪個按鈕。上游 PR 候選 |
+| — | E2E `paneHighlightDrag:75`（WebKit，搜尋命中數 42 或 20 變 16） | Linux E2E 容器 | 12-21 run 50923299999 紅過；12-27 run 52042543514 連紅兩次 | 看來是測試的競態：命中數一大於 0 就記下來當基準，搜尋還沒穩定。上游 PR 候選 |
+| — | 不錄 trace 後重試才過一次的 E2E：`agentAutomations:1880`、`diff:312`、`feignNavigation:230`、`findInFilesArrows:9`（12-25 也有一次）、`lookupTab:11`、`makefile:7`、`mergeEditor:340`、`mobileAgentTasks:304`、`mobileGestures:162`、`remoteHostUpload:186`、`vimLookupKeys:13`、`workflowNeeds:6` | Linux E2E 容器 | 12-27 runs 52042543514、52042546705 | 測試跑得比較快才露出來，觀察 |
 
 <!-- prettier-ignore-end -->
