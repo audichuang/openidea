@@ -278,19 +278,66 @@ fn a_failing_checkout_hook_does_not_hide_the_restore() {
 fn a_filter_that_stops_the_switch_puts_the_files_back() {
     let tmp = tempfile::tempdir().unwrap();
     let r = start(tmp.path());
-    commit(&r, "one.txt", "branch\n", "one");
-    git(&r, &["rm", "-q", "base.txt"]);
+    commit(&r, "new/one.txt", "branch\n", "one");
     commit(&r, "z.bin", "pointer\n", "filtered");
     commit(&r, ".gitattributes", "*.bin filter=broken\n", "attributes");
+    git(&r, &["rm", "-q", "base.txt"]);
+    git(&r, &["commit", "-q", "-m", "remove"]);
     let text = copy(&r);
     git(&r, &["checkout", "-q", "main"]);
+    commit(&r, "other.txt", "tracked\n", "other");
     git(&r, &["config", "filter.broken.smudge", "exit 1"]);
     git(&r, &["config", "filter.broken.required", "true"]);
-    let head = git(&r, &["rev-parse", "HEAD"]);
+    // A local change Git was told not to see, in a file the commits leave alone.
+    git(&r, &["update-index", "--assume-unchanged", "other.txt"]);
+    fs::write(r.join("other.txt"), "local\n").unwrap();
+    let before = state(&r);
+    paste_branch_series(&r, &text, "restored", true).unwrap_err();
+    assert_eq!(state(&r), before);
+    assert_eq!(read(&r, "other.txt"), "local\n");
+    assert_eq!(read(&r, "base.txt"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\n");
+    // With the filter repaired, nothing left behind is in the way.
+    git(&r, &["config", "filter.broken.smudge", "cat"]);
+    assert_eq!(paste_branch_series(&r, &text, "restored", true).unwrap().commits, 4);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_refused_after_the_files_were_written_is_undone() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "a.txt", "a\n", "a");
+    commit(&r, "base.txt", "changed\n", "b");
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    let hook = r.join(".git/hooks/reference-transaction");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\n[ \"$1\" = prepared ] && grep -q ' HEAD$' && exit 1\nexit 0\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let before = state(&r);
     paste(&r, &text).unwrap_err();
-    assert_eq!(git(&r, &["rev-parse", "HEAD"]), head);
-    assert_eq!(git(&r, &["status", "--porcelain", "--untracked-files=no"]), "");
-    assert!(git(&r, &["branch", "--list", "restored"]).is_empty());
+    assert_eq!(state(&r), before);
+}
+
+/// In a sparse checkout Git overwrites a file outside the chosen folders, whatever the options say.
+#[test]
+fn a_sparse_checkout_keeps_local_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "dir/keep.txt", "keep\n", "keep");
+    git(&r, &["branch", "-f", "main"]);
+    commit(&r, "out/local.ini", "incoming\n", "ini");
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    git(&r, &["sparse-checkout", "set", "--cone", "dir"]);
+    fs::create_dir_all(r.join("out")).unwrap();
+    fs::write(r.join("out/local.ini"), "only local copy\n").unwrap();
+    let before = state(&r);
+    let e = paste(&r, &text).unwrap_err();
+    assert!(e.contains("out/local.ini"), "{e}");
+    assert_eq!(state(&r), before);
+    assert_eq!(read(&r, "out/local.ini"), "only local copy\n");
 }
 
 #[test]
@@ -325,6 +372,13 @@ fn a_commit_that_is_already_there_is_not_dropped_silently() {
 
 #[test]
 fn a_submodule_is_not_replaced_by_a_file() {
+    // The file takes the submodule's place, or that of a folder above it.
+    for at in ["lib", "lib/sub"] {
+        submodule_replaced(at);
+    }
+}
+
+fn submodule_replaced(at: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let sub = init(&tmp.path().join("sub"));
     commit(&sub, "a.txt", "a\n", "one");
@@ -332,15 +386,15 @@ fn a_submodule_is_not_replaced_by_a_file() {
     commit(&other, "lib", "a file\n", "lib");
     let text = copy_branch_series(&other, "topic", None, true).unwrap().text;
     let r = init(&tmp.path().join("app"));
-    git(&r, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", sub.to_str().unwrap(), "lib"]);
+    git(&r, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", sub.to_str().unwrap(), at]);
     git(&r, &["commit", "-q", "-m", "submodule"]);
-    fs::write(r.join(".git/modules/lib/info/exclude"), "notes\n").unwrap();
-    fs::write(r.join("lib/notes"), "only local copy\n").unwrap();
+    fs::write(r.join(".git/modules").join(at).join("info/exclude"), "notes\n").unwrap();
+    fs::write(r.join(at).join("notes"), "only local copy\n").unwrap();
     let before = state(&r);
     let e = paste(&r, &text).unwrap_err();
     assert!(e.contains("lib"), "{e}");
     assert_eq!(state(&r), before);
-    assert_eq!(read(&r, "lib/notes"), "only local copy\n");
+    assert_eq!(read(&r.join(at), "notes"), "only local copy\n");
 }
 
 /// Conflicts must stop a restore, also where the user lets Git settle them.

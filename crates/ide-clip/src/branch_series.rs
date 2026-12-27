@@ -1,6 +1,7 @@
 //! A branch's commits as `git format-patch` text, and back as a new branch (ClipCode for VS Code's Copy and
 //! Paste Branch Commits). The text is a plain mbox any `git am` reads.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -365,20 +366,65 @@ fn ready(git: &Git, git_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Git deletes a submodule's folder, with whatever is in it, to put a file in its place.
-fn keeps_submodules(git: &Git, tip: &str) -> Result<(), String> {
-    if out(git, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
-        return Ok(());
-    }
-    let args = ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--diff-filter=T", "HEAD", tip];
-    let changed = out(git, &args)?;
-    let mut fields = changed.split('\0');
+/// A path that differs between the user's commit and the restored one.
+struct Touched {
+    path: Vec<u8>,
+    /// Not in the user's commit.
+    added: bool,
+    was_submodule: bool,
+    becomes_file: bool,
+}
+
+fn touched(git: &Git, from: &str, tip: &str) -> Result<Vec<Touched>, String> {
+    let args = ["diff-tree", "-r", "-z", "--raw", "--no-renames", from, tip];
+    let raw = run(git, &args, None).map_err(message)?.stdout;
+    let mut fields = raw.split(|&b| b == 0);
+    let mut touched = Vec::new();
+    // `:<old mode> <new mode> <old id> <new id> <status>`, then the path.
     while let (Some(entry), Some(path)) = (fields.next(), fields.next()) {
-        if entry.starts_with(":160000 ") {
-            return Err(format!("Nothing was restored: the commits replace the submodule {path} with a file"));
+        let new_mode = entry.get(8..14).unwrap_or_default();
+        touched.push(Touched {
+            path: path.to_vec(),
+            added: entry.starts_with(b":000000 "),
+            was_submodule: entry.starts_with(b":160000 "),
+            becomes_file: new_mode != b"000000" && new_mode != b"160000",
+        });
+    }
+    Ok(touched)
+}
+
+/// Refuses what `git switch` would do to files the user has nowhere else.
+fn keeps_local_files(git: &Git, touched: &[Touched]) -> Result<(), String> {
+    let shown = |t: &Touched| String::from_utf8_lossy(&t.path).into_owned();
+    // Git deletes a submodule's folder, with whatever is in it, to put a file there or above.
+    let files: HashSet<&[u8]> = touched.iter().filter(|t| t.becomes_file).map(|t| t.path.as_slice()).collect();
+    for t in touched.iter().filter(|t| t.was_submodule) {
+        let above = t.path.iter().enumerate().filter(|(_, &b)| b == b'/').map(|(i, _)| &t.path[..i]);
+        if above.chain([t.path.as_slice()]).any(|p| files.contains(p)) {
+            return Err(format!("Nothing was restored: the commits replace the submodule {} with a file", shown(t)));
+        }
+    }
+    // In a sparse checkout it overwrites untracked files in spite of `--no-overwrite-ignore`.
+    if out(git, &["config", "--type=bool", "core.sparseCheckout"]).is_ok_and(|v| v == "true") {
+        let in_the_way: Vec<String> = added(git, touched, true).iter().map(|t| shown(t)).collect();
+        if !in_the_way.is_empty() {
+            let list = in_the_way.join("\n\t");
+            return Err(format!(
+                "Nothing was restored: these files would be overwritten; move or remove them:\n\t{list}"
+            ));
         }
     }
     Ok(())
+}
+
+/// The added paths that are on disk (`there`), or that are not.
+fn added<'a>(git: &Git, touched: &'a [Touched], there: bool) -> Vec<&'a Touched> {
+    let exists = |t: &Touched| on_disk(git, t).is_some_and(|p| p.symlink_metadata().is_ok());
+    touched.iter().filter(|t| t.added && exists(t) == there).collect()
+}
+
+fn on_disk(git: &Git, t: &Touched) -> Option<PathBuf> {
+    Some(git.root().join(path_from_git_bytes(&t.path).ok()?))
 }
 
 /// Creates the branch `name` at `tip` and switches to it, or changes nothing.
@@ -388,26 +434,54 @@ fn switch(git: &Git, name: &str, tip: &str) -> Result<(), String> {
     let ask = format!("start\ncreate {branch} {tip}\nprepare\nabort\n");
     run(git, &["update-ref", "--stdin"], Some(ask.as_bytes()))
         .map_err(|e| format!("Nothing was restored: {}", message(e)))?;
+    let at = |rev: &str| out(git, &["rev-parse", "--verify", "--quiet", rev]).ok();
+    let head = at("HEAD");
+    let from = match &head {
+        Some(head) => head.clone(),
+        None => git.empty_tree_with(&options()).map_err(message)?,
+    };
+    let touched = touched(git, &from, tip)?;
+    keeps_local_files(git, &touched)?;
+    let new = added(git, &touched, false);
     // One command, so a refused switch leaves no branch. It names the files in the way.
     let args = ["switch", "-q", "--no-overwrite-ignore", "--no-recurse-submodules", "-c", name, tip];
     let Err(e) = run(git, &args, None) else { return Ok(()) };
-    let at = |rev: &str| out(git, &["rev-parse", "--verify", "--quiet", rev]).ok();
     let on_branch = out(git, &["symbolic-ref", "--quiet", "HEAD"]).ok().as_ref() == Some(&branch);
     if on_branch && at("HEAD").as_deref() == Some(tip) {
         return Ok(()); // Only the post-checkout hook failed.
     }
-    if at(&branch).is_some() {
-        let e = message(e);
-        return Err(format!("The commits are on the new branch {name}, but Git could not finish switching to it: {e}"));
-    }
-    // 1 is a refusal before the first write. Anything else, such as a Git LFS file that cannot be fetched,
-    // stopped halfway; the files had no changes just before.
-    if !matches!(e, GitError::Failed { code: Some(1), .. }) && at("HEAD").is_some() {
-        out(git, &["reset", "-q", "--hard", "--no-recurse-submodules", "HEAD"])?;
-        let e = message(e);
-        return Err(format!("Nothing was restored, but new files Git already wrote may be left: {e}"));
+    // 1 is a refusal before the first write. Anything else, such as a Git LFS file that cannot be fetched or a
+    // refused ref, may have stopped halfway: undo this switch's own writes, and nothing else.
+    if !matches!(e, GitError::Failed { code: Some(1), .. }) {
+        let undone = undo(git, head.as_deref(), &touched, &new);
+        if !on_branch && at(&branch).as_deref() == Some(tip) {
+            out(git, &["update-ref", "-d", &branch, tip])?;
+        }
+        if let Err(left) = undone {
+            let e = message(e);
+            return Err(format!("Git stopped halfway, and not every file could be put back ({left}): {e}"));
+        }
     }
     Err(format!("Nothing was restored: {}", message(e)))
+}
+
+/// Puts back the files and index entries a switch changed: `new` were not on disk before it, and the
+/// others of `touched` were as in `head`.
+fn undo(git: &Git, head: Option<&str>, touched: &[Touched], new: &[&Touched]) -> Result<(), String> {
+    for path in new.iter().filter_map(|t| on_disk(git, t)) {
+        if path.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+            fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    let Some(head) = head else { return out(git, &["read-tree", "--empty"]).map(drop) };
+    out(git, &["read-tree", "-m", head])?;
+    let old: Vec<u8> =
+        touched.iter().filter(|t| !t.added && !t.was_submodule).flat_map(|t| [&t.path[..], b"\0"].concat()).collect();
+    if old.is_empty() {
+        return Ok(());
+    }
+    let args = ["--literal-pathspecs", "checkout", "-q", "-f", "--pathspec-from-file=-", "--pathspec-file-nul", head];
+    run(git, &args, Some(&old)).map(drop).map_err(message)
 }
 
 /// Restores `text` as the new branch `name` and switches to it: on `base`, or on the current commit
@@ -465,7 +539,6 @@ pub fn restore(git: &Git, text: &str, name: &str, base: Option<&str>, on_head: b
             "Only {made} of {count} commits applied; the changes of the others are already there. Nothing was restored"
         ));
     }
-    keeps_submodules(git, &tip)?;
     // Applying can take minutes, and the user may have gone on working.
     ready(git, &git_dir)?;
     switch(git, name, &tip)?;
