@@ -112,40 +112,57 @@ for (const width of [864, 657])
     await expect.poll(readable).toBe(true);
   });
 
-for (const tips of [0, 45])
-  test(`Git Graph gives up its last columns before the description (${tips || 1} lanes)`, async ({
-    workbench: page,
-  }) => {
-    await openGitGraph(page, tips);
-    const grid = page.getByRole("grid", { name: "Commits" });
-    await expect(grid.locator("[data-entry]").first()).toBeVisible();
-    const layout = () =>
-      grid.evaluate((el) => {
-        const header = el.previousElementSibling!;
-        const columns = (row: Element) => {
-          const top = row.getBoundingClientRect();
-          return [...row.children]
-            .map((cell) => cell.getBoundingClientRect())
-            .filter((box) => (box.top + box.bottom) / 2 < top.bottom && box.width > 0)
-            .map((box) => [Math.round(box.left - top.left), Math.round(box.width)]);
-        };
-        return {
-          header: columns(header),
-          row: columns(el.querySelector("[data-entry]")!),
-          sideways: el.scrollWidth > el.clientWidth,
-        };
-      });
-    const counts: number[] = [];
-    for (let width = 1600; width >= 600; width -= 10) {
-      await page.setViewportSize({ width, height: 600 });
-      const { header, row, sideways } = await layout();
-      expect(header, `header and rows at ${width}px`).toEqual(row);
-      expect(sideways, `sideways scrolling at ${width}px`).toBe(false);
-      expect(row[1]?.[1], `description at ${width}px`).toBeGreaterThanOrEqual(150);
-      counts.push(row.length);
-    }
-    expect(counts, "columns only disappear as the list narrows").toEqual(counts.toSorted((a, b) => b - a));
-    expect(counts.at(-1)).toBe(2);
-    await page.setViewportSize({ width: 1600, height: 600 });
-    await expect.poll(async () => (await layout()).row.length).toBe(5);
-  });
+test("Git Graph lines join from row to row with a large UI font", async ({ workbench: page }) => {
+  await openGitGraph(page);
+  await page.evaluate(() => document.documentElement.style.setProperty("--fs-ui", "18px"));
+  const row = page.getByRole("grid", { name: "Commits" }).locator("[data-entry]").first();
+  const offset = () =>
+    row.evaluate((el) => el.querySelector("svg")!.getBoundingClientRect().top - el.getBoundingClientRect().top);
+  await expect.poll(() => row.evaluate((el) => getComputedStyle(el).fontSize)).toBe("18px");
+  expect(await offset()).toBe(0);
+});
+
+test.describe("columns", () => {
+  // Zoomed, the scrollbar is not a whole number of CSS pixels wide.
+  test.use({ deviceScaleFactor: 1.25 });
+
+  for (const tips of [0, 45])
+    test(`Git Graph gives up its last columns before the description (${tips || 1} lanes)`, async ({
+      workbench: page,
+    }) => {
+      await openGitGraph(page, tips);
+      const grid = page.getByRole("grid", { name: "Commits" });
+      await expect(grid.locator("[data-entry]").first()).toBeVisible();
+      const layout = () =>
+        grid.evaluate((el) => {
+          const columns = (row: Element) => {
+            const top = row.getBoundingClientRect();
+            return [...row.children]
+              .map((cell) => cell.getBoundingClientRect())
+              .filter((box) => (box.top + box.bottom) / 2 < top.bottom && box.width > 0)
+              .map((box) => [Math.round(box.left - top.left), Math.round(box.width)]);
+          };
+          const row = el.querySelector("[data-entry]")!;
+          return {
+            header: columns(el.parentElement!.querySelector('[role="row"]')!),
+            row: columns(row),
+            // 180px, or 60% of a list too narrow for that; the row's right padding is 8px.
+            description: Math.floor(Math.min(180, (row.getBoundingClientRect().width - 8) * 0.6)),
+            sideways: el.scrollWidth > el.clientWidth,
+          };
+        });
+      const counts = new Set<number>();
+      for (let width = 1600; width >= 600; width -= 10) {
+        await page.setViewportSize({ width, height: 600 });
+        const { header, row, description, sideways } = await layout();
+        expect(header, `header and rows at ${width}px`).toEqual(row);
+        expect(sideways, `sideways scrolling at ${width}px`).toBe(false);
+        expect(row[1]?.[1], `description at ${width}px`).toBeGreaterThanOrEqual(description);
+        counts.add(row.length);
+        expect(row.length, `columns only disappear as the list narrows, at ${width}px`).toBe(Math.min(...counts));
+      }
+      expect([...counts]).toEqual([5, 4, 3, 2]);
+      await page.setViewportSize({ width: 1600, height: 600 });
+      await expect.poll(async () => (await layout()).row.length).toBe(5);
+    });
+});

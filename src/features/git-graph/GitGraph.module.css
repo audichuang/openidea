@@ -93,6 +93,13 @@
   flex-direction: column;
   min-height: 0;
 }
+/* Holds the same scrollbar width as `.scroll`, so the header and the rows have equal room at every zoom. */
+.headerBar {
+  flex: none;
+  height: 24px;
+  border-bottom: 1px solid var(--border);
+  overflow: hidden scroll;
+}
 /* A column that does not fit wraps below the row's one line, where it is clipped: the last one goes first. */
 .header,
 .row {
@@ -105,11 +112,13 @@
   padding-right: 8px;
   overflow: hidden;
 }
+/* A large UI font must not make that line taller than the row: it would move the graph off the next row's. */
+.header > *,
+.row > * {
+  max-height: 100%;
+}
 .header {
-  /* Plus the rows' scrollbar (`global.css`), so both have the same room and drop the same columns. */
-  padding-right: 18px;
-  height: 24px;
-  border-bottom: 1px solid var(--border);
+  height: 100%;
   color: var(--fg-subtle);
   font-size: var(--fs-small);
 }
