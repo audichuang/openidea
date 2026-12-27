@@ -9740,7 +9740,7 @@
   "Including non-text files…": "正在加入非文字檔…",
   "Preparing paste preview…": "正在建立貼上預覽…",
   "The merges settled conflicts, so each merge was copied as one commit with everything it merged.": "合併時解決過衝突，因此每個合併連同它併入的內容複製為一個提交。",
-  "Other tools cut the message of {cutIds} at a line such as “---”. OpenIDEA restores it whole.": "其他工具會在「---」這類行截斷 {cutIds} 的說明，OpenIDEA 會完整還原。",
+  "Other tools cut the message of {cutIds} at a line such as “---”, and may apply a patch it quotes. OpenIDEA restores it whole.": "其他工具會在「---」這類行截斷 {cutIds} 的說明，也可能套用其中引用的補丁；OpenIDEA 會完整還原。",
   "The message of {lossyIds} is not UTF-8 text; unreadable characters were replaced.": "{lossyIds} 的說明不是 UTF-8 文字，無法辨識的字元已被取代。",
   "Applying changes…": "正在套用變更…",
   "Compression estimate for copied text": "已複製文字的壓縮估算",

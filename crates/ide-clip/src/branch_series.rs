@@ -6,7 +6,6 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::blob::read_batch_response;
 use crate::branch_mail::{self as mail, Commit, Mail};
 use crate::gitrun::{RunOptions, RunOutput};
 use crate::gitsrc::{Git, GitError, path_from_git_bytes};
@@ -14,7 +13,10 @@ use crate::gitsrc::{Git, GitError, path_from_git_bytes};
 const SCRATCH_PREFIX: &str = "openidea-restore-";
 
 /// Settings of the user's that would change the text and have no option of their own.
-const COPY_CONFIG: [&str; 10] = [
+const COPY_CONFIG: [&str; 12] = [
+    "-c",
+    // A blank line in a patch is never an empty one.
+    "diff.suppressBlankEmpty=false",
     "-c",
     // A path that is not UTF-8 stays readable text.
     "core.quotePath=true",
@@ -188,15 +190,16 @@ struct Mails {
 }
 
 fn write_mails(
+    git: &Git,
     run: Runner,
-    options: &[&str],
+    extra: &[&str],
     range: &[&str],
     entries: &[Entry],
     base: Option<&str>,
 ) -> Result<Mails, String> {
     let mut args = COPY_CONFIG.to_vec();
     args.extend(COPY_OPTIONS);
-    args.extend(options);
+    args.extend(extra);
     args.extend(range);
     let raw = run(&args, None)?;
     let mut messages: HashMap<&[u8], &Entry> = entries.iter().map(|e| (e.id.as_bytes(), e)).collect();
@@ -231,27 +234,19 @@ fn write_mails(
         found.push((entry, headers, message, patch));
     }
 
-    // Text cannot hold a file that is not UTF-8: carry it as Git carries an image.
-    let wanted: Vec<&str> = found
-        .iter()
-        .flat_map(|(_, _, _, patch)| mail::files(patch))
-        .filter(|file| !mail::is_text(file))
-        .map(|file| Ok(mail::index_line(file).ok_or("unexpected git output: a patch without an index line")?.1))
-        .collect::<Result<_, String>>()?;
-    let mut contents: HashMap<&str, Vec<u8>> = HashMap::new();
-    if !wanted.is_empty() {
-        let out = run(&["cat-file", "--batch"], Some((wanted.join("\n") + "\n").as_bytes()))?;
-        let mut out = out.as_slice();
-        for id in wanted {
-            // A deleted file has no new content.
-            let content = read_batch_response(&mut out).map_err(|e| e.to_string())?;
-            if content.is_none() && id.bytes().any(|b| b != b'0') {
-                return Err(format!("The file content {id} is not in this repository"));
-            }
-            contents.insert(id, content.unwrap_or_default());
+    // Text cannot hold a file that is not UTF-8: carry it as Git carries an image. One at a time, since a small
+    // change needs the whole file.
+    let mut blobs = None;
+    let mut content = |id: &str| -> Result<Vec<u8>, String> {
+        if id.bytes().all(|b| b == b'0') {
+            return Ok(Vec::new()); // The file is deleted.
         }
-    }
-
+        let blobs = match &mut blobs {
+            Some(blobs) => blobs,
+            none => none.insert(git.cat_file_with(options()).map_err(message)?),
+        };
+        blobs.read(id).map_err(message)?.ok_or_else(|| format!("The file content {id} is not in this repository"))
+    };
     let mut mails = Mails { parts: Vec::with_capacity(found.len()), cut: Vec::new(), lossy: Vec::new() };
     for (i, (entry, headers, message, patch)) in found.into_iter().enumerate() {
         let short = || entry.id[..8].to_string();
@@ -262,7 +257,7 @@ fn write_mails(
             match mail::index_line(file).filter(|_| !mail::is_text(file)) {
                 Some((head, id)) => {
                     text.push_str(head);
-                    text.push_str(&mail::binary_patch(&contents[id]).map_err(|e| e.to_string())?);
+                    text.push_str(&mail::binary_patch(&content(id)?).map_err(|e| e.to_string())?);
                 }
                 None => text.push_str(&String::from_utf8_lossy(file)),
             }
@@ -294,6 +289,8 @@ fn join(parts: &[(String, String)]) -> String {
     text
 }
 
+const DEFAULT_BASES: [&str; 5] = ["main", "master", "develop", "dev", "trunk"];
+
 /// The commit a branch name stands for: the branch, also when a tag has its name.
 fn branch_tip(git: &Git, name: &str) -> Option<String> {
     ["refs/heads/", "refs/remotes/", ""].into_iter().find_map(|kind| {
@@ -302,10 +299,14 @@ fn branch_tip(git: &Git, name: &str) -> Option<String> {
     })
 }
 
-fn default_base(git: &Git, branch: &str) -> Option<&'static str> {
-    let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
-    let known = ["main", "master", "develop", "dev", "trunk"].into_iter().filter(|&b| b != branch);
-    known.into_iter().find(|b| out(git, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")]).is_ok())
+/// The branches a default base is looked for in, and `branch`, with their commits.
+fn branches(git: &Git, branch: &str) -> Result<HashMap<String, String>, String> {
+    let names: Vec<String> = DEFAULT_BASES.iter().chain([&branch]).map(|b| format!("refs/heads/{b}")).collect();
+    let mut args = vec!["for-each-ref", "--format=%(refname) %(objectname)"];
+    args.extend(names.iter().map(String::as_str));
+    let found = out(git, &args)?;
+    let found = found.lines().filter_map(|l| l.strip_prefix("refs/heads/")?.split_once(' '));
+    Ok(found.map(|(name, id)| (name.to_string(), id.to_string())).collect())
 }
 
 fn fork_point(git: &Git, branch: &str, tip: &str, base: &str, base_tip: &str) -> Result<String, String> {
@@ -328,14 +329,22 @@ fn fork_point(git: &Git, branch: &str, tip: &str, base: &str, base_tip: &str) ->
 /// history (`full`).
 pub fn copy(git: &Git, branch: &str, base: Option<&str>, full: bool) -> Result<Copied, String> {
     let on_repo = |args: &[&str], input: Option<&[u8]>| Ok(run(git, args, input).map_err(message)?.stdout);
-    let tip = branch_tip(git, branch).ok_or_else(|| format!("{branch} has no commits"))?;
+    // One process for the usual case.
+    let known = branches(git, branch)?;
+    let tip = |name: &str| {
+        let tip = known.get(name).cloned().or_else(|| branch_tip(git, name));
+        tip.ok_or_else(|| format!("{name} has no commits"))
+    };
+    let branch_name = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+    let default_base = || DEFAULT_BASES.into_iter().find(|&b| b != branch_name && known.contains_key(b));
+    let (tip, tip_of) = (tip(branch)?, tip);
     let mut start = None;
     let mut range = vec![tip.clone()];
     if !full {
         let base = base
-            .or_else(|| default_base(git, branch))
+            .or_else(default_base)
             .ok_or("No main, master, develop, dev or trunk branch to copy the commits since")?;
-        let base_tip = branch_tip(git, base).ok_or_else(|| format!("{base} has no commits"))?;
+        let base_tip = tip_of(base)?;
         let fork = fork_point(git, branch, &tip, base, &base_tip)?;
         if fork == tip {
             return Err(format!("{branch} has no commits that {base} does not have (already merged)"));
@@ -348,7 +357,7 @@ pub fn copy(git: &Git, branch: &str, base: Option<&str>, full: bool) -> Result<C
 
     let (merges, plain): (Vec<_>, Vec<_>) =
         entries(&on_repo, &[], revs)?.into_iter().partition(|e| e.parents.len() > 1);
-    let mut mails = write_mails(&on_repo, &[], &range, &plain, start.as_deref())?;
+    let mut mails = write_mails(git, &on_repo, &[], &range, &plain, start.as_deref())?;
     let mut squashed = false;
     if let Some(merge) = merges.first() {
         // Patches leave out what the merges themselves changed: compare what they give with the branch.
@@ -357,6 +366,7 @@ pub fn copy(git: &Git, branch: &str, base: Option<&str>, full: bool) -> Result<C
             Ok(Some(rest)) => {
                 mails.parts.extend(rest.parts);
                 mails.cut.extend(rest.cut);
+                mails.lossy.extend(rest.lossy);
             }
             Ok(None) => {}
             Err(_) => {
@@ -365,7 +375,7 @@ pub fn copy(git: &Git, branch: &str, base: Option<&str>, full: bool) -> Result<C
                 let steps = entries(&on_repo, &["--first-parent"], revs)?;
                 start = steps.last().and_then(|e| e.parents.first().cloned());
                 let options = ["--first-parent", "--no-max-parents", "--diff-merges=first-parent"];
-                mails = write_mails(&on_repo, &options, &range, &steps, start.as_deref())?;
+                mails = write_mails(git, &on_repo, &options, &range, &steps, start.as_deref())?;
             }
         }
     }
@@ -404,7 +414,25 @@ fn what_merges_changed(
     let run = |args: &[&str], input: Option<&[u8]>| scratch.output(git, args, input, &[]);
     let entry = Entry { id: id.clone(), parents: Vec::new(), message: merge.message.clone() };
     let base = start.filter(|_| series.count == 0);
-    write_mails(&run, &[], &["-1", &id], &[entry], base).map(Some)
+    let mut mails = write_mails(git, &run, &[], &["-1", &id], &[entry], base)?;
+    // The commit is only in the scratch folder: name the merge.
+    for named in mails.cut.iter_mut().chain(&mut mails.lossy) {
+        *named = merge.id[..8].to_string();
+    }
+    Ok(Some(mails))
+}
+
+/// The message and the author (name, address) of a copied commit.
+struct Exact {
+    message: String,
+    author: Option<(String, String)>,
+}
+
+impl Exact {
+    fn is(&self, made: &Made) -> bool {
+        let author = self.author.as_ref().is_none_or(|(name, email)| (name, email) == (&made.name, &made.email));
+        author && made.message == self.message.as_bytes()
+    }
 }
 
 /// A series to restore.
@@ -414,8 +442,8 @@ struct Series {
     count: usize,
     any_empty: bool,
     base: Option<String>,
-    /// The exact messages, when this application wrote the text.
-    messages: Vec<String>,
+    /// What `git am` may change, when this application wrote the text.
+    exact: Vec<Exact>,
 }
 
 impl Series {
@@ -435,7 +463,7 @@ impl Series {
             count: 0,
             any_empty: false,
             base: mails.first().and_then(|m| mail::base(m)).map(str::to_string),
-            messages: Vec::new(),
+            exact: Vec::new(),
         };
         let mut numbers = Vec::new();
         for text in mails {
@@ -446,7 +474,7 @@ impl Series {
                     .ok_or("A commit of the text cannot be read; copy the branch commits again")?;
                 series.any_empty |= mail.patch.is_empty();
                 series.mbox.push_str(&mail.for_am());
-                series.messages.push(mail.message);
+                series.exact.push(Exact { message: mail.message, author: mail.author });
             } else {
                 let empty = !text.contains("\ndiff --git ");
                 if empty && number.is_some_and(|(n, _)| n == 0) {
@@ -692,11 +720,13 @@ fn replay(
     series: &Series,
     isolated: bool,
 ) -> Result<(Scratch, Option<String>), String> {
-    let mut am =
-        vec!["am", "--quiet", "--3way", "--keep", "--keep-cr", "--whitespace=nowarn", "--no-scissors", "--no-signoff"];
+    let mut am = vec!["am", "--quiet", "--keep", "--keep-cr", "--whitespace=nowarn", "--no-scissors", "--no-signoff"];
     if series.any_empty {
         am.push("--empty=keep");
     }
+    // A merge of files needs their earlier versions. Here they are at hand, but where the copy is pasted they may
+    // not be, so a series that needs them does not count as one that applies.
+    am.push(if isolated { "--no-3way" } else { "--3way" });
     let attempt = |full| -> Result<_, String> {
         let scratch = Scratch::create(git, common_dir, start, config, isolated)?;
         if series.count == 0 {
@@ -706,7 +736,7 @@ fn replay(
         Ok((scratch, Some(tip)))
     };
     let (scratch, tip) = match attempt(false) {
-        Err(_) if start.is_some() => attempt(true)?,
+        Err(_) if start.is_some() && !isolated => attempt(true)?,
         done => done?,
     };
     let Some(tip) = tip.filter(|_| series.count > 0) else { return Ok((scratch, start.map(str::to_string))) };
@@ -722,17 +752,19 @@ fn replay(
             made.len()
         ));
     }
-    // It also strips blanks from messages, and got a stand-in for those it would cut.
+    // It also strips blanks from messages, got a stand-in for those it would cut, and misreads some authors.
     made.reverse();
-    let exact =
-        made.iter().zip(&series.messages).take_while(|(made, wanted)| made.message == wanted.as_bytes()).count();
-    if exact == series.messages.len() {
+    let kept = made.iter().zip(&series.exact).take_while(|(made, exact)| exact.is(made)).count();
+    if kept == series.exact.len() {
         return Ok((scratch, Some(tip)));
     }
     let sign = scratch.run(git, &["config", "--type=bool", "--get", "commit.gpgSign"], None).is_ok_and(|v| v == "true");
-    let mut parent = if exact == 0 { start.map(str::to_string) } else { Some(made[exact - 1].id.clone()) };
-    for (commit, message) in made.iter().zip(&series.messages).skip(exact) {
-        parent = Some(commit.write(git, &scratch, parent.as_deref(), message, sign)?);
+    let mut parent = if kept == 0 { start.map(str::to_string) } else { Some(made[kept - 1].id.clone()) };
+    for (mut commit, exact) in made.into_iter().zip(&series.exact).skip(kept) {
+        if let Some((name, email)) = &exact.author {
+            (commit.name, commit.email) = (name.clone(), email.clone());
+        }
+        parent = Some(commit.write(git, &scratch, parent.as_deref(), &exact.message, sign)?);
     }
     Ok((scratch, parent))
 }

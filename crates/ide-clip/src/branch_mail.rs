@@ -27,7 +27,7 @@ pub fn is_ours(text: &str) -> Result<bool, String> {
     if text.trim_end().ends_with(SIGNATURE) {
         return Ok(true);
     }
-    if text.contains(&format!("\n{SIGNATURE}\n\nFrom ")) {
+    if mails(text, true).len() > 1 {
         return Err("The text ends in the middle of a commit; copy the branch commits again".into());
     }
     Ok(false)
@@ -35,10 +35,11 @@ pub fn is_ours(text: &str) -> Result<bool, String> {
 
 /// The mails of `text`. In our own text a message may quote a mail: only a signature ends one there.
 pub fn mails(text: &str, ours: bool) -> Vec<&str> {
-    let end = format!("\n{SIGNATURE}\n\n");
+    // Git puts one more blank line below a signature than this application does.
+    let ends = |above: &str| above.trim_end_matches('\n').strip_suffix(SIGNATURE).is_some_and(|a| a.ends_with('\n'));
     let (mut at, mut starts) = (0, Vec::new());
     for line in text.split_inclusive('\n') {
-        if is_mail_start(line) && (!ours || at == 0 || text[..at].ends_with(&end)) {
+        if is_mail_start(line) && (!ours || at == 0 || ends(&text[..at])) {
             starts.push(at);
         }
         at += line.len();
@@ -159,7 +160,8 @@ fn encode_title(title: &str) -> String {
 
 fn decode_title(value: &str) -> Option<String> {
     if !value.starts_with("=?UTF-8?q?") {
-        return Some(value.to_string());
+        // Git breaks a long line.
+        return Some(value.replace("\n ", " "));
     }
     let mut title = Vec::new();
     for word in value.split("\n ") {
@@ -228,9 +230,24 @@ fn sender(head: &str) -> Option<&str> {
     Some(from[..from.len() - after_value(from).len()].trim_end())
 }
 
+/// The author's name and address. `git am` takes a name such as `a@b.c` for the address.
+fn author(head: &str) -> Option<(String, String)> {
+    let (name, email) = sender(head)?.strip_prefix("From: ")?.strip_suffix('>')?.rsplit_once('<')?;
+    let name = decode_title(name.trim_end())?;
+    let name = match name.strip_prefix('"').and_then(|n| n.strip_suffix('"')) {
+        Some(quoted) => {
+            let mut chars = quoted.chars();
+            std::iter::from_fn(|| chars.next().and_then(|c| if c == '\\' { chars.next() } else { Some(c) })).collect()
+        }
+        None => name,
+    };
+    Some((name, email.to_string()))
+}
+
 /// A mail of our own text.
 pub struct Mail<'a> {
     pub message: String,
+    pub author: Option<(String, String)>,
     pub patch: &'a str,
     /// The headers without the subject.
     before: &'a str,
@@ -261,7 +278,7 @@ impl<'a> Mail<'a> {
             (title, "") => format!("{title}\n"),
             (title, body) => format!("{title}\n\n{body}"),
         };
-        Some(Self { message, patch, before, after, subject, text: body })
+        Some(Self { message, author: author(before), patch, before, after, subject, text: body })
     }
 
     /// The mail for `git am --keep`: with a stand-in for a message Git would cut or refuse.
@@ -370,6 +387,29 @@ mod tests {
         // Nothing tells this message's end from a patch.
         let commit = Commit { headers: HEADERS, message: &format!("t\n\n{PATCH}"), patch: "", base: None };
         assert!(commit.write(false).is_none());
+    }
+
+    /// Git's own form of a mail, which the first version of this text had.
+    #[test]
+    fn mails_with_gits_blank_lines_are_read() {
+        let mail = format!("{HEADERS}\nbody\n{PATCH}\n-- \nClipCode\n\n\n");
+        let text = mail.repeat(2);
+        assert!(is_ours(&text).unwrap());
+        assert_eq!(mails(&text, true).len(), 2);
+        assert_eq!(Mail::parse(mails(&text, true)[0], true).unwrap().message, "x\n\nbody\n");
+        assert!(is_ours(&text[..text.len() - 30]).is_err());
+    }
+
+    #[test]
+    fn an_author_is_read_as_git_wrote_it() {
+        for (from, name) in [
+            ("a@b.c <x@y.z>", "a@b.c"),
+            ("\"A. \\\"B\\\" C\" <x@y.z>", "A. \"B\" C"),
+            ("=?UTF-8?q?=E4=BF=AE=20A?= <x@y.z>", "修 A"),
+        ] {
+            let read = author(&format!("From 1\nFrom: {from}\nSubject:")).unwrap();
+            assert_eq!(read, (name.to_string(), "x@y.z".to_string()));
+        }
     }
 
     #[test]

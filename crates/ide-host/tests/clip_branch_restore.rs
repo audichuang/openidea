@@ -734,21 +734,35 @@ fn a_tag_with_the_branch_name_is_not_copied() {
     assert!(copied.text.contains("Subject: [PATCH 2/2] wanted"), "{}", copied.text);
 }
 
-/// Copies `topic` (and with `full` its entire history), restores it, and expects the branch's files. The titles.
+/// Copies `topic` (with `full` its entire history) and restores it where only its base is known, here and with
+/// plain `git am`. Expects the branch's files, and returns the titles.
 fn round_trip_of_merges(r: &Path, full: bool) -> Vec<String> {
     let objects = git(r, &["count-objects"]);
     let copied = copy_branch_series(r, "topic", None, full).unwrap();
     assert_eq!(git(r, &["count-objects"]), objects, "copying wrote to the repository");
-    git(r, &["checkout", "-q", "main"]);
-    let name = if full { "full" } else { "restored" };
-    let made = paste_branch_series(r, &copied.text, name, false).unwrap().commits;
-    assert_eq!(git(r, &["rev-parse", &format!("{name}^{{tree}}")]), git(r, &["rev-parse", "topic^{tree}"]));
-    let titles = match copied.base {
-        Some(base) => git(r, &["log", "--reverse", "--format=%s", &format!("{base}..{name}")]),
-        None => git(r, &["log", "--reverse", "--format=%s", name]),
-    };
-    let titles: Vec<String> = titles.lines().map(str::to_string).collect();
+    let tmp = tempfile::tempdir().unwrap();
+    let to = init(&tmp.path().join("to"));
+    if let Some(base) = &copied.base {
+        git(r, &["tag", "-f", "sent", base]);
+        git(&to, &["fetch", "-q", "--no-tags", &format!("file://{}", r.display()), "refs/tags/sent"]);
+        git(&to, &["reset", "-q", "--hard", "FETCH_HEAD"]);
+        git(&to, &["branch", "plain"]);
+    }
+    let made = paste_branch_series(&to, &copied.text, "restored", false).unwrap().commits;
+    let range = copied.base.as_ref().map_or("restored".to_string(), |b| format!("{b}..restored"));
+    let titles: Vec<String> =
+        git(&to, &["log", "--reverse", "--format=%s", &range]).lines().map(str::to_string).collect();
     assert_eq!((made as usize, copied.commits as usize), (titles.len(), titles.len()));
+
+    fs::write(tmp.path().join("mbox"), &copied.text).unwrap();
+    match copied.base {
+        Some(_) => git(&to, &["switch", "-q", "plain"]),
+        None => git(&to, &["switch", "-q", "--orphan", "plain"]),
+    };
+    git(&to, &["am", "-q", "--3way", "../mbox"]);
+    for rev in ["restored^{tree}", "plain^{tree}"] {
+        assert_eq!(git(&to, &["rev-parse", rev]), git(r, &["rev-parse", "topic^{tree}"]), "{rev}");
+    }
     titles
 }
 
@@ -824,4 +838,63 @@ fn a_copy_names_the_messages_other_tools_cut() {
     let copied = copy_branch_series(&r, "topic", None, false).unwrap();
     assert_eq!(copied.cut, [git(&r, &["rev-parse", "--short=8", "topic"])]);
     assert!(!copied.squashed && copied.lossy.is_empty());
+}
+
+/// The side branch's second change fits only with a file version the other repository never had.
+#[test]
+fn commits_that_need_versions_the_other_side_lacks_are_restored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = init(tmp.path());
+    let lines = |changed: &[usize]| {
+        (1..=14).map(|n| if changed.contains(&n) { format!("new {n}\n") } else { format!("{n}\n") }).collect::<String>()
+    };
+    let at = |second: &str, args: &[&str]| {
+        let date = format!("2024-01-01T00:00:{second}Z");
+        let done = Command::new("git").args(args).current_dir(&r).env("GIT_COMMITTER_DATE", date).status().unwrap();
+        assert!(done.success());
+    };
+    commit(&r, "a.txt", &lines(&[]), "root");
+    git(&r, &["checkout", "-q", "-b", "side"]);
+    git(&r, &["checkout", "-q", "-b", "topic"]);
+    fs::write(r.join("a.txt"), lines(&[1])).unwrap();
+    at("01", &["commit", "-q", "-a", "-m", "topic"]);
+    git(&r, &["checkout", "-q", "side"]);
+    fs::write(r.join("a.txt"), lines(&[12])).unwrap();
+    at("02", &["commit", "-q", "-a", "-m", "side 1"]);
+    fs::write(r.join("a.txt"), lines(&[3, 12])).unwrap();
+    at("03", &["commit", "-q", "-a", "-m", "side 2"]);
+    git(&r, &["checkout", "-q", "topic"]);
+    // The first and the third line are too close for Git to merge by itself.
+    let _ = git_ok(&r, &["merge", "-q", "--no-commit", "side"]);
+    fs::write(r.join("a.txt"), lines(&[1, 3, 12])).unwrap();
+    at("04", &["commit", "-q", "-a", "-m", "merge side"]);
+    round_trip_of_merges(&r, false);
+    round_trip_of_merges(&r, true);
+}
+
+/// With this setting the end of a file's patch can look like the summary above the first one.
+#[test]
+fn a_patch_that_looks_like_a_mail_is_not_cut() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = init(tmp.path());
+    git(&r, &["config", "diff.suppressBlankEmpty", "true"]);
+    commit(&r, "A", "--\nnext\n\n", "root");
+    git(&r, &["checkout", "-q", "-b", "topic"]);
+    fs::write(r.join("A"), "next\n\n").unwrap();
+    commit(&r, "B", "b\n", "both");
+    round_trip(&r);
+}
+
+#[test]
+fn an_author_named_like_an_address_is_restored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    for (i, author) in
+        ["a@b.c <1+a@users.example.org>", "\"Q\" (x) <q@example.org>", "修 <x@example.org>"].iter().enumerate()
+    {
+        fs::write(r.join(i.to_string()), "x\n").unwrap();
+        git(&r, &["add", "-A"]);
+        git(&r, &["commit", "-q", "-m", "x", "--author", author]);
+    }
+    round_trip(&r);
 }

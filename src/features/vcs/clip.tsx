@@ -971,7 +971,9 @@ function branchCopyNotes({ cut, lossy, squashed }: ClipBranchSeries): string[] {
     squashed
       ? tx("The merges settled conflicts, so each merge was copied as one commit with everything it merged.")
       : "",
-    cut.length ? tx`Other tools cut the message of ${cutIds} at a line such as “---”. OpenIDEA restores it whole.` : "",
+    cut.length
+      ? tx`Other tools cut the message of ${cutIds} at a line such as “---”, and may apply a patch it quotes. OpenIDEA restores it whole.`
+      : "",
     lossy.length ? tx`The message of ${lossyIds} is not UTF-8 text; unreadable characters were replaced.` : "",
   ].filter(Boolean);
 }
