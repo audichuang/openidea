@@ -1006,8 +1006,14 @@ impl TransferImportPlan {
             .chain(deletes.map(|(_, op)| op.absolute_path.parent().unwrap()));
         let _locks = lock_destination_repos(directories, &RunOptions::default())?;
         self.destination_freshness.revalidate()?;
-        let result = restore::execute_restore_plan_observed(&self.restore_plan, selection, after_write);
-        Ok(result)
+        // Again before each file: a large paste runs for seconds after the check above.
+        let unchanged = |path: &Path| {
+            self.destination_freshness.target_files.get(path).is_some_and(|previewed| {
+                capture_file_freshness(path, &RunOptions::default(), TransferError::DestinationNotRegular)
+                    .is_ok_and(|now| now == previewed.file_state)
+            })
+        };
+        Ok(restore::execute_restore_plan_observed(&self.restore_plan, selection, &unchanged, after_write))
     }
 }
 
@@ -3882,6 +3888,15 @@ impl CommitReplayPreview {
     /// Overwrites follow spec 4.3 (直接覆蓋): the desktop's "allow overwrite first" gate is that
     /// session's rule and is checked before calling this.
     pub fn apply_with(&self, opts: &RunOptions) -> Result<commits::ReplayResult, TransferError> {
+        self.apply_observed(opts, &mut |_| {})
+    }
+
+    /// [`Self::apply_with`] observing each new commit's id before the next commit starts.
+    pub fn apply_observed(
+        &self,
+        opts: &RunOptions,
+        after_commit: &mut dyn FnMut(&str),
+    ) -> Result<commits::ReplayResult, TransferError> {
         cancelled_err(opts, "replay-apply")?;
         let git = Git::open_with(&self.destination, opts)?;
         let target_dirs = self.replay.commits.iter().flat_map(|commit| {
@@ -3912,7 +3927,7 @@ impl CommitReplayPreview {
         };
         self.revalidate_with(opts)?; // under the heavy lock, right before the first write
         cancelled_err(opts, "replay-apply")?;
-        Ok(session.run(&git, &self.payload))
+        Ok(session.run(&git, &self.payload, &self.freshness, after_commit))
     }
 
     /// Refuses when HEAD, the branch ref, the index, recorded bytes, absence,
@@ -3959,7 +3974,7 @@ fn replay_plan_in(
 
 /// Repo freshness plus every path the replay plan named. Symlinks are hashed
 /// as the link itself; their targets are not opened.
-fn capture_replay_freshness(
+pub(crate) fn capture_replay_freshness(
     root: &Path,
     replay: &commits::CommitReplayPlan,
     opts: &RunOptions,
@@ -3999,7 +4014,10 @@ fn capture_replay_freshness(
 
 /// Identity of a replay target. A symlink contributes its own link text, not
 /// the bytes reached by opening it.
-fn capture_replay_file_freshness(path: &Path, opts: &RunOptions) -> Result<Option<FileFreshness>, TransferError> {
+pub(crate) fn capture_replay_file_freshness(
+    path: &Path,
+    opts: &RunOptions,
+) -> Result<Option<FileFreshness>, TransferError> {
     cancelled_err(opts, "replay-freshness")?;
     // A file standing in for a parent directory (ENOTDIR on Unix, NotFound on
     // Windows) is absent, like `commits::delete`; the planner already turns it

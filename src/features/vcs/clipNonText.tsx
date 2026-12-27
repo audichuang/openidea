@@ -153,8 +153,8 @@ export function skipReasonText(code: string | null | undefined): string {
 }
 
 /**
- * A paste result line `<path>: <reason>` whose reason is one of the write-error texts of `restore.rs`
- * (`io_error_text`): the reason is translated, the path kept.
+ * A paste result line `<path>: <reason>` whose reason is one of the texts of `restore.rs` (`io_error_text`,
+ * `CHANGED_SINCE_PREVIEW`) or `commits.rs`: the reason is translated, the path kept.
  */
 export function errorLineText(line: string): string {
   const at = line.lastIndexOf(": ");
@@ -179,6 +179,16 @@ export function errorLineText(line: string): string {
         return tx("Could not apply the change");
       case "unsafe path":
         return tx("Unsafe path");
+      case "Another program changed it after the preview, so it was left as it is":
+        return tx("Another program changed it after the preview, so it was left as it is");
+      case "Git has no user name and email to commit with":
+        return tx("Git has no user name and email to commit with");
+      case "Outside the sparse checkout of this repository":
+        return tx("Outside the sparse checkout of this repository");
+      case "Could not be put back after the failed commit":
+        return tx("Could not be put back after the failed commit");
+      case "Its staged state could not be put back after the failed commit":
+        return tx("Its staged state could not be put back after the failed commit");
       default:
         return null;
     }

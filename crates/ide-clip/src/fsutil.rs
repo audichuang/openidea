@@ -174,9 +174,70 @@ pub fn write_bytes_file(path: &Path, content: &[u8]) -> io::Result<()> {
     write_bytes_file_observed(path, content, &mut |_| {})
 }
 
-/// [`write_bytes_file`]; `written` sees the temporary file once the bytes are in it, before it gets its final
-/// mode.
 fn write_bytes_file_observed(path: &Path, content: &[u8], written: &mut dyn FnMut(&Path)) -> io::Result<()> {
+    write_landing(path, content, written, |tmp| replace_with(tmp, path)).map(|_| ())
+}
+
+/// [`write_bytes_file`] over a file that must still be the one `unchanged` accepts, asked once the new bytes
+/// are on disk, right before the rename. `false`: it was not, and nothing was written.
+pub(crate) fn replace_file_if(path: &Path, content: &[u8], unchanged: impl FnOnce() -> bool) -> io::Result<bool> {
+    write_landing(path, content, &mut |_| {}, |tmp| if unchanged() { replace_with(tmp, path) } else { Ok(false) })
+}
+
+/// [`write_bytes_file`] for a path that must be free. `false`: something is there, and it was left alone.
+pub(crate) fn create_file(path: &Path, content: &[u8]) -> io::Result<bool> {
+    write_landing(path, content, &mut |_| {}, |tmp| land_new(&tmp, path))
+}
+
+fn replace_with(mut tmp: tempfile::TempPath, path: &Path) -> io::Result<bool> {
+    // std's rename handles Windows long paths; tempfile's persist does not.
+    // The temporary file is removed if the rename fails; after it succeeds
+    // nothing at the old name is touched again.
+    fs::rename(&tmp, path)?;
+    tmp.disable_cleanup(true);
+    Ok(true)
+}
+
+/// Gives `tmp`'s file the name `path` as well, or `false` when that name is taken. A hard link, because std
+/// has no rename that refuses to replace and this one call is atomic on every OS and handles Windows long
+/// paths. The caller drops `tmp`, which leaves one name.
+pub(crate) fn land_new(tmp: &Path, path: &Path) -> io::Result<bool> {
+    match fs::hard_link(tmp, path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        // FAT, exFAT and some network drives have no hard links, each with its own error code.
+        Err(_) => copy_new(tmp, path),
+    }
+}
+
+/// [`land_new`] without hard links: an exclusive create, which every filesystem refuses for a taken name.
+fn copy_new(tmp: &Path, path: &Path) -> io::Result<bool> {
+    let mut to = match fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let copied = fs::File::open(tmp).and_then(|mut from| {
+        io::copy(&mut from, &mut to)?;
+        to.set_permissions(from.metadata()?.permissions())?;
+        to.sync_all()
+    });
+    drop(to);
+    if copied.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    copied.map(|()| true)
+}
+
+/// Writes `content` to a temporary file beside `path` and hands it to `land`, which moves it into place
+/// (`true`) or leaves the target alone (`false`). `written` sees the temporary file once the bytes are in it,
+/// before it gets its final mode.
+pub(crate) fn write_landing(
+    path: &Path,
+    content: &[u8],
+    written: &mut dyn FnMut(&Path),
+    land: impl FnOnce(tempfile::TempPath) -> io::Result<bool>,
+) -> io::Result<bool> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
     // Our own exclusive create: a fresh random name, never an existing
@@ -220,13 +281,7 @@ fn write_bytes_file_observed(path: &Path, content: &[u8], written: &mut dyn FnMu
     } else {
         sync_new(tmp.as_file())?;
     }
-    // std's rename handles Windows long paths; tempfile's persist does not.
-    // The temporary file is removed if the rename fails; after it succeeds
-    // nothing at the old name is touched again.
-    let mut tmp = tmp.into_temp_path();
-    fs::rename(&tmp, path)?;
-    tmp.disable_cleanup(true);
-    Ok(())
+    land(tmp.into_temp_path())
 }
 
 /// A plain `fsync` on Apple platforms, where std's `sync_all` is `F_FULLFSYNC`: that also flushes the drive's
@@ -301,6 +356,30 @@ mod tests {
         write_bytes_file_observed(&dir.path().join("a.zip"), b"x", &mut |tmp| seen = Some(tmp.to_owned())).unwrap();
         let name = seen.unwrap().file_name().unwrap().to_string_lossy().into_owned();
         assert!(name.starts_with('.') && name.contains(".openidea-tmp-"), "{name}");
+    }
+
+    #[test]
+    fn a_name_taken_while_the_bytes_are_written_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        let mut appear = |_: &Path| fs::write(&path, "external").unwrap();
+        assert!(!write_landing(&path, b"pasted", &mut appear, |tmp| land_new(&tmp, &path)).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), b"external");
+
+        // A filesystem without hard links.
+        let tmp = dir.path().join("tmp");
+        fs::write(&tmp, "pasted").unwrap();
+        assert!(!copy_new(&tmp, &path).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), b"external");
+        assert!(copy_new(&tmp, &dir.path().join("free.txt")).unwrap());
+        assert_eq!(fs::read(dir.path().join("free.txt")).unwrap(), b"pasted");
+
+        fs::remove_file(&tmp).unwrap();
+        assert!(create_file(&dir.path().join("sub/new.txt"), b"x").unwrap());
+        assert!(!replace_file_if(&path, b"pasted", || false).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), b"external");
+        let names = |d: &Path| fs::read_dir(d).unwrap().count();
+        assert_eq!((names(dir.path()), names(&dir.path().join("sub"))), (3, 1), "a temporary file was left");
     }
 
     #[test]
