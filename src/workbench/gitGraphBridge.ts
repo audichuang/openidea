@@ -179,10 +179,10 @@ export interface GitGraphBridge {
   rollback(repo: string): void;
   /** The Git Log, with `repo` selected. */
   showLog(repo: string): Promise<void>;
-  /** Merges `branch` into `repo`'s current branch, with the vcs feature's conflict handling. */
-  mergeIntoCurrent(branch: string, repo: string): Promise<void>;
-  /** Rebases `repo`'s current branch onto `branch` (a branch, tag or commit id). */
-  rebaseCurrentOnto(branch: string, repo: string): Promise<void>;
+  /** Merges `branch` into `repo`'s current branch, with the vcs feature's conflict handling; `ref`: what git is given. */
+  mergeIntoCurrent(branch: string, repo: string, ref?: string): Promise<void>;
+  /** Rebases `repo`'s current branch onto `branch` (a branch, tag or commit id); `ref`: what git is given. */
+  rebaseCurrentOnto(branch: string, repo: string, ref?: string): Promise<void>;
   /**
    * Runs a git operation with the vcs feature's console log, notifications and refresh
    * afterwards; resolves to undefined when it failed (already reported).

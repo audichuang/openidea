@@ -139,8 +139,8 @@ export function CommitList(p: CommitListProps) {
         setDropRow(null);
         const target = rowAt(x, y);
         if (!target) return;
-        const { repo, head } = latest.current.p;
-        const items = dropMenu(JSON.parse(d.payload) as DragItem, target, repo, head);
+        const { repo, head, branches } = latest.current.p;
+        const items = dropMenu(JSON.parse(d.payload) as DragItem, target, repo, head, branches);
         showContextMenu(
           { x, y },
           items.length ? items : [{ label: "Drop a branch or commit on the current branch's commit", disabled: true }],
@@ -521,7 +521,7 @@ const RefPills = memo(function RefPills(p: {
             if (l.kind !== "head")
               startPointerDrag(e, e.currentTarget, {
                 type: GRAPH_DRAG,
-                payload: JSON.stringify({ kind: "ref", ref: l } satisfies DragItem),
+                payload: JSON.stringify({ kind: "ref", ref: l, at: p.commit } satisfies DragItem),
               });
           }}
         >

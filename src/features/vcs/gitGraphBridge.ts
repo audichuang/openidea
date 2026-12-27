@@ -6,7 +6,7 @@
  * `__tests__/gitGraphPresent.test.ts` pin what they rely on.
  */
 import type { ChangedFile } from "@/bindings";
-import type { MenuItem } from "@/ui";
+import { useContextMenuStore, type MenuItem } from "@/ui";
 import {
   provideGitGraphBridge,
   type GitGraphBridge,
@@ -56,44 +56,20 @@ export function withoutLogNavigation(items: MenuItem[]): MenuItem[] {
 }
 
 /**
- * Commits of HEAD not on its upstream (`@{u}..HEAD`); null without an upstream. The Git Log's
- * own pushed check only knows the commits that log has loaded, so the graph asks itself.
+ * Enables `push` ("Push All up to Here…") once git answers that `commit` is on the current branch and not on its
+ * upstream, in the open menu too: on a long history the answer takes a while, and the menu does not
+ * wait for it. Without an upstream `@{u}` has no merge base, so any commit of HEAD can be pushed.
  */
-async function outgoingCommits(repo: string): Promise<Set<string> | null> {
-  try {
-    const info = await call(commands.vcsBranchInfo(repo));
-    if (!info.upstream) return null;
-    const commits = await call(
-      commands.vcsLog(repo, {
-        branch: "HEAD",
-        path: null,
-        author: null,
-        text: null,
-        range: "@{u}..HEAD",
-        skip: 0,
-        limit: 0,
-      }),
-    );
-    return new Set(commits.map((c) => c.id));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Push up to Here from the graph's own outgoing set (same rule as the Git Log). History
- * rewrites stay enabled on pushed commits: running one asks for confirmation first.
- */
-export function applyPushGuard(
-  items: MenuItem[],
-  commit: GraphCommit,
-  outgoing: Set<string> | null,
-  head: string | null,
-): MenuItem[] {
-  // Without an upstream there is no outgoing set: allow pushing up to any commit of HEAD.
-  const canPushHere = !!head && (outgoing ? outgoing.has(commit.id) : true);
-  return items.map((item) =>
-    item.kind === "action" && item.action === "vcs.log.pushUpToHere" ? { ...item, disabled: !canPushHere } : item,
+async function enablePush(push: MenuItem & { kind: "action" }, commit: GraphCommit) {
+  const isOn = async (rev: string) => (await call(commands.vcsMergeBase(commit.repo, commit.id, rev))) === commit.id;
+  const [onHead, onUpstream] = await Promise.all([isOn("HEAD"), isOn("@{u}")]);
+  if (!onHead || onUpstream) return;
+  // Right after a checkout in a terminal the store can still say detached. Asked only then: it counts
+  // every unpushed commit.
+  if (!useVcs.getState().heads[commit.repo]?.head && !(await call(commands.vcsBranchInfo(commit.repo))).head) return;
+  push.disabled = false;
+  useContextMenuStore.setState((s) =>
+    s.menu?.items.includes(push) ? { menu: { ...s.menu, items: [...s.menu.items] } } : s,
   );
 }
 
@@ -179,9 +155,15 @@ export function createGitGraphBridge(): GitGraphBridge {
       }));
     },
     async commitMenu(commit, selection) {
-      const [{ commitMenu }, outgoing] = await Promise.all([import("./log/commitMenu"), outgoingCommits(commit.repo)]);
-      const head = useVcs.getState().heads[commit.repo]?.head ?? null;
-      return applyPushGuard(withoutLogNavigation(commitMenu(commit, selection)), commit, outgoing, head);
+      const { commitMenu } = await import("./log/commitMenu");
+      const items = withoutLogNavigation(commitMenu(commit, selection));
+      const push = items.find((i) => i.kind === "action" && i.action === "vcs.log.pushUpToHere");
+      if (push?.kind === "action" && !push.disabled) {
+        push.disabled = true;
+        // Left disabled when git cannot tell.
+        void enablePush(push, commit).catch(() => {});
+      }
+      return items;
     },
     async branchMenu(branch, repo) {
       const { branchMenu, inRepo } = await import("./branchMenu");
@@ -299,13 +281,13 @@ export function createGitGraphBridge(): GitGraphBridge {
       }
       toolWindowService().show("git", true);
     },
-    async mergeIntoCurrent(branch, repo) {
+    async mergeIntoCurrent(branch, repo, ref) {
       await focusRepo(repo);
-      await mergeIntoCurrent(branch);
+      await mergeIntoCurrent(branch, undefined, ref);
     },
-    async rebaseCurrentOnto(branch, repo) {
+    async rebaseCurrentOnto(branch, repo, ref) {
       await focusRepo(repo);
-      await rebaseOnto(branch);
+      await rebaseOnto(branch, ref);
     },
     runOp(title, fn, success) {
       return runOp(title, fn, { success });

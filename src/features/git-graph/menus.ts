@@ -194,8 +194,8 @@ export function commitExtras(
   return items;
 }
 
-/** What a dragged item is: a reference pill or a commit row. */
-export type DragItem = { kind: "ref"; ref: GraphRefLabel } | { kind: "commit"; commit: GraphCommit };
+/** What a dragged item is: a reference pill, with the commit it was dragged from, or a commit row. */
+export type DragItem = { kind: "ref"; ref: GraphRefLabel; at: string } | { kind: "commit"; commit: GraphCommit };
 
 export const GRAPH_DRAG = "application/x-openidea-git-graph";
 
@@ -209,6 +209,7 @@ export function dropMenu(
   target: GraphEntry,
   repo: string,
   head: { head: string | null; headCommit: string | null } | null,
+  branches: readonly Branch[],
 ): MenuItem[] {
   const bridge = gitGraphBridge();
   if (!bridge || target.kind !== "commit") return [];
@@ -236,8 +237,15 @@ export function dropMenu(
     ];
   }
   if (!onHead || !current) return [];
+  // As for a label's own menu, the commit tells which branch it is; one that has moved since is taken where it was
+  // dragged from.
+  const branch = branches.find((b) => b.name === ref.name && b.commit === item.at);
+  const rev = ref.kind === "tag" ? `refs/tags/${ref.name}` : branch ? branchRef(branch.name, branch.remote) : item.at;
   return [
-    { label: tx`Merge '${ref.name}' into '${current}'`, run: () => void bridge.mergeIntoCurrent(ref.name, repo) },
-    { label: tx`Rebase '${current}' onto '${ref.name}'`, run: () => void bridge.rebaseCurrentOnto(ref.name, repo) },
+    { label: tx`Merge '${ref.name}' into '${current}'`, run: () => void bridge.mergeIntoCurrent(ref.name, repo, rev) },
+    {
+      label: tx`Rebase '${current}' onto '${ref.name}'`,
+      run: () => void bridge.rebaseCurrentOnto(ref.name, repo, rev),
+    },
   ];
 }
