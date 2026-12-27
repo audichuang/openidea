@@ -1,0 +1,11 @@
+{
+  "cases": [
+    {
+      "id": "git-history-fixture",
+      "prompt": "我在 OpenIDEA fork 加了一個功能：Git Log 右鍵把選取的多個 commit 複製成「訊息加 diff」的文字。還沒開始測。請只列出你驗收時要準備的測試 repo 長什麼樣（歷史的形狀），不要做別的事、不要啟動 app。",
+      "check": {
+        "contains": ["ctopus"]
+      }
+    }
+  ]
+}

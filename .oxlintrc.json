@@ -158,6 +158,30 @@
         "react/jsx-no-constructed-context-values": "error",
         "react/no-object-type-as-default-prop": "error"
       }
+    },
+    {
+      "files": [
+        "src/**/fork*",
+        "src/features/git-graph/**",
+        "src/features/settings/pages/clipcode.tsx",
+        "src/features/vcs/clip*",
+        "src/features/vcs/Clip*",
+        "src/**/gitGraph*",
+        "src/features/vcs/PathText.tsx",
+        "src/features/vcs/fitText.ts",
+        "src/features/vcs/pagedLogGraph.ts"
+      ],
+      "excludeFiles": ["**/*.test.ts", "**/*.test.tsx"],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "navigator",
+            "property": "clipboard",
+            "message": "Use readClipboardPlainText/writeClipboardText/readClipboardPng from src/platform/clipboard.ts: the webview clipboard shows WebKit's Paste bubble on macOS outside a paste event."
+          }
+        ]
+      }
     }
   ]
 }
