@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::format::{ChangeType, ParsedEntry, ascii_trim};
-use crate::fsutil::{delete_file, flush_to_disk, must_not_overwrite, write_bytes_file, write_text_file};
+use crate::fsutil::{create_file, delete_file, flush_to_disk, must_not_overwrite, replace_file_if};
 use crate::nontext;
 use crate::paths::{
     RejectReason, has_git_segment, lands_in_git_dir, resolve_delete_target, resolve_write_target, safe_restore_target,
@@ -368,15 +368,23 @@ fn is_placeholder_body(content: &str) -> bool {
 /// Operations run serially in plan order, so ops that depend on each other
 /// (see [`has_path_dependencies`]) are always deterministic.
 pub fn execute_restore_plan(plan: &RestorePlan, selection: &RestoreSelection) -> RestoreExecutionResult {
-    execute_restore_plan_observed(plan, selection, &mut |_, _| {})
+    execute_restore_plan_observed(plan, selection, &|_| true, &mut |_, _| {})
 }
+
+/// Why a row was left alone: another program wrote its file after the preview. The UI translates this text,
+/// like those of `io_error_text`.
+pub(crate) const CHANGED_SINCE_PREVIEW: &str = "Another program changed it after the preview, so it was left as it is";
 
 /// [`execute_restore_plan`] with a sink that observes every file as soon
 /// as its write committed (created or overwritten; a skipped row wrote
 /// nothing): a remote worker's e2e paste-hold keys on the first.
+///
+/// `unchanged` says whether an existing file is still the one the preview showed; it is asked right before
+/// that file is replaced or deleted. A file planned as new is never written over one that appeared since.
 pub fn execute_restore_plan_observed(
     plan: &RestorePlan,
     selection: &RestoreSelection,
+    unchanged: &dyn Fn(&Path) -> bool,
     after_write: &mut dyn FnMut(&CreateOperation, &CreateOutcome),
 ) -> RestoreExecutionResult {
     let mut result =
@@ -387,7 +395,7 @@ pub fn execute_restore_plan_observed(
             continue;
         }
         // The plan's FULL root set, not only the op's own root.
-        match run_create(&plan.roots, selection, op) {
+        match run_create(&plan.roots, selection, op, unchanged) {
             Ok(outcome @ (CreateOutcome::Created | CreateOutcome::Overwritten)) => {
                 match outcome {
                     CreateOutcome::Created => result.created_count += 1,
@@ -413,6 +421,10 @@ pub fn execute_restore_plan_observed(
             continue;
         }
         if op.absolute_path.exists() {
+            if !unchanged(&op.absolute_path) {
+                result.errors.push(format!("{}: {CHANGED_SINCE_PREVIEW}", op.relative_path));
+                continue;
+            }
             match delete_file(&op.absolute_path) {
                 Ok(()) => result.deleted_count += 1,
                 Err(e) => result.errors.push(format!("{}: {}", op.relative_path, io_error_text(&e))),
@@ -437,29 +449,41 @@ pub enum CreateOutcome {
     Unchanged,
 }
 
-fn run_create(roots: &[PathBuf], selection: &RestoreSelection, op: &CreateOperation) -> Result<CreateOutcome, String> {
-    if !safe_restore_target(roots, &op.absolute_path) || has_git_segment(&op.relative_path) {
+fn run_create(
+    roots: &[PathBuf],
+    selection: &RestoreSelection,
+    op: &CreateOperation,
+    unchanged: &dyn Fn(&Path) -> bool,
+) -> Result<CreateOutcome, String> {
+    let path = &op.absolute_path;
+    if !safe_restore_target(roots, path) || has_git_segment(&op.relative_path) {
         return Err(format!("{}: unsafe path", op.relative_path));
     }
+    let changed = || Err(format!("{}: {CHANGED_SINCE_PREVIEW}", op.relative_path));
     let non_text = op.non_text.as_ref().map(|n| n.bytes.as_slice());
-    if non_text.is_none() && must_not_overwrite(&op.absolute_path) {
-        return Ok(CreateOutcome::Skipped);
-    }
-    let outcome = match fs::metadata(&op.absolute_path) {
-        Ok(info) if info.is_dir() => return Ok(CreateOutcome::Skipped),
-        Ok(_) if non_text.is_some_and(|b| holds_bytes(&op.absolute_path, b)) => return Ok(CreateOutcome::Unchanged),
-        Ok(_) if selection.skip_existing || !selection.overwrite_existing => return Ok(CreateOutcome::Skipped),
-        // A hard link that appeared after the preview needs no check of its
-        // own: the write replaces this entry, never the shared file.
-        Ok(_) => CreateOutcome::Overwritten,
-        Err(_) => CreateOutcome::Created,
+    let bytes = non_text.unwrap_or(op.content.as_bytes());
+    let landed = if op.existed {
+        let kept = || if unchanged(path) { Ok(CreateOutcome::Skipped) } else { changed() };
+        if non_text.is_none() && must_not_overwrite(path) {
+            return kept();
+        }
+        match fs::metadata(path) {
+            Ok(info) if info.is_dir() => return kept(),
+            Ok(_) if non_text.is_some_and(|b| holds_bytes(path, b)) => return Ok(CreateOutcome::Unchanged),
+            Ok(_) if selection.skip_existing || !selection.overwrite_existing => return Ok(CreateOutcome::Skipped),
+            // A hard link that appeared after the preview needs no check of its
+            // own: the write replaces this entry, never the shared file.
+            _ => replace_file_if(path, bytes, || unchanged(path)),
+        }
+    } else {
+        create_file(path, bytes)
     };
-    match non_text {
-        Some(bytes) => write_bytes_file(&op.absolute_path, bytes),
-        None => write_text_file(&op.absolute_path, &op.content),
+    match landed {
+        Ok(true) if op.existed => Ok(CreateOutcome::Overwritten),
+        Ok(true) => Ok(CreateOutcome::Created),
+        Ok(false) => changed(),
+        Err(e) => Err(format!("{}: {}", op.relative_path, io_error_text(&e))),
     }
-    .map_err(|e| format!("{}: {}", op.relative_path, io_error_text(&e)))?;
-    Ok(outcome)
 }
 
 /// What a failed write or delete says to the user (spec "Pasting": never the raw OS message). The UI
@@ -1028,15 +1052,14 @@ mod tests {
     }
 
     #[test]
-    fn restore_duplicate_path_creates_then_overwrites() {
+    fn restore_never_writes_over_what_an_earlier_row_created() {
         let (_d, root) = tmp();
         let plan = plan_restore(&[&root], &[entry("src/dup.ts", "first"), entry("src/dup.ts", "second")]);
         assert_eq!(plan.create_operations.len(), 2);
         let r = execute_restore_plan(&plan, &overwrite());
-        assert_eq!(r.created_count, 1);
-        assert_eq!(r.overwritten_count, 1);
-        assert!(r.errors.is_empty());
-        assert_eq!(read(root.join("src/dup.ts")), "second");
+        assert_eq!((r.created_count, r.overwritten_count), (1, 0));
+        assert_eq!(r.errors, [format!("src/dup.ts: {CHANGED_SINCE_PREVIEW}")]);
+        assert_eq!(read(root.join("src/dup.ts")), "first");
     }
 
     #[test]

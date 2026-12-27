@@ -1469,6 +1469,7 @@ fn apply_with_git_access(req: ClipPasteApply, git_access: IdeResult<()>) -> IdeR
                     f.message.lines().next().unwrap_or(""),
                     f.error
                 ));
+                errors.extend(f.not_restored.iter().cloned());
             }
             Ok((
                 ClipPasteResult { commits: r.created, errors, not_created, corrupt_non_text, ..Default::default() },

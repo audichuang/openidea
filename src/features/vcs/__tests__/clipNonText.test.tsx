@@ -459,6 +459,9 @@ describe("write error lines", () => {
     await setLocale("zh");
     try {
       expect(errorLineText("ro/new.png: Folder is not writable")).toBe("ro/new.png: 文件夹不可写");
+      expect(errorLineText("a.txt: Another program changed it after the preview, so it was left as it is")).toBe(
+        "a.txt: 预览后被其他程序更改，因此保持原样",
+      );
     } finally {
       await setLocale("en");
     }

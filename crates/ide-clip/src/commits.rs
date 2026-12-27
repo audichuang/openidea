@@ -5,21 +5,26 @@
 //! replay writes the files then commits ONLY those paths, so anything the
 //! user had staged stays out of the new commits.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::blob::{BlobRead, BlobReader, NotText};
 use crate::commit_batch::{self, CommitBatch};
-use crate::fsutil::{flush_to_disk, must_not_overwrite, write_bytes_file, write_text_file};
+use crate::fsutil::{flush_to_disk, land_new, must_not_overwrite, write_landing};
 use crate::gitrun::{CancelToken, Overflow, RunOptions};
 use crate::gitsrc::{Git, GitError, RawZ};
 use crate::nontext::{self, NonTextError, NonTextHeader, NonTextSummary};
 use crate::paths::{escapes_all_roots, lands_in_git_dir, resolve_write_target};
+use crate::restore::CHANGED_SINCE_PREVIEW;
 use crate::settings::NonTextMode;
+use crate::transfer::{
+    DestinationFreshnessSnapshot, capture_replay_file_freshness, revalidate_destination_repo_freshness,
+};
 
 /// Replay replaces a symlink at the target instead of writing through it,
 /// so only the folder it lands in decides whether it is inside Git.
@@ -1603,12 +1608,21 @@ struct PlannedLayout {
     written: std::collections::HashSet<PathBuf>,
 }
 
+fn folds_case(git: &Git) -> bool {
+    let fold_case = crate::transfer::fs_is_case_insensitive(git.root());
+    #[cfg(test)]
+    let fold_case = fold_case || tests::FORCE_FOLD_CASE.get();
+    fold_case
+}
+
+fn fold_key(fold_case: bool, path: &Path) -> PathBuf {
+    if fold_case { PathBuf::from(path.to_string_lossy().to_lowercase()) } else { path.to_path_buf() }
+}
+
 impl PlannedLayout {
     /// A layout for planning or replaying in `git`'s worktree.
     fn new(git: &Git, opts: &RunOptions) -> Result<Self, GitError> {
-        let fold_case = crate::transfer::fs_is_case_insensitive(git.root());
-        #[cfg(test)]
-        let fold_case = fold_case || tests::FORCE_FOLD_CASE.get();
+        let fold_case = folds_case(git);
         Ok(Self {
             fold_case,
             tracked: if fold_case { TrackedSpellings::read(git, opts)? } else { TrackedSpellings::default() },
@@ -1617,7 +1631,7 @@ impl PlannedLayout {
     }
 
     fn key(&self, path: &Path) -> PathBuf {
-        if self.fold_case { PathBuf::from(path.to_string_lossy().to_lowercase()) } else { path.to_path_buf() }
+        fold_key(self.fold_case, path)
     }
 
     fn get(&self, path: &Path) -> Option<Node> {
@@ -2139,6 +2153,10 @@ pub struct ReplayFailure {
     pub error: String,
     pub layout_conflict: Option<LayoutConflict>,
     pub conflict_path: Option<String>,
+    /// `<path>: <reason>` for each file of this commit whose earlier state could not be put back. Empty: the
+    /// commit left nothing behind.
+    #[serde(default)]
+    pub not_restored: Vec<String>,
 }
 
 /// A commit the replay did not create because every one of its file changes was refused or skipped: an empty
@@ -2193,6 +2211,7 @@ impl ReplaySession {
                 error,
                 layout_conflict: None,
                 conflict_path: None,
+                not_restored: Vec::new(),
             }),
         }
     }
@@ -2214,30 +2233,385 @@ impl ReplaySession {
         Ok(Self { no_hooks, scope: scope.to_path_buf(), _guards })
     }
 
-    /// Replays every commit; never polls cancellation.
-    pub(crate) fn run(&self, git: &Git, payload: &CommitsPayload) -> ReplayResult {
+    /// Replays every commit; never polls cancellation. `plan` and `preview` are what the user was shown, checked
+    /// by the caller under the lock; `after_commit` sees each new commit before the next one starts.
+    pub(crate) fn run(
+        &self,
+        git: &Git,
+        payload: &CommitsPayload,
+        plan: &CommitReplayPlan,
+        preview: &DestinationFreshnessSnapshot,
+        after_commit: &mut dyn FnMut(&str),
+    ) -> ReplayResult {
         let mut result = ReplayResult::default();
-        let mut written = std::collections::HashSet::new();
+        let failure = |index: usize, err: ReplayCommitError| ReplayFailure {
+            index,
+            message: payload.commits[index].message.clone(),
+            error: err.error,
+            layout_conflict: err.layout_conflict,
+            conflict_path: err.conflict_path,
+            not_restored: err.not_restored,
+        };
+        if payload.commits.is_empty() {
+            return result;
+        }
+        let mut expected = match Expected::new(git, preview) {
+            Ok(expected) => expected,
+            Err(e) => return Self::refused(payload, e.to_string()),
+        };
+        if let Some((index, error)) = cannot_commit(git, plan, expected.git_dirs.as_ref()) {
+            result.failure = Some(failure(index, error.into()));
+            return result;
+        }
+        let mut written = HashSet::new();
         for (index, commit) in payload.commits.iter().enumerate() {
-            match replay_commit(git, &self.scope, commit, &self.no_hooks.config, &mut written) {
-                Ok(ReplayOutcome::Created(sha)) => result.created.push(sha),
+            let shown = &plan.commits[index];
+            match replay_commit(git, &self.scope, commit, shown, &self.no_hooks.config, &mut written, &mut expected) {
+                Ok(ReplayOutcome::Created(sha)) => {
+                    after_commit(&sha);
+                    result.created.push(sha);
+                }
                 Ok(ReplayOutcome::NotCreated(reason)) => {
                     result.not_created.push(ReplayNotCreated { index, message: commit.message.clone(), reason });
                 }
                 Err(err) => {
-                    result.failure = Some(ReplayFailure {
-                        index,
-                        message: commit.message.clone(),
-                        error: err.error,
-                        layout_conflict: err.layout_conflict,
-                        conflict_path: err.conflict_path,
-                    });
+                    result.failure = Some(failure(index, err));
                     break;
                 }
             }
         }
         result
     }
+}
+
+/// What every commit of the batch would fail on, found before anything is written: the first commit
+/// concerned and why.
+fn cannot_commit(git: &Git, plan: &CommitReplayPlan, git_dirs: Option<&(PathBuf, PathBuf)>) -> Option<(usize, String)> {
+    match git.run(&["var", "GIT_COMMITTER_IDENT"]) {
+        Ok(_) => {}
+        Err(GitError::Failed { .. }) => return Some((0, "Git has no user name and email to commit with".into())),
+        Err(e) => return Some((0, e.to_string())),
+    }
+    // Git adds no change to a skip-worktree path, and leaves out its removal without a word.
+    let listed = match git.run(&["ls-files", "-t", "-z"]) {
+        Ok(listed) => listed,
+        Err(e) => return Some((0, e.to_string())),
+    };
+    let left_out: HashSet<&[u8]> = listed.split(|&b| b == 0).filter_map(|r| r.strip_prefix(b"S ")).collect();
+    let rows = || {
+        let files = plan.commits.iter().enumerate().flat_map(|(i, c)| c.files.iter().map(move |f| (i, f)));
+        files.filter(|(_, f)| f.action != ReplayAction::Skip)
+    };
+    // New paths are in no index. Git before 2.41 has no check-rules: there `git add` refuses the path and the
+    // commit is undone.
+    let sparse =
+        || git.run(&["config", "--type=bool", "--get", "core.sparseCheckout"]).is_ok_and(|v| v.starts_with(b"true"));
+    let mut inside = None;
+    if git_dirs.is_none_or(|(own, _)| own.join("info/sparse-checkout").exists()) && sparse() {
+        let mut paths = Vec::new();
+        for (_, f) in rows().filter(|(_, f)| f.action == ReplayAction::Write) {
+            paths.extend_from_slice(f.path.as_bytes());
+            paths.push(0);
+        }
+        let mut cmd = git.command();
+        cmd.args(["sparse-checkout", "check-rules", "-z"]);
+        inside = git.exec(cmd, "sparse-checkout check-rules", Some(&paths), &RunOptions::default()).ok();
+    }
+    let inside: Option<HashSet<&[u8]>> = inside.as_ref().map(|out| out.stdout.split(|&b| b == 0).collect());
+    rows().find_map(|(i, f)| {
+        let outside = |p: &&String| left_out.contains(p.as_bytes());
+        let new_outside =
+            f.action == ReplayAction::Write && inside.as_ref().is_some_and(|s| !s.contains(f.path.as_bytes()));
+        let path = if new_outside {
+            &f.path
+        } else {
+            [Some(&f.path), f.old_path.as_ref()].into_iter().flatten().find(outside)?
+        };
+        Some((i, format!("{path}: Outside the sparse checkout of this repository, or marked skip-worktree")))
+    })
+}
+
+/// What the paths of the batch hold as long as only this replay writes them: the preview's state, then what
+/// each commit left.
+struct Expected {
+    fold_case: bool,
+    /// Content by [`fold_key`]; a path without a file has no entry.
+    disk: HashMap<PathBuf, [u8; 32]>,
+    /// What the user had staged before the first commit, by path.
+    staged: HashMap<String, String>,
+    /// Paths committed by this replay: nothing is staged for them.
+    committed: HashSet<String>,
+    head: Option<String>,
+    /// `head`, or the empty tree while there is none.
+    tree: String,
+    /// The Git directory and the one linked worktrees share; `None` when Git's answer cannot be read.
+    git_dirs: Option<(PathBuf, PathBuf)>,
+}
+
+impl Expected {
+    fn new(git: &Git, preview: &DestinationFreshnessSnapshot) -> Result<Self, GitError> {
+        let fold_case = folds_case(git);
+        let disk = preview
+            .target_files
+            .iter()
+            .filter_map(|(path, t)| Some((fold_key(fold_case, path), t.file_state.as_ref()?.content_hash)))
+            .collect();
+        let dirs = git.run(&["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])?;
+        let git_dirs = match String::from_utf8_lossy(&dirs).lines().collect::<Vec<_>>()[..] {
+            [own, common] => Some((PathBuf::from(own), PathBuf::from(common))),
+            _ => None,
+        };
+        let head = match head_in(git_dirs.as_ref()) {
+            Some(head) => Some(head),
+            None => git.head()?,
+        };
+        let tree = match &head {
+            Some(head) => head.clone(),
+            None => git.empty_tree_with(&RunOptions::default())?,
+        };
+        let staged = staged_changes(git, &tree, &[])?;
+        // Checking the preview of a large batch takes seconds: this read must still be the previewed index.
+        for state in preview.roots.values() {
+            revalidate_destination_repo_freshness(git.root(), state, &RunOptions::default())
+                .map_err(|e| GitError::Malformed(e.to_string()))?;
+        }
+        Ok(Self { fold_case, disk, staged, committed: HashSet::new(), head, tree, git_dirs })
+    }
+
+    /// Refuses when another program changed the index entry of one of `touched`; `now` is what is staged.
+    fn check_index(&self, touched: &[&str], now: &HashMap<String, String>) -> Result<(), String> {
+        for path in touched {
+            let want = if self.committed.contains(*path) { None } else { self.staged.get(*path) };
+            if now.get(*path) != want {
+                return Err(format!("{path}: {CHANGED_SINCE_PREVIEW}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes the commit just made and returns its id.
+    fn commit_made(&mut self, git: &Git, no_hooks: &str, paths: Vec<String>) -> Result<String, GitError> {
+        let head = match head_in(self.git_dirs.as_ref()) {
+            Some(head) => head,
+            None => String::from_utf8_lossy(&git.run(&["-c", no_hooks, "rev-parse", "HEAD"])?).trim().to_string(),
+        };
+        self.committed.extend(paths);
+        self.tree.clone_from(&head);
+        self.head = Some(head.clone());
+        Ok(head)
+    }
+}
+
+/// HEAD's commit read from its files, which spares each replayed commit a Git process. `None` when only Git
+/// can tell: an unborn branch, a packed ref, another ref format.
+fn head_in(git_dirs: Option<&(PathBuf, PathBuf)>) -> Option<String> {
+    let (own, common) = git_dirs?;
+    let head = fs::read_to_string(own.join("HEAD")).ok()?;
+    let id = match head.trim_end().strip_prefix("ref: ") {
+        Some(branch) if branch.starts_with("refs/heads/") => fs::read_to_string(common.join(branch)).ok()?,
+        Some(_) => return None,
+        None => head,
+    };
+    let id = id.trim_end();
+    (matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_string())
+}
+
+/// How the index differs from `tree` at `paths` (none: everywhere), by path.
+fn staged_changes(git: &Git, tree: &str, paths: &[&str]) -> Result<HashMap<String, String>, GitError> {
+    let mut args = vec!["--literal-pathspecs", "diff-index", "--cached", "--raw", "--no-renames", "-z", tree, "--"];
+    args.extend(paths);
+    let out = git.run(&args)?;
+    let out = String::from_utf8_lossy(&out);
+    let mut fields = out.split('\0');
+    let mut changes = HashMap::new();
+    while let (Some(change), Some(path)) = (fields.next(), fields.next()) {
+        changes.insert(path.to_string(), change.to_string());
+    }
+    Ok(changes)
+}
+
+/// Why a file of a failed commit is not back as it was. The UI translates both texts.
+const NOT_RESTORED: &str = "Could not be put back after the failed commit";
+const INDEX_NOT_RESTORED: &str = "Its staged state could not be put back after the failed commit";
+
+/// The files one commit moved away and wrote, so that a failure can put them back.
+struct Undo<'a> {
+    root: &'a Path,
+    scope: &'a Path,
+    /// Holds the earlier files until the commit exists. In the worktree, so that moving there is a rename; its
+    /// name and theirs are ones ide-vfs's watcher skips.
+    aside: Vec<tempfile::TempDir>,
+    moved: Vec<(PathBuf, String, PathBuf)>,
+    wrote: Vec<(PathBuf, String, [u8; 32])>,
+    /// The index entries of the commit's paths, when they are not HEAD's.
+    staged: Option<Vec<u8>>,
+    /// The index is about to change.
+    index_changes: bool,
+}
+
+impl Undo<'_> {
+    /// Moves the file at `abs` away; already absent is fine. Refuses one that is not what `expected` says,
+    /// which is judged after the move, when nobody else can write to that name's file any more.
+    fn take_aside(&mut self, expected: &mut Expected, abs: &Path, rel: &str) -> Result<(), String> {
+        let key = fold_key(expected.fold_case, abs);
+        let was = expected.disk.remove(&key);
+        if is_symlink(abs) {
+            // The preview saw the files of the linked folder below this path.
+            expected.disk.retain(|path, _| !path.starts_with(&key));
+        }
+        let changed = || Err(format!("{rel}: {CHANGED_SINCE_PREVIEW}"));
+        match fs::symlink_metadata(abs) {
+            Ok(m) if !m.is_dir() => {}
+            Ok(_) => return changed(),
+            // A file where a parent directory should be: the path is absent.
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+                return if was.is_none() { Ok(()) } else { changed() };
+            }
+            Err(e) => return Err(format!("{rel}: {e}")),
+        }
+        let kept = self.move_aside(abs).map_err(|e| format!("{rel}: {e}"))?;
+        self.moved.push((abs.to_path_buf(), rel.to_string(), kept.clone()));
+        if content_hash(&kept)? == was { Ok(()) } else { changed() }
+    }
+
+    fn move_aside(&mut self, abs: &Path) -> io::Result<PathBuf> {
+        let folder = |at: &Path| tempfile::Builder::new().prefix(".snip-write.openidea-tmp-").tempdir_in(at);
+        let name = format!(".{}.openidea-tmp-old", self.moved.len());
+        if self.aside.is_empty() {
+            self.aside.push(folder(self.root)?);
+        }
+        for dir in &self.aside {
+            let kept = dir.path().join(&name);
+            match fs::rename(abs, &kept) {
+                Ok(()) => return Ok(kept),
+                Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // A folder of the worktree is another volume (a mounted `assets`, say): keep the file on it. Copying
+        // to the first one could miss what another program saves meanwhile.
+        let dir = folder(abs.parent().unwrap_or(self.root))?;
+        let kept = dir.path().join(&name);
+        self.aside.push(dir);
+        fs::rename(abs, &kept).map(|()| kept)
+    }
+
+    fn write(&mut self, expected: &mut Expected, abs: &Path, rel: &str, bytes: &[u8]) -> Result<(), String> {
+        let mut refused = None;
+        let landed = write_landing(abs, bytes, &mut |_| {}, |tmp| {
+            // The write replaces the entry: a symlink or a hard link here is
+            // itself moved away, never written through.
+            refused = self.take_aside(expected, abs, rel).err();
+            if refused.is_some() { Ok(false) } else { land_new(tmp, abs) }
+        })
+        .map_err(|e| format!("{rel}: {e}"));
+        if !matches!(landed, Ok(true)) {
+            // The folders made for it may be in the way of the file they replace.
+            if let Some((replaced, ..)) = self.moved.iter().find(|(old, ..)| old != abs && abs.starts_with(old)) {
+                for dir in abs.ancestors().skip(1).take_while(|dir| dir.starts_with(replaced)) {
+                    let _ = fs::remove_dir(dir);
+                }
+            }
+        }
+        if !landed? {
+            return Err(refused.unwrap_or_else(|| format!("{rel}: {CHANGED_SINCE_PREVIEW}")));
+        }
+        let hash: [u8; 32] = Sha256::digest(bytes).into();
+        expected.disk.insert(fold_key(expected.fold_case, abs), hash);
+        self.wrote.push((abs.to_path_buf(), rel.to_string(), hash));
+        Ok(())
+    }
+
+    /// Puts everything back and returns a line for each file it could not. A file another program wrote
+    /// meanwhile stays, and the earlier version it is in the way of is kept.
+    fn undo(self, git: &Git, no_hooks: &str, tree: &str, touched: &[&str]) -> Vec<String> {
+        let mut lost = Vec::new();
+        // First, as another program can stage again from now on.
+        if self.index_changes && restore_index(git, no_hooks, tree, touched, self.staged).is_err() {
+            lost.extend(touched.iter().map(|rel| format!("{rel}: {INDEX_NOT_RESTORED}")));
+        }
+        for (abs, rel, hash) in self.wrote.iter().rev() {
+            let gone = match content_hash(abs) {
+                Ok(None) => true,
+                Ok(Some(now)) => now == *hash && delete(self.scope, abs, rel).is_ok(),
+                Err(_) => false,
+            };
+            if !gone && !self.moved.iter().any(|(moved, ..)| moved == abs) {
+                lost.push(format!("{rel}: {NOT_RESTORED}"));
+            }
+        }
+        let mut keep = false;
+        for (abs, rel, kept) in self.moved.iter().rev() {
+            let _ = abs.parent().map(fs::create_dir_all);
+            if fs::symlink_metadata(abs).is_ok() || fs::rename(kept, abs).is_err() {
+                lost.push(format!("{rel} ({}): {NOT_RESTORED}", kept.display()));
+                keep = true;
+            }
+        }
+        for mut dir in self.aside {
+            dir.disable_cleanup(keep);
+        }
+        lost
+    }
+}
+
+/// The index entries at `paths`, in the form `update-index --index-info` reads.
+fn staged_entries(git: &Git, no_hooks: &str, paths: &[&str]) -> Result<Vec<u8>, GitError> {
+    let mut args = vec!["-c", no_hooks, "--literal-pathspecs", "ls-files", "-s", "-z", "--"];
+    args.extend(paths);
+    git.run(&args)
+}
+
+/// Gives `paths` the index entries `saved`, or the ones of `tree`.
+fn restore_index(
+    git: &Git,
+    no_hooks: &str,
+    tree: &str,
+    paths: &[&str],
+    saved: Option<Vec<u8>>,
+) -> Result<(), GitError> {
+    if paths.is_empty() {
+        return Ok(()); // An empty commit. Without a pathspec Git would list the whole index.
+    }
+    let now = staged_entries(git, no_hooks, paths)?;
+    let saved = match saved {
+        // Git never got to change it: another program holds the lock, say.
+        Some(saved) if saved == now => return Ok(()),
+        None if staged_changes(git, tree, paths)?.is_empty() => return Ok(()),
+        Some(saved) => saved,
+        None => {
+            let mut args = vec!["-c", no_hooks, "--literal-pathspecs", "ls-tree", "-r", "-z", tree, "--"];
+            args.extend(paths);
+            git.run(&args)?
+        }
+    };
+    // Mode 0 removes the path; the saved entries follow.
+    let mut input = Vec::new();
+    for record in now.split(|&b| b == 0) {
+        let Some(tab) = record.iter().position(|&b| b == b'\t') else { continue };
+        let oid = record.split(|&b| b == b' ').nth(1).map_or(0, <[u8]>::len);
+        input.extend_from_slice(format!("0 {}", "0".repeat(oid)).as_bytes());
+        input.extend_from_slice(&record[tab..]);
+        input.push(0);
+    }
+    input.extend_from_slice(&saved);
+    let mut cmd = git.command();
+    cmd.args(["-c", no_hooks, "update-index", "-z", "--index-info"]);
+    git.exec(cmd, "update-index --index-info", Some(&input), &RunOptions::default())?;
+    Ok(())
+}
+
+fn content_hash(path: &Path) -> Result<Option<[u8; 32]>, String> {
+    capture_replay_file_freshness(path, &RunOptions::default())
+        .map(|state| state.map(|s| s.content_hash))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+fn preview_state(git: &Git, payload: &CommitsPayload) -> (CommitReplayPlan, DestinationFreshnessSnapshot) {
+    let plan = plan_commit_replay(git, payload);
+    let state = crate::transfer::capture_replay_freshness(git.root(), &plan, &RunOptions::default()).unwrap();
+    (plan, state)
 }
 
 #[cfg(test)]
@@ -2247,7 +2621,10 @@ pub(crate) fn replay(git: &Git, payload: &CommitsPayload) -> ReplayResult {
         Err(e) => return ReplaySession::refused(payload, e.to_string()),
     };
     match ReplaySession::begin_in(git.root(), payload, vec![guard]) {
-        Ok(session) => session.run(git, payload),
+        Ok(session) => {
+            let (plan, state) = preview_state(git, payload);
+            session.run(git, payload, &plan, &state, &mut |_| {})
+        }
         Err(refused) => *refused,
     }
 }
@@ -2291,11 +2668,12 @@ struct ReplayCommitError {
     error: String,
     layout_conflict: Option<LayoutConflict>,
     conflict_path: Option<String>,
+    not_restored: Vec<String>,
 }
 
 impl From<String> for ReplayCommitError {
     fn from(error: String) -> Self {
-        Self { error, layout_conflict: None, conflict_path: None }
+        Self { error, layout_conflict: None, conflict_path: None, not_restored: Vec::new() }
     }
 }
 
@@ -2304,13 +2682,17 @@ enum ReplayOutcome {
     NotCreated(ReplaySkipReason),
 }
 
-fn replay_commit(
+/// A commit planned against the disk as it is, with the verified bytes of its non-text rows.
+type PreparedCommit = (CommitPlan, Vec<Option<Vec<u8>>>);
+
+/// The read-only part of [`replay_commit`]. The inner error: why nothing of the commit applies.
+fn prepare_commit(
     git: &Git,
     scope: &Path,
     commit: &CommitRecord,
-    no_hooks: &str,
-    written: &mut std::collections::HashSet<PathBuf>,
-) -> Result<ReplayOutcome, ReplayCommitError> {
+    shown: &CommitPlan,
+    written: &HashSet<PathBuf>,
+) -> Result<Result<PreparedCommit, ReplaySkipReason>, ReplayCommitError> {
     let root = git.root();
     // Replay plans against the disk and index as the earlier commits left
     // them.
@@ -2327,21 +2709,23 @@ fn replay_commit(
             error: format!("{}: {}", plan.files[i].path, conflict.describe()),
             layout_conflict: Some(conflict),
             conflict_path: Some(plan.files[i].path.clone()),
+            not_restored: Vec::new(),
         });
+    }
+    // A row the user was shown as replayed must not drop out: the commit would miss it without a word.
+    let dropped =
+        |(now, shown): &(&FilePlan, &FilePlan)| now.action == ReplayAction::Skip && shown.action != ReplayAction::Skip;
+    if let Some((now, _)) = plan.files.iter().zip(&shown.files).find(dropped) {
+        return Err(format!("{}: {CHANGED_SINCE_PREVIEW}", now.path).into());
     }
     // Every file change refused or skipped (the non-UTF-8 overwrite guard, an unsafe path, a corrupt or
     // uncopied file): nothing of the commit applies, so no empty commit is made. A commit that had no file
     // changes to begin with stays what it was.
     if let Some(reason) = plan.files.first().and_then(|f| f.skip_reason) {
         if plan.files.iter().all(|f| f.skip_reason.is_some()) {
-            return Ok(ReplayOutcome::NotCreated(reason));
+            return Ok(Err(reason));
         }
     }
-    // Deleted paths: staged only if HEAD tracks them. A path that is only in
-    // the index (a staged new file) has nothing to commit, and `commit
-    // --only` would reject it once `add` dropped it from the index.
-    let mut deleted: Vec<&str> = Vec::new();
-
     // Recheck every write target before anything destructive happens, so a
     // target that changed since planning stops the replay instead of
     // leaving a commit that only records the rename's deletion.
@@ -2376,7 +2760,75 @@ fn replay_commit(
             return Err(format!("{}: target is not UTF-8 or cannot be verified", f.path).into());
         }
     }
+    Ok(Ok((plan, bytes)))
+}
 
+fn replay_commit(
+    git: &Git,
+    scope: &Path,
+    commit: &CommitRecord,
+    shown: &CommitPlan,
+    no_hooks: &str,
+    written: &mut HashSet<PathBuf>,
+    expected: &mut Expected,
+) -> Result<ReplayOutcome, ReplayCommitError> {
+    let (plan, bytes) = match prepare_commit(git, scope, commit, shown, written)? {
+        Ok(prepared) => prepared,
+        Err(reason) => return Ok(ReplayOutcome::NotCreated(reason)),
+    };
+    let live = plan.files.iter().filter(|f| f.action != ReplayAction::Skip);
+    let mut touched: Vec<&str> = live.flat_map(|f| [Some(f.path.as_str()), f.old_path.as_deref()]).flatten().collect();
+    touched.sort_unstable();
+    touched.dedup();
+    let err = |e: GitError| e.to_string();
+    let mut staged = None;
+    if !touched.is_empty() {
+        let now = staged_changes(git, &expected.tree, &touched).map_err(err)?;
+        expected.check_index(&touched, &now)?;
+        if !now.is_empty() {
+            staged = Some(staged_entries(git, no_hooks, &touched).map_err(err)?);
+        }
+    }
+
+    let mut undo = Undo {
+        root: git.root(),
+        scope,
+        aside: Vec::new(),
+        moved: Vec::new(),
+        wrote: Vec::new(),
+        staged,
+        index_changes: false,
+    };
+    let done = write_and_commit(git, commit, &plan, &bytes, no_hooks, expected, &mut undo);
+    written.extend(undo.wrote.iter().map(|(abs, ..)| abs.clone()));
+    match done {
+        Ok(committed) => Ok(ReplayOutcome::Created(expected.commit_made(git, no_hooks, committed).map_err(err)?)),
+        Err(error) => {
+            let not_restored = undo.undo(git, no_hooks, &expected.tree, &touched);
+            Err(ReplayCommitError { not_restored, ..error.into() })
+        }
+    }
+}
+
+/// The part of [`replay_commit`] that changes the worktree, the index and HEAD. After an error HEAD is where
+/// it was and `undo` puts the rest back. Returns the paths whose index entries now match HEAD.
+fn write_and_commit(
+    git: &Git,
+    commit: &CommitRecord,
+    plan: &CommitPlan,
+    bytes: &[Option<Vec<u8>>],
+    no_hooks: &str,
+    expected: &mut Expected,
+    undo: &mut Undo,
+) -> Result<Vec<String>, String> {
+    let root = git.root();
+    let scope = undo.scope;
+    let err = |e: GitError| e.to_string();
+
+    // Deleted paths: staged only if HEAD tracks them. A path that is only in
+    // the index (a staged new file) has nothing to commit, and `commit
+    // --only` would reject it once `add` dropped it from the index.
+    let mut deleted: Vec<&str> = Vec::new();
     // Deletions first: a rename swap or a rename onto a re-added path must
     // not delete what this commit just wrote.
     for f in &plan.files {
@@ -2385,11 +2837,14 @@ fn replay_commit(
             .then(|| f.absolute_path.as_deref().map(|a| (a, f.path.as_str())))
             .flatten();
         for (abs, rel) in old.into_iter().chain(del) {
-            delete(scope, abs, rel)?;
+            if unsafe_replay_target(scope, abs) {
+                return Err(format!("{rel}: unsafe path"));
+            }
+            undo.take_aside(expected, abs, rel)?;
+            prune_empty_parents(scope, abs);
             deleted.push(rel);
         }
     }
-    let err = |e: GitError| e.to_string();
 
     let mut paths: Vec<&str> = Vec::new();
     // Flushes the plain fsyncs of the writes below on every exit, their error returns included.
@@ -2400,27 +2855,20 @@ fn replay_commit(
         }
     }
     let _flush = Flush(root);
-    for ((f, src), non_text) in plan.files.iter().zip(&commit.files).zip(&bytes) {
+    for ((f, src), non_text) in plan.files.iter().zip(&commit.files).zip(bytes) {
         let (ReplayAction::Write, Some(abs)) = (f.action, &f.absolute_path) else {
             continue;
         };
-        if src.content.is_none() && non_text.is_none() {
+        let Some(content) = non_text.as_deref().or(src.content.as_deref().map(str::as_bytes)) else {
             continue;
-        }
+        };
         if unsafe_replay_target(root, abs) {
-            return Err(format!("{}: unsafe path", f.path).into());
+            return Err(format!("{}: unsafe path", f.path));
         }
-        // The write replaces the entry: a symlink or a hard link here is
-        // itself replaced, never written through.
-        match (non_text, &src.content) {
-            (Some(bytes), _) => write_bytes_file(abs, bytes),
-            (None, Some(content)) => write_text_file(abs, content),
-            (None, None) => unreachable!(),
-        }
-        .map_err(|e| format!("{}: {e}", f.path))?;
+        undo.write(expected, abs, &f.path, content)?;
         paths.push(&f.path);
-        written.insert(abs.clone());
     }
+    undo.index_changes = true;
 
     // Tracked deletions are staged with `rm --cached`, never `add -A`: a
     // destination that already staged `git rm x` / `git mv x y` has the
@@ -2431,7 +2879,7 @@ fn replay_commit(
         let mut args = vec!["-c", no_hooks, "--literal-pathspecs", "ls-tree", "-z", "--name-only", "HEAD", "--"];
         args.extend(&deleted);
         // An unborn HEAD tracks nothing.
-        let out = if git.head().map_err(err)?.is_some() { git.run(&args).map_err(err)? } else { Vec::new() };
+        let out = if expected.head.is_some() { git.run(&args).map_err(err)? } else { Vec::new() };
         let tracked: Vec<&[u8]> = out.split(|&b| b == 0).filter(|p| !p.is_empty()).collect();
         deleted_committed.extend(deleted.iter().filter(|p| tracked.contains(&p.as_bytes())));
     }
@@ -2458,6 +2906,11 @@ fn replay_commit(
         args.extend(&paths);
         git.run(&args).map_err(err)?;
     }
+    let committed = paths.iter().chain(&deleted_committed).map(|p| p.to_string()).collect();
+    // A file whose name is a folder now goes with the paths below it: as a pathspec, `commit` takes the folder
+    // for a nested repository and fails.
+    let folders: HashSet<&str> = paths.iter().flat_map(|p| p.match_indices('/').map(|(i, _)| &p[..i])).collect();
+    deleted_committed.retain(|p| !folders.contains(p));
     paths.extend(deleted_committed);
     paths.sort_unstable();
     paths.dedup();
@@ -2466,6 +2919,9 @@ fn replay_commit(
         "-c",
         no_hooks,
         "--literal-pathspecs",
+        // Its message goes in as UTF-8.
+        "-c",
+        "i18n.commitEncoding=UTF-8",
         "commit",
         "--quiet",
         "--only",
@@ -2478,9 +2934,22 @@ fn replay_commit(
         "--",
     ];
     args.extend(&paths);
-    run_commit(git, &args, commit).map_err(err)?;
-    let head = git.run(&["-c", no_hooks, "rev-parse", "HEAD"]).map_err(err)?;
-    Ok(ReplayOutcome::Created(String::from_utf8_lossy(&head).trim().to_string()))
+    match run_commit(git, &args, commit) {
+        // Git can fail after it made the commit: the index write at the end, or our deadline.
+        Err(e) if !commit_exists(git, expected.head.as_deref(), commit) => Err(err(e)),
+        _ => Ok(committed),
+    }
+}
+
+/// Whether HEAD moved from `before` to a commit with this message.
+fn commit_exists(git: &Git, before: Option<&str>, commit: &CommitRecord) -> bool {
+    let head = git
+        .run(&["log", "-1", "--no-show-signature", "--encoding=UTF-8", "--format=%P%x00%B", "HEAD"])
+        .unwrap_or_default();
+    let head = String::from_utf8_lossy(&head);
+    head.split_once('\0').is_some_and(|(parent, message)| {
+        parent == before.unwrap_or("") && message.trim_end() == commit.message.trim_end()
+    })
 }
 
 /// Removes `abs`; already absent is fine. Parent directories left empty go
@@ -2499,6 +2968,12 @@ fn delete(scope: &Path, abs: &Path, rel: &str) -> Result<(), String> {
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(()),
         Err(e) => return Err(format!("{rel}: {e}")),
     }
+    prune_empty_parents(scope, abs);
+    Ok(())
+}
+
+/// The upward walk of [`delete`].
+fn prune_empty_parents(scope: &Path, abs: &Path) {
     let bound = dunce::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
     let mut dir = abs.parent();
     // `remove_dir` fails on a non-empty directory, which ends the walk.
@@ -2508,7 +2983,6 @@ fn delete(scope: &Path, abs: &Path, rel: &str) -> Result<(), String> {
         }
         dir = d.parent();
     }
-    Ok(())
 }
 
 fn is_symlink(p: &Path) -> bool {
@@ -2537,6 +3011,48 @@ mod tests {
     thread_local! {
         pub(super) static FORCE_FOLD_CASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         pub(super) static CASE_ALIAS_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn what_was_staged_while_the_preview_was_checked_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let run = |args: &[&str]| {
+            assert!(std::process::Command::new("git").args(args).current_dir(&root).status().unwrap().success());
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "Local"]);
+        run(&["config", "user.email", "local@example.com"]);
+        fs::write(root.join("b"), "0").unwrap();
+        run(&["add", "b"]);
+        run(&["commit", "-q", "-m", "base"]);
+        let git = Git::open(&root).unwrap();
+        let file = CommitFile {
+            path: "b".into(),
+            old_path: None,
+            change: FileChange::Modified,
+            content: Some("1".into()),
+            not_copied: None,
+            non_text: None,
+        };
+        let payload = CommitsPayload {
+            commits: vec![CommitRecord {
+                message: "x\n".into(),
+                author_name: "A".into(),
+                author_email: "a@example.com".into(),
+                author_date: "2026-01-02T03:04:05+00:00".into(),
+                files: vec![file],
+            }],
+        };
+        let (plan, preview) = preview_state(&git, &payload);
+        // Only the index changes: the worktree still holds what the preview showed.
+        fs::write(root.join("b"), "staged by another program").unwrap();
+        run(&["add", "b"]);
+        fs::write(root.join("b"), "0").unwrap();
+        let guard = ReplaySession::lock(&git, &RunOptions::default()).unwrap();
+        let session = ReplaySession::begin_in(&root, &payload, vec![guard]).unwrap_or_else(|_| panic!("refused"));
+        let result = session.run(&git, &payload, &plan, &preview, &mut |_| {});
+        assert!(result.created.is_empty() && result.failure.is_some(), "{result:?}");
     }
 
     #[test]
@@ -4472,7 +4988,8 @@ mod tests {
         let session = ReplaySession::begin_in(&spelled, &payload, vec![guard])
             .map_err(|refused| refused.failure.as_ref().map(|f| f.error.clone()).unwrap_or_default())
             .unwrap();
-        let result = session.run(&git, &payload);
+        let (plan, state) = preview_state(&git, &payload);
+        let result = session.run(&git, &payload, &plan, &state, &mut |_| {});
         assert_eq!(result.failure, None);
         assert!(!repo.path().join("parent/sub/last.txt").exists());
         assert!(repo.path().join("parent/sub").is_dir(), "the opened folder survives its last file");
