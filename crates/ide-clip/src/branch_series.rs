@@ -150,7 +150,7 @@ pub struct Copied {
     pub cut: Vec<String>,
     /// Commits whose message is not UTF-8 text.
     pub lossy: Vec<String>,
-    /// Merges settled conflicts, so each became one commit with everything it merged.
+    /// The commits do not apply in a row, so each merge became one commit with everything it merged.
     pub squashed: bool,
 }
 

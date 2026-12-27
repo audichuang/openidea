@@ -970,7 +970,9 @@ function branchCopyNotes({ cut, lossy, squashed }: ClipBranchSeries): string[] {
   const [cutIds, lossyIds] = [named(cut), named(lossy)];
   return [
     squashed
-      ? tx("The merges settled conflicts, so each merge was copied as one commit with everything it merged.")
+      ? tx(
+          "The commits do not apply one after another, so each merge was copied as one commit with everything it merged.",
+        )
       : "",
     cut.length
       ? tx`Other tools cut the message of ${cutIds} at a line such as “---”, and may apply a patch it quotes. OpenIDEA restores it whole.`

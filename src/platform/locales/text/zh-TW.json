@@ -9742,7 +9742,7 @@
   "The commits are numbered from {first}. If the text was part of a longer series, the {missing} commits before were not restored.": "提交從第 {first} 個開始編號；如果這段文字取自更長的一串，前面 {missing} 個提交沒有還原。",
   "Nothing in the text marks where its last commit ends, so a cut there does not show. Compare the last commit with its source.": "文字沒有標記最後一個提交在哪裡結束，在那裡被截斷也看不出來；請與來源對照最後一個提交。",
   "The commits are not numbered, so the text does not say how many there should be.": "提交沒有編號，因此文字沒有說明應該有幾個。",
-  "The merges settled conflicts, so each merge was copied as one commit with everything it merged.": "合併時解決過衝突，因此每個合併連同它併入的內容複製為一個提交。",
+  "The commits do not apply one after another, so each merge was copied as one commit with everything it merged.": "這些提交無法依序套用，因此每個合併連同它併入的內容複製為一個提交。",
   "Other tools cut the message of {cutIds} at a line such as “---”, and may apply a patch it quotes. OpenIDEA restores it whole.": "其他工具會在「---」這類行截斷 {cutIds} 的說明，也可能套用其中引用的補丁；OpenIDEA 會完整還原。",
   "The message of {lossyIds} is not UTF-8 text; unreadable characters were replaced.": "{lossyIds} 的說明不是 UTF-8 文字，無法辨識的字元已被取代。",
   "Applying changes…": "正在套用變更…",
