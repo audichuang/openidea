@@ -333,7 +333,12 @@ export function CommitList(p: CommitListProps) {
             const entry = p.entries[v.index];
             if (!entry)
               return (
-                <div key="more" className={styles.row} style={{ transform: `translateY(${v.start}px)` }}>
+                <div
+                  key="more"
+                  className={styles.row}
+                  // No full-height cell here to centre the spinner in the row.
+                  style={{ transform: `translateY(${v.start}px)`, alignContent: "center" }}
+                >
                   <Spinner size={12} />
                 </div>
               );
