@@ -317,6 +317,18 @@ fn a_file_that_stopped_being_text_stops_the_commit_that_overwrites_it() {
 }
 
 #[test]
+fn a_locked_index_is_not_reported_as_not_put_back() {
+    let (repo, files) = busy_repo();
+    let before = repo.state();
+    let lock = repo.root.join(".git/index.lock");
+    let r = repo.replay(vec![commit("first", Vec::new()), commit("locked", files)], || fs::write(&lock, "").unwrap());
+    fs::remove_file(&lock).unwrap();
+    assert_eq!((r.created.len(), r.failure.unwrap().not_restored), (1, Vec::new()));
+    let after = repo.state();
+    assert_eq!((after.0, after.1), (before.0, before.1));
+}
+
+#[test]
 fn an_empty_commit_git_refuses_leaves_the_index_alone() {
     let (repo, _) = busy_repo();
     repo.git(&["config", "commit.gpgsign", "true"]);

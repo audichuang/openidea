@@ -2573,7 +2573,11 @@ fn restore_index(
     if paths.is_empty() {
         return Ok(()); // An empty commit. Without a pathspec Git would list the whole index.
     }
+    let now = staged_entries(git, no_hooks, paths)?;
     let saved = match saved {
+        // Git never got to change it: another program holds the lock, say.
+        Some(saved) if saved == now => return Ok(()),
+        None if staged_changes(git, tree, paths)?.is_empty() => return Ok(()),
         Some(saved) => saved,
         None => {
             let mut args = vec!["-c", no_hooks, "--literal-pathspecs", "ls-tree", "-r", "-z", tree, "--"];
@@ -2581,7 +2585,6 @@ fn restore_index(
             git.run(&args)?
         }
     };
-    let now = staged_entries(git, no_hooks, paths)?;
     // Mode 0 removes the path; the saved entries follow.
     let mut input = Vec::new();
     for record in now.split(|&b| b == 0) {

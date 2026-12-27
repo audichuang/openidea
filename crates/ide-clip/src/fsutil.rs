@@ -223,7 +223,7 @@ fn copy_new(tmp: &Path, path: &Path) -> io::Result<bool> {
     let copied = fs::File::open(tmp).and_then(|mut from| {
         io::copy(&mut from, &mut to)?;
         to.set_permissions(from.metadata()?.permissions())?;
-        to.sync_all()
+        sync_new(&to)
     });
     drop(to);
     if copied.is_err() {
