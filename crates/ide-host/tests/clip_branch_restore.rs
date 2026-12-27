@@ -898,3 +898,71 @@ fn an_author_named_like_an_address_is_restored() {
     }
     round_trip(&r);
 }
+
+/// Its message is all that has a patch.
+#[test]
+fn a_patch_quoted_by_an_empty_commit_is_not_applied() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "extra.txt", "x\n", "extra");
+    let quoted = git(&r, &["format-patch", "-1", "--stdout"]);
+    git(&r, &["reset", "-q", "--hard", "main"]);
+    let message = format!("title\n\n---\n{quoted}\n");
+    git(&r, &["commit", "-q", "--allow-empty", "--cleanup=verbatim", "-m", &message]);
+    let e = copy_branch_series(&r, "topic", None, false).unwrap_err().message;
+    assert!(e.contains("quotes a patch"), "{e}");
+}
+
+/// Text other tools and earlier versions write is read as Git reads it.
+#[test]
+fn format_patch_text_of_any_origin_is_restored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = init(tmp.path());
+    git(&r, &["config", "diff.suppressBlankEmpty", "true"]);
+    commit(&r, "A", "--\nnext\n\n", "root");
+    git(&r, &["checkout", "-q", "-b", "topic"]);
+    fs::write(r.join("A"), "next\n\n").unwrap();
+    commit(&r, "B", "b\n", "both");
+    commit(&r, "C", "c\n", "last");
+    for (i, option) in ["--signature=ClipCode", "--no-stat", "--start-number=3"].iter().enumerate() {
+        git(&r, &["checkout", "-q", "main"]);
+        let mut text =
+            git(&r, &["format-patch", "--stdout", "--base=main", "--signature=ClipCode", option, "main..topic"]);
+        text.push('\n');
+        let name = format!("restored{i}");
+        let made = paste_branch_series(&r, &text, &name, false).unwrap_or_else(|e| panic!("{option}: {}", e.message));
+        assert_eq!((made.commits, commits(&r, &name)), (2, commits(&r, "topic")), "{option}");
+    }
+}
+
+#[test]
+fn a_range_cut_by_a_shallow_clone_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "t1.txt", "x\n", "T1");
+    commit(&r, "t2.txt", "x\n", "T2");
+    git(&r, &["checkout", "-q", "main"]);
+    commit(&r, "m.txt", "x\n", "M");
+    git(&r, &["checkout", "-q", "topic"]);
+    git(&r, &["merge", "-q", "--no-edit", "main"]);
+    let url = format!("file://{}", r.display());
+    git(tmp.path(), &["clone", "-q", "--depth=2", "--no-single-branch", "-b", "topic", &url, "shallow"]);
+    let shallow = tmp.path().join("shallow");
+    git(&shallow, &["branch", "main", "origin/main"]);
+    let e = copy_branch_series(&shallow, "topic", None, false).unwrap_err().message;
+    assert!(e.contains("shallow"), "{e}");
+}
+
+/// The conflict is settled with the branch's own version, so the merge changes nothing along the branch.
+#[test]
+fn a_merge_without_changes_leaves_no_empty_patch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "base.txt", "topic\n", "topic");
+    git(&r, &["checkout", "-q", "main"]);
+    commit(&r, "base.txt", "main\n", "on main");
+    git(&r, &["checkout", "-q", "topic"]);
+    git(&r, &["merge", "-q", "-s", "ours", "-m", "merge main", "main"]);
+    commit(&r, "after.txt", "x\n", "after");
+    assert_eq!(round_trip_of_merges(&r, false), ["topic", "after"]);
+}

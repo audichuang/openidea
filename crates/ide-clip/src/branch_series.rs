@@ -226,10 +226,12 @@ fn write_mails(
         let message = String::from_utf8_lossy(&entry.message);
         let signature = text.windows(4).rposition(|w| w == b"\n-- ").map_or(text.len(), |n| n + 1);
         let mut patch = mail::patch_start(text).map_or(&[][..], |n| &text[n..signature.max(n)]);
-        // A commit without changes, whose message quotes a patch.
-        let quoted = mail::split_message(&message).1;
-        if quoted.contains("\ndiff --git ") && quoted.trim() == String::from_utf8_lossy(&text[..signature]).trim() {
+        // The message quotes a patch: ask Git whether the commit has one of its own.
+        if mail::split_message(&message).1.contains("\ndiff --git ") && !changes_files(run, &entry.id)? {
             patch = &[];
+        }
+        if patch.is_empty() && entry.parents.len() > 1 {
+            continue; // A merge that changed nothing; `git am` stops at an empty patch.
         }
         found.push((entry, headers, message, patch));
     }
@@ -278,6 +280,11 @@ fn write_mails(
     Ok(mails)
 }
 
+fn changes_files(run: Runner, commit: &str) -> Result<bool, String> {
+    let args = ["diff-tree", "--root", "-r", "--name-only", "--no-commit-id", "--diff-merges=first-parent", commit];
+    Ok(!run(&args, None)?.is_empty())
+}
+
 /// Numbers and joins mails. Git numbers them only when it also joins a title's lines into one.
 fn join(parts: &[(String, String)]) -> String {
     let (count, width) = (parts.len(), parts.len().to_string().len());
@@ -309,16 +316,14 @@ fn branches(git: &Git, branch: &str) -> Result<HashMap<String, String>, String> 
     Ok(found.map(|(name, id)| (name.to_string(), id.to_string())).collect())
 }
 
+const SHALLOW: &str = "; this clone is shallow, so fetch more history first (git fetch --unshallow)";
+
 fn fork_point(git: &Git, branch: &str, tip: &str, base: &str, base_tip: &str) -> Result<String, String> {
     match run(git, &["merge-base", base_tip, tip], None) {
         Ok(found) => Ok(String::from_utf8_lossy(&found.stdout).trim().to_string()),
         Err(GitError::Failed { code: Some(1), .. }) => {
             let shallow = git.is_shallow_with(&options()).map_err(message)?;
-            let why = if shallow {
-                "; this clone is shallow, so fetch more history first (git fetch --unshallow)"
-            } else {
-                ""
-            };
+            let why = if shallow { SHALLOW } else { "" };
             Err(format!("{branch} and {base} have no common commit{why}"))
         }
         Err(e) => Err(message(e)),
@@ -358,6 +363,15 @@ pub fn copy(git: &Git, branch: &str, base: Option<&str>, full: bool) -> Result<C
     let (merges, plain): (Vec<_>, Vec<_>) =
         entries(&on_repo, &[], revs)?.into_iter().partition(|e| e.parents.len() > 1);
     let mut mails = write_mails(git, &on_repo, &[], &range, &plain, start.as_deref())?;
+    // A shallow clone shows the commits at its edge as if nothing came before them.
+    let at_edge = |entries: &[Entry]| -> Result<(), String> {
+        let edge = !full && entries.iter().any(|e| e.parents.is_empty());
+        if edge && git.is_shallow_with(&options()).map_err(message)? {
+            return Err(format!("This clone lacks a part of the history of {branch}{SHALLOW}"));
+        }
+        Ok(())
+    };
+    at_edge(&plain)?;
     let mut squashed = false;
     if let Some(merge) = merges.first() {
         // Patches leave out what the merges themselves changed: compare what they give with the branch.
@@ -373,11 +387,15 @@ pub fn copy(git: &Git, branch: &str, base: Option<&str>, full: bool) -> Result<C
                 // They do not apply in a row. Each step along the branch itself does.
                 squashed = true;
                 let steps = entries(&on_repo, &["--first-parent"], revs)?;
+                at_edge(&steps)?;
                 start = steps.last().and_then(|e| e.parents.first().cloned());
                 let options = ["--first-parent", "--no-max-parents", "--diff-merges=first-parent"];
                 mails = write_mails(git, &on_repo, &options, &range, &steps, start.as_deref())?;
             }
         }
+    }
+    if mails.parts.is_empty() {
+        return Err(format!("The commits of {branch} change nothing"));
     }
     Ok(Copied {
         text: join(&mails.parts),
@@ -498,8 +516,10 @@ impl Series {
             series.count += 1;
             numbers.extend(number);
         }
-        if let Some(&(_, all)) = numbers.first() {
-            if !numbers.iter().map(|&(n, _)| n).eq(1..=all) {
+        if let Some(&(first, all)) = numbers.first() {
+            // Git can start at another number, and writes the base on the first mail.
+            let first = if !ours && series.base.is_some() { first } else { 1 };
+            if !numbers.iter().map(|&(n, _)| n).eq(first..=all) {
                 let held = numbers.len();
                 return Err(format!("The text holds {held} of {all} commits; copy the branch commits again"));
             }

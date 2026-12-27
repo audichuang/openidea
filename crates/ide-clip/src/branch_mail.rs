@@ -9,8 +9,9 @@ use std::io::Write;
 
 /// The date Git writes on every mail, which tells a mail's first line from text.
 const MAIL_DATE: &str = "Mon Sep 17 00:00:00 2001";
-/// Ends every mail this application writes, and tells its text from another tool's.
-const SIGNATURE: &str = "-- \nClipCode";
+/// Ends every mail this application writes, and tells its text from another tool's and from its own older form
+/// (`ClipCode`), which are read the way Git reads them.
+const SIGNATURE: &str = "-- \nOpenIDEA ClipCode";
 const BASE: &str = "\nbase-commit: ";
 
 pub fn is_mail_start(line: &str) -> bool {
@@ -35,11 +36,10 @@ pub fn is_ours(text: &str) -> Result<bool, String> {
 
 /// The mails of `text`. In our own text a message may quote a mail: only a signature ends one there.
 pub fn mails(text: &str, ours: bool) -> Vec<&str> {
-    // Git puts one more blank line below a signature than this application does.
-    let ends = |above: &str| above.trim_end_matches('\n').strip_suffix(SIGNATURE).is_some_and(|a| a.ends_with('\n'));
+    let end = format!("\n{SIGNATURE}\n\n");
     let (mut at, mut starts) = (0, Vec::new());
     for line in text.split_inclusive('\n') {
-        if is_mail_start(line) && (!ours || at == 0 || ends(&text[..at])) {
+        if is_mail_start(line) && (!ours || at == 0 || text[..at].ends_with(&end)) {
             starts.push(at);
         }
         at += line.len();
@@ -352,7 +352,7 @@ mod tests {
     #[test]
     fn a_message_comes_back_as_it_was() {
         let quoted = format!("t\n\nSee:\n{PATCH}and more\n");
-        let mail = format!("t\n\n{HEADERS}\n---\n-- \nClipCode\n");
+        let mail = format!("t\n\n{HEADERS}\n---\n-- \nOpenIDEA ClipCode\n");
         for message in [
             "t\n",
             "",
@@ -370,7 +370,7 @@ mod tests {
             "t\n\nbase-commit: 12\n",
             "=?UTF-8?q?x?=\n",
             "[PATCH 1/2] t\n",
-            "t\n\n-- \nClipCode\n",
+            "t\n\n-- \nOpenIDEA ClipCode\n",
             &quoted,
             &mail,
         ] {
@@ -383,17 +383,6 @@ mod tests {
         // Nothing tells this message's end from a patch.
         let commit = Commit { headers: HEADERS, message: &format!("t\n\n{PATCH}"), patch: "", base: None };
         assert!(commit.write(false).is_none());
-    }
-
-    /// Git's own form of a mail, which the first version of this text had.
-    #[test]
-    fn mails_with_gits_blank_lines_are_read() {
-        let mail = format!("{HEADERS}\nbody\n{PATCH}\n-- \nClipCode\n\n\n");
-        let text = mail.repeat(2);
-        assert!(is_ours(&text).unwrap());
-        assert_eq!(mails(&text, true).len(), 2);
-        assert_eq!(Mail::parse(mails(&text, true)[0], true).unwrap().message, "x\n\nbody\n");
-        assert!(is_ours(&text[..text.len() - 30]).is_err());
     }
 
     #[test]
