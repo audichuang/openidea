@@ -5,12 +5,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use ide_clip::commits::{CommitFile, CommitRecord, CommitsPayload, FileChange, ReplayResult};
+use ide_clip::commits::{CommitFile, CommitRecord, CommitsPayload, FileChange, NotCopiedReason, ReplayResult};
 use ide_clip::gitrun::RunOptions;
 use ide_clip::restore::RestoreSelection;
 use ide_clip::transfer::{CanonicalRootId, CommitReplayPreview, ImportMapping, plan_import};
 
 const CHANGED: &str = "Another program changed it after the preview, so it was left as it is";
+
+const LEFT_OUT: &str = "Outside the sparse checkout of this repository, or marked skip-worktree";
 
 struct Repo {
     _dir: tempfile::TempDir,
@@ -254,11 +256,87 @@ fn what_git_will_refuse_is_found_before_the_first_commit() {
     if r.created.is_empty() {
         assert_eq!(
             (failure.index, failure.error.as_str()),
-            (1, "out/b: Outside the sparse checkout of this repository")
+            (1, "out/b: Outside the sparse checkout of this repository, or marked skip-worktree")
         );
         assert_eq!(repo.state(), before);
     }
     assert_eq!((failure.not_restored, repo.read("out/b"), repo.read("in/b")), (Vec::new(), None, None));
+}
+
+#[test]
+fn paths_git_leaves_out_of_commits_are_refused_before_the_first_commit() {
+    let moved = CommitFile {
+        change: FileChange::Renamed,
+        old_path: Some("in/bin".into()),
+        content: None,
+        not_copied: Some(NotCopiedReason::Binary),
+        ..put("out/bin", "")
+    };
+    for (path, file) in [("out/a", del("out/a")), ("out/bin", moved)] {
+        let repo = Repo::base(&[("in/a", "0"), ("out/a", "0")]);
+        fs::write(repo.root.join("in/bin"), [0, 0xff, 0]).unwrap();
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "bin"]);
+        repo.git(&["sparse-checkout", "set", "in"]);
+        let r = repo.replay(vec![commit("one", vec![put("in/a", "1")]), commit("two", vec![file])], || ());
+        assert!(r.failure.is_some(), "{path}: {r:?}");
+        // Git before 2.41 finds a new path outside only when it is added.
+        if path == "out/bin" && r.created.len() == 1 {
+            assert_eq!(r.failure.unwrap().not_restored, Vec::<String>::new());
+        } else {
+            assert_eq!((r.created.len(), r.failure.unwrap().error), (0, format!("{path}: {LEFT_OUT}")));
+        }
+        assert!(repo.root.join("in/bin").exists());
+    }
+
+    // A tracked file the user keeps local changes in.
+    for file in [put("config", "1"), del("config")] {
+        let repo = Repo::base(&[("config", "0")]);
+        repo.git(&["update-index", "--skip-worktree", "config"]);
+        repo.write("config", "local");
+        let r = repo.replay(vec![commit("x", vec![file])], || ());
+        assert_eq!((r.created.len(), r.failure.unwrap().error), (0, format!("config: {LEFT_OUT}")));
+        assert_eq!(
+            (repo.read("config").as_deref(), repo.git(&["ls-files", "-v"]).as_str()),
+            (Some("local"), "S config\n")
+        );
+    }
+}
+
+#[test]
+fn a_file_that_stopped_being_text_stops_the_commit_that_overwrites_it() {
+    let repo = Repo::base(&[("a", "0"), ("b", "0")]);
+    let r = repo.replay(
+        vec![commit("one", vec![put("a", "1")]), commit("two", vec![put("b", "2"), put("c", "2")])],
+        || {
+            fs::write(repo.root.join("b"), [0xff, 0xfe, 0xfd]).unwrap();
+        },
+    );
+    assert_eq!((r.created.len(), r.failure.unwrap().error), (1, format!("b: {CHANGED}")));
+    assert_eq!((fs::read(repo.root.join("b")).unwrap(), repo.read("c")), (vec![0xff, 0xfe, 0xfd], None));
+}
+
+#[test]
+fn an_empty_commit_git_refuses_leaves_the_index_alone() {
+    let (repo, _) = busy_repo();
+    repo.git(&["config", "commit.gpgsign", "true"]);
+    repo.git(&["config", "gpg.program", "no-such-signing-program"]);
+    let before = repo.state();
+    let r = repo.replay(vec![commit("empty", Vec::new())], || ());
+    assert!(r.failure.is_some(), "{r:?}");
+    assert_eq!(repo.state(), before);
+}
+
+/// The file system refuses the first file of the folder that replaces `file`.
+#[cfg(unix)]
+#[test]
+fn a_file_comes_back_when_the_folder_in_its_place_cannot_be_filled() {
+    let repo = Repo::base(&[("file", "0")]);
+    let before = repo.state();
+    let inside = format!("file/sub/{}", "x".repeat(300));
+    let r = repo.replay(vec![commit("x", vec![del("file"), put(&inside, "1")])], || ());
+    assert_eq!(r.failure.unwrap().not_restored, Vec::<String>::new());
+    assert_eq!(repo.state(), before);
 }
 
 /// The signing program is the other program here: it runs after the files are written, and fails the commit.

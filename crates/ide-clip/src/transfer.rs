@@ -1465,7 +1465,7 @@ fn revalidate_repo_freshness(root: &Path, prev: &RepoFreshness, opts: &RunOption
     Ok(())
 }
 
-fn revalidate_destination_repo_freshness(
+pub(crate) fn revalidate_destination_repo_freshness(
     root: &Path,
     prev: &RepoFreshness,
     opts: &RunOptions,
@@ -3927,7 +3927,7 @@ impl CommitReplayPreview {
         };
         self.revalidate_with(opts)?; // under the heavy lock, right before the first write
         cancelled_err(opts, "replay-apply")?;
-        Ok(session.run(&git, &self.payload, &self.freshness, after_commit))
+        Ok(session.run(&git, &self.payload, &self.replay, &self.freshness, after_commit))
     }
 
     /// Refuses when HEAD, the branch ref, the index, recorded bytes, absence,

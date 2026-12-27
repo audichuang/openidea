@@ -183,8 +183,8 @@ export function errorLineText(line: string): string {
         return tx("Another program changed it after the preview, so it was left as it is");
       case "Git has no user name and email to commit with":
         return tx("Git has no user name and email to commit with");
-      case "Outside the sparse checkout of this repository":
-        return tx("Outside the sparse checkout of this repository");
+      case "Outside the sparse checkout of this repository, or marked skip-worktree":
+        return tx("Outside the sparse checkout of this repository, or marked skip-worktree");
       case "Could not be put back after the failed commit":
         return tx("Could not be put back after the failed commit");
       case "Its staged state could not be put back after the failed commit":

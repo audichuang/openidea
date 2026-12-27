@@ -22,7 +22,9 @@ use crate::nontext::{self, NonTextError, NonTextHeader, NonTextSummary};
 use crate::paths::{escapes_all_roots, lands_in_git_dir, resolve_write_target};
 use crate::restore::CHANGED_SINCE_PREVIEW;
 use crate::settings::NonTextMode;
-use crate::transfer::{DestinationFreshnessSnapshot, capture_replay_file_freshness};
+use crate::transfer::{
+    DestinationFreshnessSnapshot, capture_replay_file_freshness, revalidate_destination_repo_freshness,
+};
 
 /// Replay replaces a symlink at the target instead of writing through it,
 /// so only the folder it lands in decides whether it is inside Git.
@@ -2231,12 +2233,13 @@ impl ReplaySession {
         Ok(Self { no_hooks, scope: scope.to_path_buf(), _guards })
     }
 
-    /// Replays every commit; never polls cancellation. `preview` is what the destination held, checked by the
-    /// caller under the lock; `after_commit` sees each new commit before the next one starts.
+    /// Replays every commit; never polls cancellation. `plan` and `preview` are what the user was shown, checked
+    /// by the caller under the lock; `after_commit` sees each new commit before the next one starts.
     pub(crate) fn run(
         &self,
         git: &Git,
         payload: &CommitsPayload,
+        plan: &CommitReplayPlan,
         preview: &DestinationFreshnessSnapshot,
         after_commit: &mut dyn FnMut(&str),
     ) -> ReplayResult {
@@ -2256,13 +2259,14 @@ impl ReplaySession {
             Ok(expected) => expected,
             Err(e) => return Self::refused(payload, e.to_string()),
         };
-        if let Some((index, error)) = cannot_commit(git, payload, expected.git_dirs.as_ref()) {
+        if let Some((index, error)) = cannot_commit(git, plan, expected.git_dirs.as_ref()) {
             result.failure = Some(failure(index, error.into()));
             return result;
         }
         let mut written = HashSet::new();
         for (index, commit) in payload.commits.iter().enumerate() {
-            match replay_commit(git, &self.scope, commit, &self.no_hooks.config, &mut written, &mut expected) {
+            let shown = &plan.commits[index];
+            match replay_commit(git, &self.scope, commit, shown, &self.no_hooks.config, &mut written, &mut expected) {
                 Ok(ReplayOutcome::Created(sha)) => {
                     after_commit(&sha);
                     result.created.push(sha);
@@ -2282,36 +2286,48 @@ impl ReplaySession {
 
 /// What every commit of the batch would fail on, found before anything is written: the first commit
 /// concerned and why.
-fn cannot_commit(
-    git: &Git,
-    payload: &CommitsPayload,
-    git_dirs: Option<&(PathBuf, PathBuf)>,
-) -> Option<(usize, String)> {
+fn cannot_commit(git: &Git, plan: &CommitReplayPlan, git_dirs: Option<&(PathBuf, PathBuf)>) -> Option<(usize, String)> {
     match git.run(&["var", "GIT_COMMITTER_IDENT"]) {
         Ok(_) => {}
         Err(GitError::Failed { .. }) => return Some((0, "Git has no user name and email to commit with".into())),
         Err(e) => return Some((0, e.to_string())),
     }
-    if git_dirs.is_some_and(|(own, _)| !own.join("info/sparse-checkout").exists()) {
-        return None;
-    }
-    // Exits 1 when it is not set.
-    if !git.run(&["config", "--type=bool", "--get", "core.sparseCheckout"]).is_ok_and(|v| v.starts_with(b"true")) {
-        return None;
-    }
-    let writes = |c: &CommitRecord| -> Vec<String> {
-        c.files.iter().filter(|f| f.content.is_some() || f.non_text.is_some()).map(|f| f.path.clone()).collect()
+    // Git adds no change to a skip-worktree path, and leaves out its removal without a word.
+    let listed = match git.run(&["ls-files", "-t", "-z"]) {
+        Ok(listed) => listed,
+        Err(e) => return Some((0, e.to_string())),
     };
-    let mut paths = payload.commits.iter().flat_map(writes).collect::<Vec<_>>().join("\0");
-    paths.push('\0');
-    let mut cmd = git.command();
-    cmd.args(["sparse-checkout", "check-rules", "-z"]);
-    // Git before 2.41 has no check-rules: there `git add` refuses the path and the commit is undone.
-    let out = git.exec(cmd, "sparse-checkout check-rules", Some(paths.as_bytes()), &RunOptions::default()).ok()?;
-    let inside: HashSet<&[u8]> = out.stdout.split(|&b| b == 0).collect();
-    payload.commits.iter().enumerate().find_map(|(i, c)| {
-        let outside = writes(c).into_iter().find(|p| !inside.contains(p.as_bytes()))?;
-        Some((i, format!("{outside}: Outside the sparse checkout of this repository")))
+    let left_out: HashSet<&[u8]> = listed.split(|&b| b == 0).filter_map(|r| r.strip_prefix(b"S ")).collect();
+    let rows = || {
+        let files = plan.commits.iter().enumerate().flat_map(|(i, c)| c.files.iter().map(move |f| (i, f)));
+        files.filter(|(_, f)| f.action != ReplayAction::Skip)
+    };
+    // New paths are in no index. Git before 2.41 has no check-rules: there `git add` refuses the path and the
+    // commit is undone.
+    let sparse =
+        || git.run(&["config", "--type=bool", "--get", "core.sparseCheckout"]).is_ok_and(|v| v.starts_with(b"true"));
+    let mut inside = None;
+    if git_dirs.is_none_or(|(own, _)| own.join("info/sparse-checkout").exists()) && sparse() {
+        let mut paths = Vec::new();
+        for (_, f) in rows().filter(|(_, f)| f.action == ReplayAction::Write) {
+            paths.extend_from_slice(f.path.as_bytes());
+            paths.push(0);
+        }
+        let mut cmd = git.command();
+        cmd.args(["sparse-checkout", "check-rules", "-z"]);
+        inside = git.exec(cmd, "sparse-checkout check-rules", Some(&paths), &RunOptions::default()).ok();
+    }
+    let inside: Option<HashSet<&[u8]>> = inside.as_ref().map(|out| out.stdout.split(|&b| b == 0).collect());
+    rows().find_map(|(i, f)| {
+        let outside = |p: &&String| left_out.contains(p.as_bytes());
+        let new_outside =
+            f.action == ReplayAction::Write && inside.as_ref().is_some_and(|s| !s.contains(f.path.as_bytes()));
+        let path = if new_outside {
+            &f.path
+        } else {
+            [Some(&f.path), f.old_path.as_ref()].into_iter().flatten().find(outside)?
+        };
+        Some((i, format!("{path}: Outside the sparse checkout of this repository, or marked skip-worktree")))
     })
 }
 
@@ -2354,6 +2370,11 @@ impl Expected {
             None => git.empty_tree_with(&RunOptions::default())?,
         };
         let staged = staged_changes(git, &tree, &[])?;
+        // Checking the preview of a large batch takes seconds: this read must still be the previewed index.
+        for state in preview.roots.values() {
+            revalidate_destination_repo_freshness(git.root(), state, &RunOptions::default())
+                .map_err(|e| GitError::Malformed(e.to_string()))?;
+        }
         Ok(Self { fold_case, disk, staged, committed: HashSet::new(), head, tree, git_dirs })
     }
 
@@ -2454,7 +2475,7 @@ impl Undo<'_> {
         }
         let dir = self.aside.as_ref().expect("just created").path();
         let kept = dir.join(format!(".{}.openidea-tmp-old", self.moved.len()));
-        fs::rename(abs, &kept).map_err(|e| format!("{rel}: {e}"))?;
+        move_file(abs, &kept).map_err(|e| format!("{rel}: {e}"))?;
         self.moved.push((abs.to_path_buf(), rel.to_string(), kept.clone()));
         if content_hash(&kept)? == was { Ok(()) } else { changed() }
     }
@@ -2465,10 +2486,16 @@ impl Undo<'_> {
             // The write replaces the entry: a symlink or a hard link here is
             // itself moved away, never written through.
             refused = self.take_aside(expected, abs, rel).err();
-            if refused.is_some() { Ok(false) } else { land_new(&tmp, abs) }
+            if refused.is_some() { Ok(false) } else { land_new(tmp, abs) }
         })
-        .map_err(|e| format!("{rel}: {e}"))?;
-        if !landed {
+        .map_err(|e| format!("{rel}: {e}"));
+        if !matches!(landed, Ok(true)) {
+            // The folders made for it may be in the way of the file they replace.
+            if let Some((replaced, ..)) = self.moved.iter().find(|(old, ..)| old != abs && abs.starts_with(old)) {
+                prune_empty_parents(replaced.parent().unwrap_or(self.root), abs);
+            }
+        }
+        if !landed? {
             return Err(refused.unwrap_or_else(|| format!("{rel}: {CHANGED_SINCE_PREVIEW}")));
         }
         let hash: [u8; 32] = Sha256::digest(bytes).into();
@@ -2481,6 +2508,10 @@ impl Undo<'_> {
     /// meanwhile stays, and the earlier version it is in the way of is kept.
     fn undo(self, git: &Git, no_hooks: &str, tree: &str, touched: &[&str]) -> Vec<String> {
         let mut lost = Vec::new();
+        // First, as another program can stage again from now on.
+        if self.index_changes && restore_index(git, no_hooks, tree, touched, self.staged).is_err() {
+            lost.extend(touched.iter().map(|rel| format!("{rel}: {INDEX_NOT_RESTORED}")));
+        }
         for (abs, rel, hash) in self.wrote.iter().rev() {
             let gone = match content_hash(abs) {
                 Ok(None) => true,
@@ -2494,7 +2525,7 @@ impl Undo<'_> {
         let mut keep = false;
         for (abs, rel, kept) in self.moved.iter().rev() {
             let _ = abs.parent().map(fs::create_dir_all);
-            if fs::symlink_metadata(abs).is_ok() || fs::rename(kept, abs).is_err() {
+            if fs::symlink_metadata(abs).is_ok() || move_file(kept, abs).is_err() {
                 lost.push(format!("{rel} ({}): {NOT_RESTORED}", kept.display()));
                 keep = true;
             }
@@ -2502,10 +2533,20 @@ impl Undo<'_> {
         if let Some(mut dir) = self.aside {
             dir.disable_cleanup(keep);
         }
-        if self.index_changes && restore_index(git, no_hooks, tree, touched, self.staged).is_err() {
-            lost.extend(touched.iter().map(|rel| format!("{rel}: {INDEX_NOT_RESTORED}")));
-        }
         lost
+    }
+}
+
+/// A rename that also works when a folder of the worktree is another volume (a mounted `assets`, say).
+fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::rename(from, to) {
+        // `copy` would follow a symlink.
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices && !is_symlink(from) => {
+            fs::copy(from, to).and_then(|_| fs::remove_file(from)).inspect_err(|_| {
+                let _ = fs::remove_file(to);
+            })
+        }
+        moved => moved,
     }
 }
 
@@ -2524,6 +2565,9 @@ fn restore_index(
     paths: &[&str],
     saved: Option<Vec<u8>>,
 ) -> Result<(), GitError> {
+    if paths.is_empty() {
+        return Ok(()); // An empty commit. Without a pathspec Git would list the whole index.
+    }
     let saved = match saved {
         Some(saved) => saved,
         None => {
@@ -2556,9 +2600,10 @@ fn content_hash(path: &Path) -> Result<Option<[u8; 32]>, String> {
 }
 
 #[cfg(test)]
-fn preview_state(git: &Git, payload: &CommitsPayload) -> DestinationFreshnessSnapshot {
+fn preview_state(git: &Git, payload: &CommitsPayload) -> (CommitReplayPlan, DestinationFreshnessSnapshot) {
     let plan = plan_commit_replay(git, payload);
-    crate::transfer::capture_replay_freshness(git.root(), &plan, &RunOptions::default()).unwrap()
+    let state = crate::transfer::capture_replay_freshness(git.root(), &plan, &RunOptions::default()).unwrap();
+    (plan, state)
 }
 
 #[cfg(test)]
@@ -2568,7 +2613,10 @@ pub(crate) fn replay(git: &Git, payload: &CommitsPayload) -> ReplayResult {
         Err(e) => return ReplaySession::refused(payload, e.to_string()),
     };
     match ReplaySession::begin_in(git.root(), payload, vec![guard]) {
-        Ok(session) => session.run(git, payload, &preview_state(git, payload), &mut |_| {}),
+        Ok(session) => {
+            let (plan, state) = preview_state(git, payload);
+            session.run(git, payload, &plan, &state, &mut |_| {})
+        }
         Err(refused) => *refused,
     }
 }
@@ -2634,6 +2682,7 @@ fn prepare_commit(
     git: &Git,
     scope: &Path,
     commit: &CommitRecord,
+    shown: &CommitPlan,
     written: &HashSet<PathBuf>,
 ) -> Result<Result<PreparedCommit, ReplaySkipReason>, ReplayCommitError> {
     let root = git.root();
@@ -2654,6 +2703,12 @@ fn prepare_commit(
             conflict_path: Some(plan.files[i].path.clone()),
             not_restored: Vec::new(),
         });
+    }
+    // A row the user was shown as replayed must not drop out: the commit would miss it without a word.
+    let dropped =
+        |(now, shown): &(&FilePlan, &FilePlan)| now.action == ReplayAction::Skip && shown.action != ReplayAction::Skip;
+    if let Some((now, _)) = plan.files.iter().zip(&shown.files).find(dropped) {
+        return Err(format!("{}: {CHANGED_SINCE_PREVIEW}", now.path).into());
     }
     // Every file change refused or skipped (the non-UTF-8 overwrite guard, an unsafe path, a corrupt or
     // uncopied file): nothing of the commit applies, so no empty commit is made. A commit that had no file
@@ -2704,11 +2759,12 @@ fn replay_commit(
     git: &Git,
     scope: &Path,
     commit: &CommitRecord,
+    shown: &CommitPlan,
     no_hooks: &str,
     written: &mut HashSet<PathBuf>,
     expected: &mut Expected,
 ) -> Result<ReplayOutcome, ReplayCommitError> {
-    let (plan, bytes) = match prepare_commit(git, scope, commit, written)? {
+    let (plan, bytes) = match prepare_commit(git, scope, commit, shown, written)? {
         Ok(prepared) => prepared,
         Err(reason) => return Ok(ReplayOutcome::NotCreated(reason)),
     };
@@ -2876,7 +2932,9 @@ fn write_and_commit(
 
 /// Whether HEAD moved from `before` to a commit with this message.
 fn commit_exists(git: &Git, before: Option<&str>, commit: &CommitRecord) -> bool {
-    let head = git.run(&["log", "-1", "--no-show-signature", "--format=%P%x00%B", "HEAD"]).unwrap_or_default();
+    let head = git
+        .run(&["log", "-1", "--no-show-signature", "--encoding=UTF-8", "--format=%P%x00%B", "HEAD"])
+        .unwrap_or_default();
     let head = String::from_utf8_lossy(&head);
     head.split_once('\0').is_some_and(|(parent, message)| {
         parent == before.unwrap_or("") && message.trim_end() == commit.message.trim_end()
@@ -2942,6 +3000,60 @@ mod tests {
     thread_local! {
         pub(super) static FORCE_FOLD_CASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         pub(super) static CASE_ALIAS_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// `/dev/shm` is a volume of its own on Linux.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_moves_between_volumes() {
+        let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir_in("/dev/shm").unwrap());
+        let (from, to) = (here.path().join("a"), there.path().join("b"));
+        fs::write(&from, "x").unwrap();
+        assert_eq!(fs::rename(&from, &to).unwrap_err().kind(), io::ErrorKind::CrossesDevices);
+        move_file(&from, &to).unwrap();
+        assert_eq!((from.exists(), fs::read_to_string(&to).unwrap().as_str()), (false, "x"));
+    }
+
+    #[test]
+    fn what_was_staged_while_the_preview_was_checked_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let run = |args: &[&str]| {
+            assert!(std::process::Command::new("git").args(args).current_dir(&root).status().unwrap().success());
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "Local"]);
+        run(&["config", "user.email", "local@example.com"]);
+        fs::write(root.join("b"), "0").unwrap();
+        run(&["add", "b"]);
+        run(&["commit", "-q", "-m", "base"]);
+        let git = Git::open(&root).unwrap();
+        let file = CommitFile {
+            path: "b".into(),
+            old_path: None,
+            change: FileChange::Modified,
+            content: Some("1".into()),
+            not_copied: None,
+            non_text: None,
+        };
+        let payload = CommitsPayload {
+            commits: vec![CommitRecord {
+                message: "x\n".into(),
+                author_name: "A".into(),
+                author_email: "a@example.com".into(),
+                author_date: "2026-01-02T03:04:05+00:00".into(),
+                files: vec![file],
+            }],
+        };
+        let (plan, preview) = preview_state(&git, &payload);
+        // Only the index changes: the worktree still holds what the preview showed.
+        fs::write(root.join("b"), "staged by another program").unwrap();
+        run(&["add", "b"]);
+        fs::write(root.join("b"), "0").unwrap();
+        let guard = ReplaySession::lock(&git, &RunOptions::default()).unwrap();
+        let session = ReplaySession::begin_in(&root, &payload, vec![guard]).unwrap_or_else(|_| panic!("refused"));
+        let result = session.run(&git, &payload, &plan, &preview, &mut |_| {});
+        assert!(result.created.is_empty() && result.failure.is_some(), "{result:?}");
     }
 
     #[test]
@@ -4877,7 +4989,8 @@ mod tests {
         let session = ReplaySession::begin_in(&spelled, &payload, vec![guard])
             .map_err(|refused| refused.failure.as_ref().map(|f| f.error.clone()).unwrap_or_default())
             .unwrap();
-        let result = session.run(&git, &payload, &preview_state(&git, &payload), &mut |_| {});
+        let (plan, state) = preview_state(&git, &payload);
+        let result = session.run(&git, &payload, &plan, &state, &mut |_| {});
         assert_eq!(result.failure, None);
         assert!(!repo.path().join("parent/sub/last.txt").exists());
         assert!(repo.path().join("parent/sub").is_dir(), "the opened folder survives its last file");

@@ -5199,7 +5199,7 @@
   "Could not apply the change": "无法应用该更改",
   "Another program changed it after the preview, so it was left as it is": "预览后被其他程序更改，因此保持原样",
   "Git has no user name and email to commit with": "Git 没有可用于提交的用户名和邮箱",
-  "Outside the sparse checkout of this repository": "不在此仓库的稀疏检出范围内",
+  "Outside the sparse checkout of this repository, or marked skip-worktree": "不在此仓库的稀疏检出范围内，或已标记为 skip-worktree",
   "Could not be put back after the failed commit": "提交失败后无法恢复原状",
   "Its staged state could not be put back after the failed commit": "提交失败后无法恢复其暂存状态",
   "Include is not available: the header format matches the placeholder or Base64 lines even when escaped, so they would be read as file headers.": "无法包含：即使转义，文件头格式仍会匹配占位行或 Base64 行，这些行会被当成文件头。",

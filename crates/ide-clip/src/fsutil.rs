@@ -186,7 +186,7 @@ pub(crate) fn replace_file_if(path: &Path, content: &[u8], unchanged: impl FnOnc
 
 /// [`write_bytes_file`] for a path that must be free. `false`: something is there, and it was left alone.
 pub(crate) fn create_file(path: &Path, content: &[u8]) -> io::Result<bool> {
-    write_landing(path, content, &mut |_| {}, |tmp| land_new(&tmp, path))
+    write_landing(path, content, &mut |_| {}, |tmp| land_new(tmp, path))
 }
 
 fn replace_with(mut tmp: tempfile::TempPath, path: &Path) -> io::Result<bool> {
@@ -198,19 +198,22 @@ fn replace_with(mut tmp: tempfile::TempPath, path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Gives `tmp`'s file the name `path` as well, or `false` when that name is taken. A hard link, because std
-/// has no rename that refuses to replace and this one call is atomic on every OS and handles Windows long
-/// paths. The caller drops `tmp`, which leaves one name.
-pub(crate) fn land_new(tmp: &Path, path: &Path) -> io::Result<bool> {
-    match fs::hard_link(tmp, path) {
+/// Moves `tmp` to `path`, or `false` when that name is taken: one atomic call that refuses to replace.
+pub(crate) fn land_new(tmp: tempfile::TempPath, path: &Path) -> io::Result<bool> {
+    #[cfg(unix)]
+    let landed = tmp.persist_noclobber(path).map_err(|e| (e.error, e.path));
+    // tempfile's call does not handle Windows long paths; a hard link does. Dropping `tmp` leaves one name.
+    #[cfg(not(unix))]
+    let landed = fs::hard_link(&tmp, path).map_err(|e| (e, tmp));
+    match landed {
         Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        // FAT, exFAT and some network drives have no hard links, each with its own error code.
-        Err(_) => copy_new(tmp, path),
+        Err((e, _)) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        // FAT, exFAT and some network drives can do neither, each with its own error code.
+        Err((_, tmp)) => copy_new(&tmp, path),
     }
 }
 
-/// [`land_new`] without hard links: an exclusive create, which every filesystem refuses for a taken name.
+/// [`land_new`] on such a drive: an exclusive create, which every filesystem refuses for a taken name.
 fn copy_new(tmp: &Path, path: &Path) -> io::Result<bool> {
     let mut to = match fs::OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => file,
@@ -363,7 +366,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.txt");
         let mut appear = |_: &Path| fs::write(&path, "external").unwrap();
-        assert!(!write_landing(&path, b"pasted", &mut appear, |tmp| land_new(&tmp, &path)).unwrap());
+        assert!(!write_landing(&path, b"pasted", &mut appear, |tmp| land_new(tmp, &path)).unwrap());
         assert_eq!(fs::read(&path).unwrap(), b"external");
 
         // A filesystem without hard links.
