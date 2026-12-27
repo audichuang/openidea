@@ -17,5 +17,6 @@ One file per user-facing feature: what it is, how a user reaches it, how to driv
 | ClipCode copy / paste performance (60k-file fixture)          | [clipcode-perf.md](clipcode-perf.md)                                 | bridge          |
 | ClipCode round trips (data comes back unchanged)              | [clipcode-roundtrip.md](clipcode-roundtrip.md)                       | script + bridge |
 | Copy Log and Diff (commits as text, merge-shapes fixture)     | [commit-text-copy.md](commit-text-copy.md)                           | bridge          |
+| Updating the installed release (before / after, user's data)  | [updater.md](updater.md)                                             | native          |
 
-Not mapped yet, so plan them from source: Git staging mode (`src/features/vcs/staging.ts`; what a rebase must keep is in `FORK.md`, Rebase conflicts) and the updater (`src-tauri/src/fork_updater.rs`; the fork endpoint is injected only by release builds, so endpoint checks need a candidate build).
+Not mapped yet, so plan them from source: Git staging mode (`src/features/vcs/staging.ts`; what a rebase must keep is in `FORK.md`, Rebase conflicts) and the updater's endpoint choice (`src-tauri/src/fork_updater.rs`; the fork endpoint is injected only by release builds, so endpoint checks need a candidate build).
