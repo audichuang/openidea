@@ -267,6 +267,90 @@ describe("Git Graph view", () => {
     expect(await screen.findByText("body b")).toBeTruthy();
   });
 
+  const selectedRows = () =>
+    screen.getAllByRole("row", { selected: true }).map((r) => r.dataset.entry!.replace(/0+$/, ""));
+
+  it("extends a Shift selection from the row still selected after a visit to the PR view", async () => {
+    render(<GitGraphEditor />);
+    await screen.findByText("subject a");
+    const visitPr = async () => {
+      fireEvent.click(screen.getByRole("tab", { name: "PR" }));
+      expect(screen.queryByRole("grid", { name: "Commits" })).toBeNull();
+      fireEvent.click(screen.getByRole("tab", { name: "Graph" }));
+      expect(await screen.findByRole("grid", { name: "Commits" })).toBeTruthy();
+    };
+    fireEvent.click(rowOf("subject a"));
+    await visitPr();
+    fireEvent.click(rowOf("initial import"), { shiftKey: true });
+    expect(selectedRows()).toEqual(["a", "b", "c"]);
+
+    // The range still starts at the row first clicked, not at its last one.
+    await visitPr();
+    fireEvent.click(rowOf("subject b"), { shiftKey: true });
+    expect(selectedRows()).toEqual(["a", "b"]);
+
+    // Chosen elsewhere (a parent link, a search match): the row shown selected is where Shift starts.
+    act(() => useGraphView.setState({ selection: { repo: REPO, ids: ["b".padEnd(40, "0")] } }));
+    fireEvent.keyDown(screen.getByRole("grid", { name: "Commits" }), { key: "ArrowDown", shiftKey: true });
+    expect(selectedRows()).toEqual(["b", "c"]);
+
+    // Upwards the range keeps growing too: the keys go on from its moving end, not its last row.
+    act(() => useGraphView.setState({ selection: { repo: REPO, ids: ["c".padEnd(40, "0")] } }));
+    const grid = screen.getByRole("grid", { name: "Commits" });
+    fireEvent.keyDown(grid, { key: "ArrowUp", shiftKey: true });
+    fireEvent.keyDown(grid, { key: "ArrowUp", shiftKey: true });
+    expect(selectedRows()).toEqual(["a", "b", "c"]);
+  });
+
+  it("moves the keys on from a row still selected when the last one reached was deselected or filtered out", async () => {
+    render(<GitGraphEditor />);
+    await screen.findByText("subject a");
+    const grid = screen.getByRole("grid", { name: "Commits" });
+    fireEvent.click(rowOf("subject b"));
+    fireEvent.click(rowOf("subject a"), { metaKey: true });
+    fireEvent.click(rowOf("subject a"), { metaKey: true });
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    expect(selectedRows()).toEqual(["c"]);
+
+    fireEvent.click(rowOf("subject b"), { shiftKey: true });
+    vcsLog.mockImplementation(() => ok([commit("d", ["a"]), commit("a", ["c"]), commit("c", [])]));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await screen.findByText("subject d");
+    fireEvent.keyDown(grid, { key: "ArrowUp", shiftKey: true });
+    expect(selectedRows()).toEqual(["a", "c"]);
+
+    // The range's last row is filtered out: the keys go on from the one still listed.
+    fireEvent.click(rowOf("subject d"));
+    fireEvent.click(rowOf("subject a"), { shiftKey: true });
+    vcsLog.mockImplementation(() => ok([commit("e", ["d"]), commit("d", ["c"]), commit("c", [])]));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await screen.findByText("subject e");
+    fireEvent.keyDown(grid, { key: "ArrowDown", shiftKey: true });
+    expect(selectedRows()).toEqual(["d", "c"]);
+  });
+
+  it("does not start a Shift selection at a deselected row", async () => {
+    render(<GitGraphEditor />);
+    await screen.findByText("subject a");
+    fireEvent.click(rowOf("initial import"));
+    fireEvent.click(rowOf("initial import"), { metaKey: true });
+    fireEvent.click(rowOf("subject a"), { shiftKey: true });
+    expect(selectedRows()).toEqual(["a"]);
+  });
+
+  it("selects one row on Shift+click when a reload dropped the row the range would start at", async () => {
+    render(<GitGraphEditor />);
+    await screen.findByText("subject a");
+    fireEvent.click(rowOf("subject a"));
+    vcsLog.mockImplementation(() =>
+      ok([commit("d", ["b"], { refs: ["HEAD", "main"] }), commit("b", ["c"]), commit("c", [])]),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await screen.findByText("subject d");
+    fireEvent.click(rowOf("subject c"), { shiftKey: true });
+    expect(selectedRows()).toEqual(["c"]);
+  });
+
   it("re-renders neither the toolbar nor the graph cells when the selection changes", async () => {
     // The toolbar paints the repository swatch (shown with two roots) and every graph cell its lane colours on each render.
     state = { ...state, roots: [REPO, "/other"] };

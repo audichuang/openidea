@@ -1,10 +1,11 @@
 /**
  * Fork: the Git Graph toolbar keeps a usable Find field and every button on screen when the
- * editor is narrow (#80). Git is stubbed at the IPC layer.
+ * editor is narrow (#80), and the checked-out branch's label stays readable. Git is stubbed at the IPC layer.
  */
+import type { Page } from "@playwright/test";
 import { expect, stubDesktop, test } from "./fixtures";
 
-test("Git Graph toolbar keeps Find usable and its buttons visible when narrow", async ({ workbench: page }) => {
+async function openGitGraph(page: Page) {
   await stubDesktop(page);
   await page.evaluate(async () => {
     const root = "/dev/acme-api";
@@ -13,11 +14,11 @@ test("Git Graph toolbar keeps Find usable and its buttons visible when narrow", 
       id: id(i),
       shortId: id(i).slice(-8),
       parents: i + 1 < 5 ? [id(i + 1)] : [],
-      refs: i === 0 ? ["HEAD", "main"] : [],
+      refs: i === 0 ? ["HEAD", "main", "origin/main"] : [],
       author: "Author",
       email: "author@example.com",
       timeMs: 5 - i,
-      summary: `Commit ${i}`,
+      summary: `Commit ${i} with a subject longer than a narrow list has room for`,
       message: `Commit ${i}`,
     }));
     const h = window.__ipc.handlers;
@@ -41,9 +42,10 @@ test("Git Graph toolbar keeps Find usable and its buttons visible when narrow", 
     h.graph_stashes = () => [];
     h.graph_working_state = () => ({ staged: 0, unstaged: 0, untracked: 0, conflicted: 0, files: 0 });
     h.graph_bisect_state = () => ({ active: false, current: null, culprit: null, output: "" });
+    const heads = { [root]: { head: "main", headCommit: id(0) } };
     const storeModule = "/src/features/vcs/store.ts";
     const { useVcs } = await import(/* @vite-ignore */ storeModule);
-    useVcs.setState({ available: true, root, repo: root, roots: [root], branchesLoaded: true });
+    useVcs.setState({ available: true, root, repo: root, roots: [root], branchesLoaded: true, heads });
     const contextModule = "/src/platform/context.ts";
     const { setContext } = await import(/* @vite-ignore */ contextModule);
     setContext("vcsAvailable", true);
@@ -51,6 +53,10 @@ test("Git Graph toolbar keeps Find usable and its buttons visible when narrow", 
     const { executeAction } = await import(/* @vite-ignore */ actionsModule);
     await executeAction("gitGraph.open");
   });
+}
+
+test("Git Graph toolbar keeps Find usable and its buttons visible when narrow", async ({ workbench: page }) => {
+  await openGitGraph(page);
   const toolbar = page.getByRole("toolbar", { name: "Git Graph", exact: true });
   const find = toolbar.getByRole("textbox", { name: "Find commit", exact: true });
   await expect(find).toBeVisible();
@@ -80,4 +86,22 @@ test("Git Graph toolbar keeps Find usable and its buttons visible when narrow", 
     const wrapped = (await toolbar.boundingBox())!.height > oneRow;
     if (wrapped) expect(search, `wrapped at ${width}px`).toBeLessThan(260);
   }
+});
+
+test("Git Graph names the checked-out branch in a narrow list", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 864, height: 600 });
+  await openGitGraph(page);
+  const main = page.getByRole("grid", { name: "Commits" }).getByRole("button", { name: "main", exact: true });
+  await expect(main).toBeVisible();
+  const readable = () =>
+    main.evaluate((el) => {
+      const text = el.querySelector("span")!;
+      // The name's own width: `scrollWidth` rounds, and a fraction of a pixel short already draws an ellipsis.
+      const name = document.createRange();
+      name.selectNodeContents(text);
+      const [label, column] = [el.getBoundingClientRect(), el.parentElement!.parentElement!.getBoundingClientRect()];
+      const whole = name.getBoundingClientRect().width <= text.getBoundingClientRect().width;
+      return whole && label.left >= column.left && label.right <= column.right;
+    });
+  await expect.poll(readable).toBe(true);
 });

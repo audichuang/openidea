@@ -46,9 +46,15 @@ const useSelection = (repo: string) => useGraphView((s) => (s.selection.repo ===
 
 function GraphList(p: Omit<CommitListProps, "selected" | "onSelect">) {
   const selected = useSelection(p.repo);
+  const anchor = useGraphView((s) => (s.selection.repo === p.repo ? s.selection.anchor : undefined)) ?? selected.at(-1);
+  const lead = useGraphView((s) => (s.selection.repo === p.repo ? s.selection.lead : undefined));
   const { repo } = p;
-  const onSelect = useCallback((ids: string[]) => useGraphView.setState({ selection: { repo, ids } }), [repo]);
-  return <CommitList {...p} selected={selected} onSelect={onSelect} />;
+  const onSelect = useCallback(
+    (ids: string[], anchor?: string, lead?: string) =>
+      useGraphView.setState({ selection: { repo, ids, anchor, lead } }),
+    [repo],
+  );
+  return <CommitList {...p} selected={selected} anchor={anchor} lead={lead} onSelect={onSelect} />;
 }
 
 function GraphBottomPane(p: {

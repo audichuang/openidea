@@ -208,14 +208,28 @@
   opacity: 0.25;
 }
 
-/* reference pills */
+/* reference pills: laid out beside the subject. Without room the subject gives way first, then the other labels
+   down to their icon, then the checked-out branch, which comes first. The factors are far apart so that a later one
+   does not lose the fraction of a pixel that already draws an ellipsis. */
 .refs {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
+  display: contents;
+}
+.refs .ref {
+  flex-shrink: 1000000;
+  min-width: 29px;
+}
+.refs .refCurrent {
+  order: -1;
+  /* `width` only caps the automatic minimum: a name shorter than it is never cut. */
+  flex: 0 1 max-content;
+  width: max(50%, 66px);
+  min-width: auto;
+}
+.refs ~ .subject {
+  flex: 0 1000000000000 max-content;
+  width: min(10ch, 30%);
+  min-width: auto;
+  overflow: clip;
 }
 .ref {
   display: inline-flex;

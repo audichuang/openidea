@@ -55,7 +55,12 @@ export interface CommitListProps {
   loading: boolean;
   loadMore: () => void;
   selected: string[];
-  onSelect: (ids: string[]) => void;
+  /** The id a Shift selection extends from. */
+  anchor?: string;
+  /** The id the selection was last moved to, where the arrow keys go on from (absent: the last of `selected`). */
+  lead?: string;
+  /** Without `anchor` and `lead` both are the last of `ids`. */
+  onSelect: (ids: string[], anchor?: string, lead?: string) => void;
   head: { head: string | null; headCommit: string | null } | null;
   branches: Branch[];
   remotes: Remote[];
@@ -83,12 +88,23 @@ interface RowActions {
 const pendingTarget = (row: GraphLaneRow | undefined, loaded: number) =>
   row?.down.some((s) => s.arrow && s.targetRow !== undefined && s.targetRow >= loaded) ? loaded : undefined;
 
+/** Selects from the anchor's row to row `i`; false when the list no longer has the anchor. */
+function selectRange(p: CommitListProps, indexOf: ReadonlyMap<string, number>, i: number): boolean {
+  const from = p.anchor === undefined ? undefined : indexOf.get(p.anchor);
+  if (p.anchor === undefined || from === undefined) return false;
+  p.onSelect(
+    p.entries.slice(Math.min(from, i), Math.max(from, i) + 1).map((x) => x.id),
+    p.anchor,
+    p.entries[i]!.id,
+  );
+  return true;
+}
+
 export function CommitList(p: CommitListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const listId = useId();
   const [hoverColor, setHoverColor] = useState<number | null>(null);
   const [dropRow, setDropRow] = useState<string | null>(null);
-  const anchor = useRef<number>(-1);
   const virtualizer = useVirtualizer({
     count: p.entries.length + (p.done ? 0 : 1),
     getScrollElement: () => scrollRef.current,
@@ -104,13 +120,18 @@ export function CommitList(p: CommitListProps) {
   const indexOf = useMemo(() => new Map(p.entries.map((e, i) => [e.id, i])), [p.entries]);
   const selectedSet = useMemo(() => new Set(p.selected), [p.selected]);
   const matchSet = useMemo(() => new Set(p.matches), [p.matches]);
+  // The moving end while it is still selected and listed: a filter can hide it, a ⌘-click deselect it.
+  const lead =
+    p.lead && selectedSet.has(p.lead) && indexOf.has(p.lead)
+      ? p.lead
+      : (p.selected.findLast((id) => indexOf.has(id)) ?? p.selected.at(-1));
   // Reveal a selection once, when it is set or the list is replaced; a page append or refresh must not
   // scroll back to it. A selection whose row has not loaded yet is revealed when the row appears.
   const revealed = useRef<{ selected: string[]; generation: number } | null>(null);
   useEffect(() => {
     const done = revealed.current;
     if (done && done.selected === p.selected && done.generation === p.generation) return;
-    const id = p.selected[p.selected.length - 1];
+    const id = lead;
     const i = id ? indexOf.get(id) : undefined;
     if (id && i === undefined) return;
     revealed.current = { selected: p.selected, generation: p.generation };
@@ -152,30 +173,23 @@ export function CommitList(p: CommitListProps) {
   const actions = useMemo<RowActions>(
     () => ({
       click: (e, i) => {
-        const { p, selectedSet } = latest.current;
+        const { p, selectedSet, indexOf } = latest.current;
         const entry = p.entries[i]!;
-        if (e.shiftKey && anchor.current >= 0) {
-          const [a, b] = [Math.min(anchor.current, i), Math.max(anchor.current, i)];
-          p.onSelect(p.entries.slice(a, b + 1).map((x) => x.id));
-          return;
-        }
+        if (e.shiftKey && selectRange(p, indexOf, i)) return;
         if (e.metaKey || e.ctrlKey) {
-          anchor.current = i;
-          p.onSelect(selectedSet.has(entry.id) ? p.selected.filter((x) => x !== entry.id) : [...p.selected, entry.id]);
+          // A deselected row is no longer where a range starts.
+          if (selectedSet.has(entry.id)) p.onSelect(p.selected.filter((x) => x !== entry.id));
+          else p.onSelect([...p.selected, entry.id], entry.id, entry.id);
           return;
         }
-        anchor.current = i;
-        p.onSelect([entry.id]);
+        p.onSelect([entry.id], entry.id, entry.id);
       },
       menu: async (e, i) => {
         e.preventDefault();
         const { p, selectedSet, indexOf } = latest.current;
         const point = { x: e.clientX, y: e.clientY };
         const entry = p.entries[i]!;
-        if (!selectedSet.has(entry.id)) {
-          anchor.current = i;
-          p.onSelect([entry.id]);
-        }
+        if (!selectedSet.has(entry.id)) p.onSelect([entry.id], entry.id, entry.id);
         const bridge = gitGraphBridge();
         if (!bridge) return;
         let items: MenuItem[];
@@ -243,8 +257,7 @@ export function CommitList(p: CommitListProps) {
         const { p } = latest.current;
         const entry = p.entries[targetRow];
         if (!entry) return;
-        anchor.current = targetRow;
-        p.onSelect([entry.id]);
+        p.onSelect([entry.id], entry.id, entry.id);
         // The clicked arrow may scroll out and unmount: keep the keys on the list.
         scrollRef.current?.focus({ preventScroll: true });
       },
@@ -257,7 +270,7 @@ export function CommitList(p: CommitListProps) {
 
   const keyDown = (e: KeyboardEvent) => {
     if (!p.entries.length) return;
-    const cur = indexOf.get(p.selected[p.selected.length - 1] ?? "") ?? -1;
+    const cur = indexOf.get(lead ?? "") ?? -1;
     let next = cur;
     if (e.key === "ArrowDown") next = Math.min(p.entries.length - 1, cur + 1);
     else if (e.key === "ArrowUp") next = Math.max(0, cur - 1);
@@ -266,13 +279,7 @@ export function CommitList(p: CommitListProps) {
     else return;
     e.preventDefault();
     const entry = p.entries[next]!;
-    if (e.shiftKey && anchor.current >= 0) {
-      const [a, b] = [Math.min(anchor.current, next), Math.max(anchor.current, next)];
-      p.onSelect(p.entries.slice(a, b + 1).map((x) => x.id));
-    } else {
-      anchor.current = next;
-      p.onSelect([entry.id]);
-    }
+    if (!e.shiftKey || !selectRange(p, indexOf, next)) p.onSelect([entry.id], entry.id, entry.id);
   };
   // The branch line under the pointer stays bright and every other line dims, showing where a branch runs.
   const hover = (e: ReactMouseEvent) => {

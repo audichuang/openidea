@@ -175,7 +175,7 @@ describe("Git Graph arrows", () => {
     hit.focus();
     fireEvent.click(hit);
     expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect).toHaveBeenCalledWith([entries[150]!.id]);
+    expect(onSelect).toHaveBeenCalledWith([entries[150]!.id], entries[150]!.id, entries[150]!.id);
     // Focus moves to the list, so the arrow keys keep working once the arrow's row scrolls away.
     expect(document.activeElement?.getAttribute("role")).toBe("grid");
   });
@@ -186,7 +186,7 @@ describe("Git Graph arrows", () => {
     mount({ rows: arrowRows(N), onSelect });
     fireEvent.click(arrowIn(150)!);
     expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect).toHaveBeenLastCalledWith([entries[2]!.id]);
+    expect(onSelect).toHaveBeenLastCalledWith([entries[2]!.id], entries[2]!.id, entries[2]!.id);
     fireEvent.keyDown(arrowIn(150)!, { key: "Enter" });
     expect(onSelect).toHaveBeenCalledTimes(2);
   });
@@ -204,11 +204,11 @@ describe("Git Graph arrows", () => {
     expect(arrowIn(5)).toBeNull();
     // A click on the row still selects that row.
     fireEvent.click(rowOf(5));
-    expect(onSelect).toHaveBeenLastCalledWith([entries[5]!.id]);
+    expect(onSelect).toHaveBeenLastCalledWith([entries[5]!.id], entries[5]!.id, entries[5]!.id);
     // The page holding the target arrives; row 5's segments are the same objects.
     list.rerender({ entries: [...entries, ...extra], rows: [...rowsNow, ...arrowRows(N + 1).slice(N)] });
     fireEvent.click(arrowIn(5)!);
-    expect(onSelect).toHaveBeenLastCalledWith([extra[0]!.id]);
+    expect(onSelect).toHaveBeenLastCalledWith([extra[0]!.id], extra[0]!.id, extra[0]!.id);
   });
 });
 

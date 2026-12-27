@@ -8,8 +8,11 @@ export interface GraphViewState {
   /** Branches shown, per repository root (another repository has other branches); absent: every branch. */
   branchFilter: Record<string, string[]>;
   showRemotes: boolean;
-  /** Selected commit ids and the repository they belong to. */
-  selection: { repo: string | null; ids: string[] };
+  /**
+   * Selected commit ids and the repository they belong to. A Shift range runs from `anchor` to `lead`;
+   * absent (selected outside the list): the last of `ids`.
+   */
+  selection: { repo: string | null; ids: string[]; anchor?: string; lead?: string };
   query: string;
   matchIndex: number;
   /** The bottom pane's tab. */
