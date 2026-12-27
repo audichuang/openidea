@@ -84,11 +84,12 @@ test("the Center group is centred in the main toolbar", async ({ workbench: page
         ...settings,
         appearance: {
           ...settings?.appearance,
+          // fork: the Git Graph title item would widen the right group; hidden, the bar is upstream's.
           mainToolbar: {
             left: [],
             center: ["project"],
             right: ["action:navigate.searchEverywhere"],
-            hidden: ["agents.newTask"],
+            hidden: ["agents.newTask", "gitGraph.open"],
           },
         },
       },

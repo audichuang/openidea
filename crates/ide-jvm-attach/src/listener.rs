@@ -278,6 +278,14 @@ mod tests {
         std::fs::copy(sleep, &java).unwrap();
         std::fs::write(jdk.path().join("release"), release).unwrap();
         let child = ChildGuard(Command::new(&java).arg("30").spawn().expect("spawn java"));
+        // `spawn` can return while the child still runs this test's image (seen on loaded CI
+        // runners), so `/proc/<pid>/exe` is not `java` yet.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !crate::jvm::exe_path(child.0.id()).is_some_and(|exe| exe.ends_with("bin/java"))
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         (jdk, child)
     }
 
