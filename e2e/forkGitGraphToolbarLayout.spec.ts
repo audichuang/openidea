@@ -122,47 +122,51 @@ test("Git Graph lines join from row to row with a large UI font", async ({ workb
   expect(await offset()).toBe(0);
 });
 
-test.describe("columns", () => {
-  // Zoomed, the scrollbar is not a whole number of CSS pixels wide.
-  test.use({ deviceScaleFactor: 1.25 });
-
-  for (const tips of [0, 45])
-    test(`Git Graph gives up its last columns before the description (${tips || 1} lanes)`, async ({
-      workbench: page,
-    }) => {
-      await openGitGraph(page, tips);
-      const grid = page.getByRole("grid", { name: "Commits" });
-      await expect(grid.locator("[data-entry]").first()).toBeVisible();
-      const layout = () =>
-        grid.evaluate((el) => {
-          const columns = (row: Element) => {
-            const top = row.getBoundingClientRect();
-            return [...row.children]
-              .map((cell) => cell.getBoundingClientRect())
-              .filter((box) => (box.top + box.bottom) / 2 < top.bottom && box.width > 0)
-              .map((box) => [Math.round(box.left - top.left), Math.round(box.width)]);
-          };
-          const row = el.querySelector("[data-entry]")!;
-          return {
-            header: columns(el.parentElement!.querySelector('[role="row"]')!),
-            row: columns(row),
-            // 150px, or 60% of a list too narrow for that; the row's right padding is 8px.
-            description: Math.floor(Math.min(150, (row.getBoundingClientRect().width - 8) * 0.6)),
-            sideways: el.scrollWidth > el.clientWidth,
-          };
-        });
-      const counts = new Set<number>();
-      for (let width = 1600; width >= 600; width -= 10) {
-        await page.setViewportSize({ width, height: 600 });
-        const { header, row, description, sideways } = await layout();
-        expect(header, `header and rows at ${width}px`).toEqual(row);
-        expect(sideways, `sideways scrolling at ${width}px`).toBe(false);
-        expect(row[1]?.[1], `description at ${width}px`).toBeGreaterThanOrEqual(description);
-        counts.add(row.length);
-        expect(row.length, `columns only disappear as the list narrows, at ${width}px`).toBe(Math.min(...counts));
-      }
-      expect([...counts]).toEqual([5, 4, 3, 2]);
-      await page.setViewportSize({ width: 1600, height: 600 });
-      await expect.poll(async () => (await layout()).row.length).toBe(5);
-    });
-});
+for (const tips of [0, 45])
+  test(`Git Graph gives up its last columns before the description (${tips || 1} lanes)`, async ({
+    workbench: page,
+  }) => {
+    await openGitGraph(page, tips);
+    // Zooming the IDE changes the scrollbar's width in CSS pixels: the header must follow it.
+    await page.addStyleTag({ content: "::-webkit-scrollbar { width: 13px !important; }" });
+    const grid = page.getByRole("grid", { name: "Commits" });
+    await expect(grid.locator("[data-entry]").first()).toBeVisible();
+    const layout = () =>
+      grid.evaluate((el) => {
+        const columns = (row: Element) => {
+          const top = row.getBoundingClientRect();
+          return [...row.children]
+            .map((cell) => cell.getBoundingClientRect())
+            .filter((box) => (box.top + box.bottom) / 2 < top.bottom && box.width > 0)
+            .map((box) => [Math.round(box.left - top.left), Math.round(box.width)]);
+        };
+        const row = el.querySelector("[data-entry]")!;
+        return {
+          header: columns(el.parentElement!.querySelector('[role="row"]')!),
+          row: columns(row),
+          // 150px, or 60% of a list too narrow for that; the row's right padding is 8px.
+          description: Math.floor(Math.min(150, (row.getBoundingClientRect().width - 8) * 0.6)),
+          sideways: el.scrollWidth > el.clientWidth,
+        };
+      });
+    const counts = new Set<number>();
+    for (let width = 1600; width >= 600; width -= 10) {
+      await page.setViewportSize({ width, height: 600 });
+      const { header, row, description, sideways } = await layout();
+      expect(header, `header and rows at ${width}px`).toEqual(row);
+      expect(sideways, `sideways scrolling at ${width}px`).toBe(false);
+      expect(row[1]?.[1], `description at ${width}px`).toBeGreaterThanOrEqual(description);
+      counts.add(row.length);
+      expect(row.length, `columns only disappear as the list narrows, at ${width}px`).toBe(Math.min(...counts));
+    }
+    expect([...counts]).toEqual([5, 4, 3, 2]);
+    // The narrowest editor split.
+    await grid.evaluate((el) => (el.parentElement!.style.width = "120px"));
+    const split = await layout();
+    expect(split.header).toEqual(split.row);
+    expect(split.row).toHaveLength(2);
+    expect(split.row[1]![1]).toBeGreaterThanOrEqual(split.description);
+    await grid.evaluate((el) => (el.parentElement!.style.width = ""));
+    await page.setViewportSize({ width: 1600, height: 600 });
+    await expect.poll(async () => (await layout()).row.length).toBe(5);
+  });

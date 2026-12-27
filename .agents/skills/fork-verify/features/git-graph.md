@@ -6,6 +6,7 @@
 - Branch filter (all / chosen branches, remote branches on or off), repository switcher with several roots, find with match stepping.
 - Details pane: message, hash, parents (click jumps), author, dates, changed files; a file click opens the diff in the preview tab, double-click opens it.
 - Menus reused from the vcs feature: commit rows (Git Log commit menu), reference pills (Branches popup branch/tag menu), files (Git Log changes menu).
+- In a narrow list Commit, then Author, then Date drop out (CSS wrap and clip, `.header, .row` in `GitGraph.module.css`) and many lanes are cut off, so Description keeps 150 px.
 - Hover on a row dims every other branch line (one generated CSS rule, no per-row state).
 - Long edges are drawn as in the Git Log: the middle of a straight run of 30+ rows is hidden and its stubs end in arrows; lanes are packed. Clicking an arrow whose other end is loaded selects that commit and scrolls to it (hit path `svg path[role=button]`, out of the Tab order). Pages of 300 commits are laid out incrementally (`src/features/vcs/gitGraphPresent.ts`).
 - A vcs refresh reloads the graph only when branch tips or tags moved.
