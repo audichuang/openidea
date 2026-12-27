@@ -9,9 +9,14 @@ pub enum Mode {
     Files,
 }
 
+/// `text` without the byte order mark some editors and tools put before what they copy.
+pub(crate) fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 /// Commit mode iff the first line is the marker (tolerating CRLF from Windows clipboards).
 pub fn detect_mode(text: &str) -> Mode {
-    let first = text.split('\n').next().unwrap_or("");
+    let first = without_bom(text).split('\n').next().unwrap_or("");
     if first.trim_end_matches('\r') == COMMIT_MARKER { Mode::Commits } else { Mode::Files }
 }
 

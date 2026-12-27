@@ -357,6 +357,23 @@ fn parse_cases() {
     }
 }
 
+/// Some editors and tools put a byte order mark before the text they copy. One at the very start is no part of the
+/// payload; the fixture's own cases cover the ones inside it.
+#[test]
+fn a_byte_order_mark_before_the_payload_changes_nothing() {
+    use ide_clip::format::{extract_source_root, parse_clipboard};
+    for c in load().parse_cases {
+        let marked = format!("\u{feff}{}", c.input);
+        let (plain, read) = (parse_clipboard(&c.input, &c.header_format), parse_clipboard(&marked, &c.header_format));
+        assert_eq!(read, plain, "parse: {}", c.name);
+        assert_eq!(extract_source_root(&marked), extract_source_root(&c.input), "root: {}", c.name);
+    }
+    assert_eq!(extract_source_root("\u{feff}// clipcode-root: repo\nx").as_deref(), Some("repo"));
+    assert!(ide_clip::commits::parse_commit_payload("\u{feff}// snip-sync commits v1\n{\"commits\":[]}").is_ok());
+    // Only one goes: a second belongs to the text.
+    assert!(parse_clipboard("\u{feff}\u{feff}// file: a\nx", "// file: $FILE_PATH").is_empty());
+}
+
 #[test]
 fn token_cases() {
     for c in load().token_cases {
