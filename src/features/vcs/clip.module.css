@@ -11,6 +11,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The lines above the list start where the dialog's title does. */
+.destination,
+.previewNote {
+  padding-inline: var(--space-4);
+}
 .list {
   flex: 1;
   overflow: auto;

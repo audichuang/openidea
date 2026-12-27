@@ -824,7 +824,7 @@ export function PastePreviewDialog({
           </span>
         </div>
         {fenced && !commits && (
-          <div className={styles.warn} role="note">
+          <div className={clsx(styles.warn, styles.previewNote)} role="note">
             {tx(
               "The copied text is wrapped in a Markdown code block. Its closing ``` may end up in the last file: check that file.",
             )}
