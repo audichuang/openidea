@@ -16754,5 +16754,9 @@
   "{path} is a file, not a folder.": "{path} 是文件，不是文件夹。",
   "Copy Changed Files": "复制变更文件",
   "Copy every commit message and the whole diff as text": "以文本形式复制全部提交消息和完整差异",
-  "Some repositories were not copied": "部分仓库未复制"
+  "Some repositories were not copied": "部分仓库未复制",
+  "Paste result unknown": "粘贴结果未知",
+  "The connection was lost before the result arrived. Check the Git log for the commits before pasting again.": "连接在收到结果前断开。再次粘贴前，请先在 Git 日志中查看提交是否已创建。",
+  "The connection was lost before the result arrived. Check the files before pasting again.": "连接在收到结果前断开。再次粘贴前，请先检查文件。",
+  "The copied text is wrapped in a Markdown code block. Its closing ``` may end up in the last file: check that file.": "复制的文本被 Markdown 代码块包住，结尾的 ``` 可能写入最后一个文件，请检查该文件。"
 }

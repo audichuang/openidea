@@ -499,6 +499,33 @@ export function reportPaste(r: ClipPasteResult, commits: boolean) {
   });
 }
 
+/**
+ * Sent, but the web connection ended before the answer (the web bridge's two reasons). A remote host's
+ * "Lost the connection to …" is left out: it also covers requests that were never sent.
+ */
+const LOST_ANSWER = /^(Connection to OpenIDEA server closed|Session opened in another browser tab)$/;
+
+/** Reports an answer lost with the connection; false for any other error. The backend may have done all of it. */
+function reportLostAnswer(e: unknown, commits: boolean): boolean {
+  if (!(e instanceof IpcError && LOST_ANSWER.test(e.message))) return false;
+  notifications().notify({
+    group: "clipcode",
+    level: "warning",
+    userInitiated: true,
+    title: "Paste result unknown",
+    body: commits
+      ? tx("The connection was lost before the result arrived. Check the Git log for the commits before pasting again.")
+      : tx("The connection was lost before the result arrived. Check the files before pasting again."),
+  });
+  return true;
+}
+
+/** Whether a Markdown code block encloses the whole payload: its closing fence can then end up in the last file. */
+export function wrappedInFence(text: string): boolean {
+  const body = text.trim();
+  return body.startsWith("```") && /^\s*`{3,}$/.test(body.slice(body.lastIndexOf("\n") + 1)) && body.includes("\n");
+}
+
 function movedFrom(path: string): string {
   return tx`from ${path}`;
 }
@@ -625,6 +652,7 @@ export function PastePreviewDialog({
   const toggleFiles = (files: readonly ClipPasteFile[]) =>
     tick(files, !files.every((f) => f.action === "skip" || checked.has(rowKey(f.action, f.index))));
   const commits = preview.mode === "commits";
+  const fenced = useMemo(() => wrappedInFence(text), [text]);
   // An identical non-text target is left untouched: it is no overwrite and needs no permission.
   const overwrites = preview.files.filter((f) => f.action === "overwrite" && !isUnchanged(f));
   const overwriteKeys = overwrites.map((f) => rowKey(f.action, f.index));
@@ -690,6 +718,11 @@ export function PastePreviewDialog({
       onClose();
       void refreshNow();
     } catch (e) {
+      // A fresh preview would offer to create the same commits again.
+      if (reportLostAnswer(e, commits)) {
+        onClose();
+        return;
+      }
       // The backend drops the preview whatever failed: preview again so Restore works without pasting again.
       const kept = new Set(
         preview.files.filter((f) => f.action !== "skip" && checked.has(rowKey(f.action, f.index))).map(refreshKey),
@@ -790,6 +823,13 @@ export function PastePreviewDialog({
             {base ? `${preview.destination.replace(/[\\/]+$/, "")}/${base}` : preview.destination}
           </span>
         </div>
+        {fenced && !commits && (
+          <div className={styles.warn} role="note">
+            {tx(
+              "The copied text is wrapped in a Markdown code block. Its closing ``` may end up in the last file: check that file.",
+            )}
+          </div>
+        )}
         {commits ? (
           <div className={styles.list} role="list" aria-label={tx("Commits")}>
             {preview.commits.map((c, i) => (
@@ -963,6 +1003,7 @@ async function pasteBranchSeries(text: string) {
       });
       void refreshNow();
     } catch (e) {
+      if (reportLostAnswer(e, true)) return;
       const message = String(e);
       if (!onHead && message.includes("not in this repository")) {
         const ok = await confirmDialog({

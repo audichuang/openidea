@@ -9789,5 +9789,9 @@
   "{path} is a file, not a folder.": "{path} is a file, not a folder.",
   "Copy Changed Files": "Copy Changed Files",
   "Copy every commit message and the whole diff as text": "Copy every commit message and the whole diff as text",
-  "Some repositories were not copied": "Some repositories were not copied"
+  "Some repositories were not copied": "Some repositories were not copied",
+  "Paste result unknown": "Paste result unknown",
+  "The connection was lost before the result arrived. Check the Git log for the commits before pasting again.": "The connection was lost before the result arrived. Check the Git log for the commits before pasting again.",
+  "The connection was lost before the result arrived. Check the files before pasting again.": "The connection was lost before the result arrived. Check the files before pasting again.",
+  "The copied text is wrapped in a Markdown code block. Its closing ``` may end up in the last file: check that file.": "The copied text is wrapped in a Markdown code block. Its closing ``` may end up in the last file: check that file."
 }
