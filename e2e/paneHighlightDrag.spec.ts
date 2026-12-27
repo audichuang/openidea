@@ -112,7 +112,12 @@ test("dragging in a large file after visiting Markdown and hiding an Agent searc
   await find.pressSequentially("order");
   await expect(find).toHaveValue("order");
   const hits = () => page.evaluate(() => CSS.highlights.get("agent-find")?.size ?? 0);
-  await expect.poll(hits).toBeGreaterThan(0);
+  const hitTexts = () =>
+    page.evaluate(() => [
+      ...new Set(Array.from(CSS.highlights.get("agent-find") ?? [], (range) => String(range).toLowerCase())),
+    ]);
+  // The highlights trail the field: they can still show the matches of "o" or "or" once it holds "order".
+  await expect.poll(hitTexts).toEqual(["order"]);
   const count = await hits();
   // Frame times are compared in WebKit, whose custom highlights made unrelated text expensive to repaint.
   // Chromium on shared runners drops whole 16.7 ms frames too often for a ratio to mean anything.
