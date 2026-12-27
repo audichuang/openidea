@@ -21,5 +21,6 @@
 | — | `ide-host::integration groovy_excluded_classpath` 的 `a_project_in_a_folder_the_window_skips_keeps_its_own_classpath`、`a_folder_excluded_in_an_attached_project_leaves_its_classpath` | Windows | 12-19～26 多次重試才過；同檔的 `a_pattern_from_the_window_root…`、`a_folder_excluded_from_the_window…` 也是 | 和下面 `a_nested_project…` 同一個失敗點，#1295 |
 | — | `ide-profiler::dotnet_trace a_stopped_run_keeps_its_samples` | Windows | 12-17～26 至少 39 個 job；3 個 job 內連紅兩次 | 原因（42 次失敗的 log 都符合，還沒注入延遲證明）：固定 4 秒就停，runner 慢時 dotnet 還在啟動。修法與數據在 #1295；只在 Windows 紅，Openidea管理員不接 |
 | — | `ide-host::integration groovy_excluded_classpath` 的 `a_nested_project_in_an_excluded_folder…` | Windows | 12-18～25 共 54 個 job，看到的都是重試才過 | 等伺服器就緒逾時（Windows 上約 8 秒），第一次為什麼慢還沒查，#1295；只在 Windows 紅，Openidea管理員不接 |
+| — | `ide-agent tests::stop_ends_the_opencode_children_with_their_session`（`while it asks`：得到 `(Ready, false)`，預期 `(Ready, true)`） | Windows | 12-27 PR #1312 run 52033881006 的 1/3 job 內連紅兩次（第 1 次）；該 PR 沒動 `ide-agent`，同日另外 5 次 run 的同一個 job 都過 | 再出現時查原因 |
 
 <!-- prettier-ignore-end -->
