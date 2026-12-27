@@ -27,24 +27,23 @@ import { call, commands, IpcError, isTauri, nextRequestId } from "@/platform/ipc
 import { loadSettings, useProject } from "@/platform/project";
 import { hasInvokeRoute } from "@/platform/tauriCore";
 import { workflowSettings, type ClipCodeSettingsValid } from "@/platform/workflowSettings";
-import { registerActions, type Action } from "@/platform/actions";
 import { Button, Checkbox, Dialog, Icon, ProgressBar, T, Tree } from "@/ui";
 import { copyText } from "@/ui/selectableText";
-import { editorService, notifications, registerMenuGroup } from "@/workbench/contributions";
+import { notifications } from "@/workbench/contributions";
 import type { GraphLogRange } from "@/workbench/gitGraphBridge";
 import { confirmDialog, openDialog, promptText } from "./dialogs";
 import type { LogChange } from "./logChanges";
 import { logOptions } from "./logOptions";
 import { useGitLog } from "./logStore";
 import { commitRepo } from "./multiRoot";
-import { commitsArg } from "./historyActions";
 import { baseName } from "./model";
 import { runOp, saveAll } from "./ops";
 import { refreshNow, useVcs } from "./store";
+import { isFilesystemPath } from "./clipActions";
 import { compressionSummary } from "./clipCompression";
 import { ClipPastePane } from "./ClipPastePane";
 import { CheckMark } from "./ClipCheckMark";
-import { openCommitPicker, openCopyPicker, type ConfirmedPick } from "./ClipCopyPicker";
+import { openCommitPicker, type ConfirmedPick } from "./ClipCopyPicker";
 import { askDestination, chosenFolder } from "./ClipDestinationDialog";
 import {
   askNonText,
@@ -462,8 +461,12 @@ interface PasteStart {
  * ClipCode: Paste and Restore Files — previews the clipboard payload, then writes what is confirmed.
  * Invoked on a `folder`, the preview opens with the files moved there, as Move All To would.
  */
-export async function pasteClip(target: PasteTarget = pasteTarget(), folder: string | null = null) {
-  const text = await readClipboardText();
+export async function pasteClip(
+  target: PasteTarget = pasteTarget(),
+  folder: string | null = null,
+  clipboard: Promise<string> = readClipboardText(),
+) {
+  const text = await clipboard;
   if (!text.trim()) {
     notifications().notify({ group: "clipcode", level: "info", title: "The clipboard is empty" });
     return;
@@ -1156,7 +1159,7 @@ export function withIgnoredPaths(
   };
 }
 
-async function ignorePaths(paths: readonly string[]) {
+export async function ignorePaths(paths: readonly string[]) {
   const root = useProject.getState().project?.root ?? null;
   const next = withIgnoredPaths(workflowSettings().vcs.clipCode, paths, root);
   await call(commands.settingsSet("project", "vcs.clipCode", JSON.stringify(next)));
@@ -1167,192 +1170,4 @@ async function ignorePaths(paths: readonly string[]) {
     level: "info",
     title: tx`Ignored ${count} selected paths when copying with ClipCode.`,
   });
-}
-
-// ---------------------------------------------------------------------------
-// Actions
-
-const VCS = "vcsAvailable && !gitDisabled";
-
-/** Paths an action got as its argument: a path or a list of them. */
-function pathsArg(arg: unknown): string[] {
-  if (typeof arg === "string") return [arg];
-  if (Array.isArray(arg)) return arg.filter((p): p is string => typeof p === "string");
-  return [];
-}
-
-/** Local filesystem paths only: not `jdt://` or other virtual documents. */
-function isFilesystemPath(p: string): boolean {
-  return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p);
-}
-
-export function registerClipActions(): () => void {
-  const actions: Action[] = [
-    {
-      id: "clip.copyFiles",
-      title: "ClipCode: Copy to Clipboard",
-      category: "Git",
-      icon: "copy",
-      description: "Copy the selected files and folders in the ClipCode format",
-      run: ({ arg }) => {
-        let paths = pathsArg(arg);
-        // From the command palette: the focused editor's file.
-        if (!paths.length) {
-          const active = editorService().activePath();
-          if (active && isFilesystemPath(active)) paths = [active];
-        }
-        if (!paths.length) {
-          notifications().notify({ group: "clipcode", level: "info", title: "No files selected." });
-          return;
-        }
-        // A folder or several paths: pick what to copy first (sizes, tokens, caches left out).
-        void openCopyPicker(paths).then(
-          (pick) => pick && copyClip({ kind: "files", paths: pick.paths }, pick.confirmed),
-        );
-      },
-    },
-    {
-      id: "clip.copyChanges",
-      title: "ClipCode: Copy Full Source",
-      category: "Git",
-      icon: "copy",
-      when: VCS,
-      // Only its context menus pass the selection, so it is not offered for a shortcut.
-      hidden: true,
-      run: ({ arg }) => {
-        const a = (arg ?? {}) as { paths?: string[]; side?: "working" | "staged" | "unstaged" };
-        const paths = a.paths ?? [];
-        if (paths.length) void copyClip({ kind: "changes", paths, side: a.side ?? "working" });
-      },
-    },
-    {
-      id: "clip.copyCommitFiles",
-      title: "ClipCode: Copy Full Source",
-      category: "Git",
-      icon: "copy",
-      when: VCS,
-      // Only its context menus pass the selection, so it is not offered for a shortcut.
-      hidden: true,
-      run: ({ arg }) => {
-        const source = commitFilesSource(commitsArg(arg));
-        if (source) void copyCommitsPicked(source);
-      },
-    },
-    {
-      id: "clip.copyLogChanges",
-      title: "ClipCode: Copy Full Source",
-      category: "Git",
-      icon: "copy",
-      when: VCS,
-      hidden: true,
-      run: ({ arg }) => {
-        const a = arg as { commits: Commit[]; changes: LogChange[] } | undefined;
-        const source = a && logChangesSource(a.commits, a.changes);
-        if (source) void copyClip(source);
-      },
-    },
-    {
-      id: "clip.copyCommits",
-      title: "Copy Commits",
-      category: "Git",
-      icon: "copy",
-      description: "Copy the selected commits so snip-sync or OpenIDEA can replay them in another repository",
-      when: VCS,
-      run: ({ arg }) => {
-        const source = commitsSource(commitsArg(arg));
-        if (source) void copyCommitsPicked(source);
-      },
-    },
-    {
-      id: "clip.copyCommitsLog",
-      title: "Copy Log and Diff",
-      category: "Git",
-      icon: "copy",
-      description: "Copy the selected commits' messages and diffs as text",
-      when: VCS,
-      run: ({ arg }) => void copyCommitsLog(commitsArg(arg)),
-    },
-    {
-      id: "clip.copyBranchSeries",
-      title: "ClipCode: Copy Branch Commits",
-      category: "Git",
-      icon: "copy",
-      when: VCS,
-      run: ({ arg }) => {
-        const branch = (arg as { branch?: string } | undefined)?.branch ?? useVcs.getState().branch?.head;
-        if (branch) void copyBranchSeries(branch, false);
-      },
-    },
-    {
-      id: "clip.copyBranchSeriesFull",
-      title: "ClipCode: Copy Branch Commits (Entire History)",
-      category: "Git",
-      icon: "copy",
-      when: VCS,
-      run: ({ arg }) => {
-        const branch = (arg as { branch?: string } | undefined)?.branch ?? useVcs.getState().branch?.head;
-        if (branch) void copyBranchSeries(branch, true);
-      },
-    },
-    {
-      id: "clip.copyOpenTabs",
-      title: "ClipCode: Copy All Open Tabs",
-      category: "Git",
-      icon: "copy",
-      run: () => {
-        const paths = (editorService().openPaths?.() ?? []).filter(isFilesystemPath);
-        if (!paths.length) {
-          notifications().notify({ group: "clipcode", level: "info", title: "No open tabs found to copy." });
-          return;
-        }
-        void copyClip({ kind: "files", paths });
-      },
-    },
-    {
-      id: "clip.ignorePaths",
-      title: "ClipCode: Ignore When Copying",
-      category: "Git",
-      run: ({ arg }) => {
-        const paths = pathsArg(arg);
-        if (paths.length) void ignorePaths(paths);
-      },
-    },
-    {
-      id: "clip.paste",
-      title: "ClipCode: Paste and Restore Files",
-      category: "Git",
-      icon: "paste",
-      description: "Restore files or replay commits copied by ClipCode or snip-sync",
-      // The Project view passes the clicked folder; the shortcut and the editor menu start at the project root.
-      run: ({ arg }) => void pasteClip(pasteTarget(), typeof arg === "string" ? arg : null),
-    },
-  ];
-  const unregister = [
-    registerActions(actions),
-    // The plugin's EditorTabPopupMenu / ProjectViewPopupMenu entries.
-    registerMenuGroup({
-      id: "clipcode",
-      menus: ["editorTab", "projectView", "editor"],
-      order: 40,
-      items: (menu, { paths }) => {
-        const files = paths.filter(isFilesystemPath);
-        // The plugin's CutCopyPasteGroup entries, acting on the current file.
-        if (menu === "editor") {
-          return files.length
-            ? [
-                { kind: "action" as const, action: "clip.copyFiles", arg: files },
-                { kind: "action" as const, action: "clip.paste" },
-              ]
-            : [];
-        }
-        return [
-          ...(menu === "editorTab"
-            ? [{ kind: "action" as const, action: "clip.copyOpenTabs", label: "ClipCode: Copy All Open Tabs" }]
-            : []),
-          ...(files.length ? [{ kind: "action" as const, action: "clip.ignorePaths", arg: files }] : []),
-        ];
-      },
-    }),
-  ];
-  return () => unregister.forEach((u) => u());
 }

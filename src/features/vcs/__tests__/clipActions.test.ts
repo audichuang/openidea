@@ -62,15 +62,8 @@ import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { setInvokeRoute } from "@/platform/tauriCore";
 import { menuGroupItems } from "@/workbench/contributions";
-import {
-  branchRestoreNotes,
-  copyBranchSeries,
-  copyClip,
-  copyCommitsLog,
-  copyRangesLog,
-  isBranchSeries,
-  registerClipActions,
-} from "../clip";
+import { branchRestoreNotes, copyBranchSeries, copyClip, copyCommitsLog, copyRangesLog, isBranchSeries } from "../clip";
+import { registerClipActions } from "../clipActions";
 import { useVcs } from "../store";
 
 it("keeps file actions available when Git is disabled, even with a repository still selected", () => {
@@ -223,7 +216,7 @@ describe("ClipCode: Copy to Clipboard without an argument", () => {
     activePath = "/p/a.txt";
     await executeAction("clip.copyFiles");
     // One file copies at once; only a folder or several paths open the picker first.
-    expect(call).toHaveBeenCalledWith({ entryKind: "/p/a.txt" });
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith({ entryKind: "/p/a.txt" }));
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith({ source: { kind: "files", paths: ["/p/a.txt"] } }));
   });
 
@@ -286,6 +279,14 @@ describe("ClipCode: Paste and Restore Files destination", () => {
         preview: ["// file: repo/src/a.ts\na\n", "/m", "/m/other", false, ["/m/repo", "/m/other"], []],
       }),
     );
+  });
+
+  it("reads the clipboard at once, while a browser still counts the click", async () => {
+    const done = executeAction("clip.paste");
+    expect(readClipboardText).toHaveBeenCalledOnce();
+    await done;
+    await vi.waitFor(() => expect(call).toHaveBeenCalled());
+    expect(readClipboardText).toHaveBeenCalledOnce();
   });
 
   it("starts from the folder it was invoked on, keeping the project root as the destination", async () => {
@@ -353,7 +354,7 @@ describe("ClipCode: Copy to Clipboard from a non-filesystem editor", () => {
   it("copies only filesystem paths among the open tabs", async () => {
     openPaths = ["/p/a.txt", "jdt://contents/String.class"];
     await executeAction("clip.copyOpenTabs");
-    expect(call).toHaveBeenCalledWith({ source: { kind: "files", paths: ["/p/a.txt"] } });
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith({ source: { kind: "files", paths: ["/p/a.txt"] } }));
     openPaths = [];
   });
 });
