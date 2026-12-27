@@ -1004,7 +1004,9 @@ describe("Git Graph PR view", () => {
     render(<GitGraphEditor />);
     fireEvent.click(screen.getByRole("tab", { name: "PR" }));
     expect(await screen.findByText("This repository is a shallow clone.")).toBeTruthy();
-    expect(screen.getByText(/^Its history is incomplete, so main and feature /)).toBeTruthy();
+    expect(
+      screen.getByText(/^No common commit of main and feature was found, but the history here is incomplete/),
+    ).toBeTruthy();
     expect(screen.queryByText("No common history")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Fetch Full History" }));
     await waitFor(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({ arg: { repo: REPO } })));

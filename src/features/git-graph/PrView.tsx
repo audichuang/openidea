@@ -482,7 +482,7 @@ export function PrBody(p: {
         className={styles.empty}
         actions={<Button onClick={() => void executeAction("vcs.unshallow", { repo })}>Fetch Full History</Button>}
       >
-        {tx`Its history is incomplete, so ${shortRef(base)} and ${shortRef(head)} have no common commit here. Fetch the full history to compare them.`}
+        {tx`No common commit of ${shortRef(base)} and ${shortRef(head)} was found, but the history here is incomplete. Fetch the full history and try again.`}
       </EmptyState>
     );
   if (data.status === "unrelated")
