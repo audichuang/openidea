@@ -924,15 +924,56 @@ fn format_patch_text_of_any_origin_is_restored() {
     fs::write(r.join("A"), "next\n\n").unwrap();
     commit(&r, "B", "b\n", "both");
     commit(&r, "C", "c\n", "last");
-    for (i, option) in ["--signature=ClipCode", "--no-stat", "--start-number=3"].iter().enumerate() {
+    // What is not known about the whole: commits before the first, the end of the last, the count.
+    for (i, (options, unknown)) in [
+        (&["--base=main", "--signature=ClipCode"][..], (0, false, false)),
+        (&["--base=main", "--signature=ClipCode", "--start-number=3"], (0, false, false)),
+        (&["--base=main", "--no-stat"], (0, false, false)),
+        (&["--base=main", "--signature=my sig"], (0, false, false)),
+        (&["--base=main", "--subject-prefix=RFC PATCH v2"], (0, false, false)),
+        (&["--base=main", "--no-signature"], (0, true, false)),
+        (&["--base=main", "--no-numbered"], (0, false, true)),
+        (&["--start-number=3"], (2, false, false)),
+    ]
+    .iter()
+    .enumerate()
+    {
         git(&r, &["checkout", "-q", "main"]);
-        let mut text =
-            git(&r, &["format-patch", "--stdout", "--base=main", "--signature=ClipCode", option, "main..topic"]);
-        text.push('\n');
+        let mut args = vec!["format-patch", "--stdout"];
+        args.extend(*options);
+        args.push("main..topic");
+        let text = git(&r, &args) + "\n";
         let name = format!("restored{i}");
-        let made = paste_branch_series(&r, &text, &name, false).unwrap_or_else(|e| panic!("{option}: {}", e.message));
-        assert_eq!((made.commits, commits(&r, &name)), (2, commits(&r, "topic")), "{option}");
+        let on_head = !options.contains(&"--base=main");
+        let made =
+            paste_branch_series(&r, &text, &name, on_head).unwrap_or_else(|e| panic!("{options:?}: {}", e.message));
+        assert_eq!((made.commits, commits(&r, &name)), (2, commits(&r, "topic")), "{options:?}");
+        assert_eq!((made.maybe_missing, made.open_end, made.unnumbered), *unknown, "{options:?}");
     }
+}
+
+/// The text of an earlier version, or of another tool, which lost its end.
+#[test]
+fn format_patch_text_that_lost_its_end_is_not_restored_as_whole() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "a.txt", "x\n", "one");
+    fs::write(r.join("b.txt"), "x\n").unwrap();
+    commit(&r, "c.txt", "x\n", "two");
+    git(&r, &["checkout", "-q", "main"]);
+    let before = state(&r);
+    for signature in ["--signature=ClipCode", "--signature=2.54.0"] {
+        let text = git(&r, &["format-patch", "--stdout", "--base=main", signature, "main..topic"]) + "\n";
+        for end in ["diff --git a/c.txt", "-- \n"] {
+            let e = paste(&r, &text[..text.rfind(end).unwrap()]).unwrap_err();
+            assert!(e.contains("middle of a commit"), "{signature} {end}: {e}");
+            assert_eq!(state(&r), before);
+        }
+    }
+    // One commit alone has nothing to compare with.
+    let text = git(&r, &["format-patch", "--stdout", "-1", "--signature=ClipCode", "topic"]);
+    let made = paste_branch_series(&r, &text[..text.rfind("diff --git a/c.txt").unwrap()], "part", true).unwrap();
+    assert!(made.open_end);
 }
 
 #[test]
@@ -965,4 +1006,49 @@ fn a_merge_without_changes_leaves_no_empty_patch() {
     git(&r, &["merge", "-q", "-s", "ours", "-m", "merge main", "main"]);
     commit(&r, "after.txt", "x\n", "after");
     assert_eq!(round_trip_of_merges(&r, false), ["topic", "after"]);
+}
+
+/// Git ends the lines of a mail its own way, so the message is not where it was in the commit.
+#[test]
+fn a_patch_quoted_with_crlf_is_not_applied() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = init(tmp.path());
+    commit(&r, "important.txt", "x\n", "root");
+    git(&r, &["checkout", "-q", "-b", "topic"]);
+    git(&r, &["rm", "-q", "important.txt"]);
+    git(&r, &["commit", "-q", "-m", "gone"]);
+    let mail = git(&r, &["format-patch", "-1", "--stdout"]);
+    git(&r, &["reset", "-q", "--hard", "main"]);
+    let quoted = &mail[mail.find("---\n").unwrap()..];
+    let message = format!("title\n\nFrom: someone\n{quoted}\n").replace('\n', "\r\n");
+    git(&r, &["commit", "-q", "--allow-empty", "--cleanup=verbatim", "-m", &message]);
+    // Either the copy says no, or the paste gives the branch's files.
+    if let Ok(copied) = copy_branch_series(&r, "topic", None, false) {
+        paste_branch_series(&r, &copied.text, "restored", false).unwrap();
+        assert_eq!(git(&r, &["rev-parse", "restored^{tree}"]), git(&r, &["rev-parse", "topic^{tree}"]));
+    }
+}
+
+/// The edge of the clone lies outside the range; the merged branch begins there by itself.
+#[test]
+fn a_root_commit_in_a_shallow_clone_is_copied() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = init(&tmp.path().join("full"));
+    for i in 0..4 {
+        commit(&r, &format!("{i}.txt"), "x\n", "on main");
+    }
+    git(&r, &["checkout", "-q", "-b", "topic"]);
+    commit(&r, "topic.txt", "x\n", "on topic");
+    git(&r, &["checkout", "-q", "--orphan", "vendor"]);
+    git(&r, &["rm", "-q", "-r", "-f", "."]);
+    commit(&r, "vendor.txt", "x\n", "vendor");
+    git(&r, &["checkout", "-q", "topic"]);
+    git(&r, &["merge", "-q", "--no-edit", "--allow-unrelated-histories", "vendor"]);
+    let url = format!("file://{}", r.display());
+    git(tmp.path(), &["clone", "-q", "--depth=3", "--no-single-branch", "-b", "topic", &url, "shallow"]);
+    let shallow = tmp.path().join("shallow");
+    git(&shallow, &["branch", "main", "origin/main"]);
+    assert!(shallow.join(".git/shallow").exists());
+    let copied = copy_branch_series(&shallow, "topic", None, false).unwrap();
+    assert_eq!((copied.commits, copied.squashed), (2, false));
 }

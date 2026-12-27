@@ -34,6 +34,21 @@ pub fn is_ours(text: &str) -> Result<bool, String> {
     Ok(false)
 }
 
+/// Whether a signature (`-- ` and a line) ends a mail Git wrote: Git puts one below every mail of its output, or
+/// below none. It strips the blank that ends a line of a message, so the `-- ` is not from there. In a patch that
+/// is the removed line `- `, and only a line of the patch can follow it.
+pub fn is_signed(mail: &str) -> bool {
+    mail.trim_end().rsplit_once("\n-- \n").is_some_and(|(_, after)| {
+        let patch = [" ", "+", "-", "\\", "@@", "diff --git ", "\n"];
+        !patch.iter().any(|p| after.starts_with(p))
+    })
+}
+
+/// Whether an earlier version of this application wrote `text`, or one that numbers the commits as it did.
+pub fn is_legacy(text: &str) -> bool {
+    text.trim_end().ends_with("\n-- \nClipCode")
+}
+
 /// The mails of `text`. In our own text a message may quote a mail: only a signature ends one there.
 pub fn mails(text: &str, ours: bool) -> Vec<&str> {
     let end = format!("\n{SIGNATURE}\n\n");
@@ -179,6 +194,15 @@ fn decode_title(value: &str) -> Option<String> {
     String::from_utf8(title).ok()
 }
 
+/// A mail without its number.
+pub struct Written {
+    /// Up to the subject value.
+    pub head: String,
+    pub rest: String,
+    /// Where the patch starts in `rest`.
+    pub patch: usize,
+}
+
 /// A commit to write: Git's mail headers, the exact message, and the patch from its `---` on.
 pub struct Commit<'a> {
     pub headers: &'a str,
@@ -189,7 +213,10 @@ pub struct Commit<'a> {
 
 impl Commit<'_> {
     /// The mail up to the subject value, and the rest. `None` for a message that would not come back.
-    pub fn write(&self, first: bool) -> Option<(String, String)> {
+    pub fn write(&self, first: bool) -> Option<Written> {
+        if self.message.contains(SIGNATURE) {
+            return None; // Text cut right below it would look whole.
+        }
         let message = normal(self.message);
         let (title, body) = split_message(&message);
         let (head, rest) = split_subject(self.headers)?;
@@ -210,7 +237,11 @@ impl Commit<'_> {
         let mail = format!("{head} [PATCH] {top}{start}{end}");
         let read = Mail::parse(&mail, first)?;
         let same = read.message == message && read.patch == start && (!first || base(&mail) == self.base);
-        (same && mails(&mail, true).len() == 1).then(|| (head.to_string(), top + self.patch + &end))
+        (same && mails(&mail, true).len() == 1).then(|| Written {
+            head: head.to_string(),
+            patch: top.len(),
+            rest: top + self.patch + &end,
+        })
     }
 }
 
@@ -352,7 +383,7 @@ mod tests {
     #[test]
     fn a_message_comes_back_as_it_was() {
         let quoted = format!("t\n\nSee:\n{PATCH}and more\n");
-        let mail = format!("t\n\n{HEADERS}\n---\n-- \nOpenIDEA ClipCode\n");
+        let mail = format!("t\n\n{HEADERS}\n---\n-- \nClipCode\n");
         for message in [
             "t\n",
             "",
@@ -370,18 +401,20 @@ mod tests {
             "t\n\nbase-commit: 12\n",
             "=?UTF-8?q?x?=\n",
             "[PATCH 1/2] t\n",
-            "t\n\n-- \nOpenIDEA ClipCode\n",
             &quoted,
             &mail,
         ] {
             let commit = Commit { headers: HEADERS, message, patch: PATCH, base: None };
-            let (head, rest) = commit.write(false).unwrap_or_else(|| panic!("{message:?}"));
+            let Written { head, rest, .. } = commit.write(false).unwrap_or_else(|| panic!("{message:?}"));
             let text = format!("{head} [PATCH 1/2] {rest}");
             let read = Mail::parse(&text, false).unwrap();
             assert_eq!((read.message.as_str(), read.patch), (message, PATCH));
         }
         // Nothing tells this message's end from a patch.
         let commit = Commit { headers: HEADERS, message: &format!("t\n\n{PATCH}"), patch: "", base: None };
+        assert!(commit.write(false).is_none());
+        // Cut right below it, the text would look whole.
+        let commit = Commit { message: "t\n\n-- \nOpenIDEA ClipCode\n", patch: PATCH, ..commit };
         assert!(commit.write(false).is_none());
     }
 
@@ -415,5 +448,17 @@ mod tests {
         assert!(!is_mail_start("From abcdef0 here is the text\n"));
         assert!(!is_mail_start("From someone Mon Sep 17 00:00:00 2001\n"));
         assert!(!is_mail_start(&format!("From {id} \n")));
+    }
+
+    #[test]
+    fn a_signature_is_told_from_a_removed_line() {
+        for after in ["2.54.0\n\n", "my sig\nand more\n", "2.54.0\n\nregards"] {
+            assert!(is_signed(&format!("+x\n-- \n{after}")), "{after}");
+        }
+        for after in ["+x\n", " x\n", "-x\n", "\n+x\n", "@@ -1 +1 @@\n", "diff --git a/c b/c\n", "\\ No newline\n", ""]
+        {
+            assert!(!is_signed(&format!("+x\n-- \n{after}")), "{after}");
+        }
+        assert!(!is_signed("+x\n--\nsig\n"));
     }
 }

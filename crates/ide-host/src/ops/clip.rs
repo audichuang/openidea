@@ -1601,6 +1601,12 @@ pub fn copy_commits_log(repo: &Path, revs: &[String]) -> IdeResult<String> {
 pub struct ClipBranchRestore {
     pub branch: String,
     pub commits: u32,
+    /// Commits that may be missing: the numbers start above 1.
+    pub maybe_missing: u32,
+    /// Nothing marks where the last commit ends, so a cut there does not show.
+    pub open_end: bool,
+    /// The text does not say how many commits there are.
+    pub unnumbered: bool,
 }
 
 /// Restores a branch series as the new branch `name`: at its base commit (or the current
@@ -1611,8 +1617,14 @@ pub fn paste_branch_series(repo: &Path, text: &str, name: &str, on_head: bool) -
         return Err(IdeError::invalid("The clipboard holds no branch commits (git format-patch)"));
     }
     let git = Git::open(repo).map_err(err)?;
-    let commits = ide_clip::branch_series::restore(&git, text, name, on_head).map_err(err)?;
-    Ok(ClipBranchRestore { branch: name.to_string(), commits })
+    let (commits, unverified) = ide_clip::branch_series::restore(&git, text, name, on_head).map_err(err)?;
+    Ok(ClipBranchRestore {
+        branch: name.to_string(),
+        commits,
+        maybe_missing: unverified.before,
+        open_end: unverified.end,
+        unnumbered: unverified.count,
+    })
 }
 
 // ---------------------------------------------------------------------------

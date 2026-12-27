@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::branch_mail::{self as mail, Commit, Mail};
+use crate::branch_mail::{self as mail, Commit, Mail, Written};
 use crate::gitrun::{RunOptions, RunOutput};
 use crate::gitsrc::{Git, GitError, path_from_git_bytes};
 
@@ -183,8 +183,7 @@ fn entries(run: Runner, options: &[&str], range: &[&str]) -> Result<Vec<Entry>, 
 
 /// `git format-patch` for the commits of `range`, as mails without their number.
 struct Mails {
-    /// A mail up to its subject value, and the rest.
-    parts: Vec<(String, String)>,
+    parts: Vec<Written>,
     cut: Vec<String>,
     lossy: Vec<String>,
 }
@@ -227,7 +226,7 @@ fn write_mails(
         let signature = text.windows(4).rposition(|w| w == b"\n-- ").map_or(text.len(), |n| n + 1);
         let mut patch = mail::patch_start(text).map_or(&[][..], |n| &text[n..signature.max(n)]);
         // The message quotes a patch: ask Git whether the commit has one of its own.
-        if mail::split_message(&message).1.contains("\ndiff --git ") && !changes_files(run, &entry.id)? {
+        if message.contains("\ndiff --git ") && !changes_files(run, &entry.id)? {
             patch = &[];
         }
         if patch.is_empty() && entry.parents.len() > 1 {
@@ -270,7 +269,7 @@ fn write_mails(
             format!("The message of commit {} quotes a patch in a way that cannot be copied", short())
         })?;
         mails.parts.push(part);
-        if mail::is_cut(mail::split_message(&message).1) {
+        if mail::is_cut(mail::split_message(&message.replace("\r\n", "\n")).1) {
             mails.cut.push(short());
         }
         if std::str::from_utf8(&entry.message).is_err() {
@@ -286,10 +285,10 @@ fn changes_files(run: Runner, commit: &str) -> Result<bool, String> {
 }
 
 /// Numbers and joins mails. Git numbers them only when it also joins a title's lines into one.
-fn join(parts: &[(String, String)]) -> String {
+fn join(parts: &[Written]) -> String {
     let (count, width) = (parts.len(), parts.len().to_string().len());
-    let mut text = String::with_capacity(parts.iter().map(|(a, b)| a.len() + b.len() + 24).sum());
-    for (i, (head, rest)) in parts.iter().enumerate() {
+    let mut text = String::with_capacity(parts.iter().map(|p| p.head.len() + p.rest.len() + 24).sum());
+    for (i, Written { head, rest, .. }) in parts.iter().enumerate() {
         let number = if count > 1 { format!(" {:0width$}/{count}", i + 1) } else { String::new() };
         text.push_str(&format!("{head} [PATCH{number}] {rest}"));
     }
@@ -365,8 +364,12 @@ pub fn copy(git: &Git, branch: &str, base: Option<&str>, full: bool) -> Result<C
     let mut mails = write_mails(git, &on_repo, &[], &range, &plain, start.as_deref())?;
     // A shallow clone shows the commits at its edge as if nothing came before them.
     let at_edge = |entries: &[Entry]| -> Result<(), String> {
-        let edge = !full && entries.iter().any(|e| e.parents.is_empty());
-        if edge && git.is_shallow_with(&options()).map_err(message)? {
+        let mut roots = entries.iter().filter(|e| !full && e.parents.is_empty()).peekable();
+        if roots.peek().is_none() {
+            return Ok(());
+        }
+        let edge = fs::read_to_string(git_dirs(git)?.1.join("shallow")).unwrap_or_default();
+        if roots.any(|e| edge.lines().any(|id| id == e.id)) {
             return Err(format!("This clone lacks a part of the history of {branch}{SHALLOW}"));
         }
         Ok(())
@@ -375,7 +378,7 @@ pub fn copy(git: &Git, branch: &str, base: Option<&str>, full: bool) -> Result<C
     let mut squashed = false;
     if let Some(merge) = merges.first() {
         // Patches leave out what the merges themselves changed: compare what they give with the branch.
-        let rest = what_merges_changed(git, &join(&mails.parts), start.as_deref(), &tip, merge);
+        let rest = what_merges_changed(git, &mails.parts, start.as_deref(), &tip, merge);
         match rest {
             Ok(Some(rest)) => {
                 mails.parts.extend(rest.parts);
@@ -411,27 +414,44 @@ pub fn copy(git: &Git, branch: &str, base: Option<&str>, full: bool) -> Result<C
 /// message and author of `merge`.
 fn what_merges_changed(
     git: &Git,
-    text: &str,
+    parts: &[Written],
     start: Option<&str>,
     tip: &str,
     merge: &Entry,
 ) -> Result<Option<Mails>, String> {
-    let series = Series::parse(text)?;
-    let common_dir = git_dirs(git)?.1;
-    // The commits are thrown away, so nobody has to sign them or be known to Git.
+    // The commit is thrown away, so nobody has to sign it or be known to Git.
     let config = ["-c", "user.name=ClipCode", "-c", "user.email=clipcode@localhost", "-c", "commit.gpgSign=false"];
     let config: Vec<String> = config.map(str::to_string).to_vec();
-    let (scratch, made) = replay(git, &common_dir, start, &config, &series, true)?;
-    let tree = |rev: &str| scratch.run(git, &["rev-parse", &format!("{rev}^{{tree}}")], None);
-    if made.as_deref().map(tree).transpose()? == Some(tree(tip)?) {
+    let scratch = Scratch::create(git, &git_dirs(git)?.1, start, &config, true)?;
+    if start.is_some() {
+        scratch.run(git, &["read-tree", "HEAD"], None)?;
+    }
+    // One process applies every patch after the other, as `git am` does, but writes the index once and makes no
+    // commits. No merge of files: that needs their earlier versions, which are at hand here and may not be where
+    // the copy is pasted.
+    let mut names = Vec::new();
+    for (i, part) in parts.iter().enumerate().filter(|(_, p)| p.rest[p.patch..].contains("diff --git ")) {
+        fs::write(scratch.dir.path().join("tree").join(i.to_string()), &part.rest[part.patch..])
+            .map_err(|e| e.to_string())?;
+        names.push(i.to_string());
+    }
+    // A command line on Windows holds 32,767 characters.
+    for names in names.chunks(4000) {
+        let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
+        args.extend(names.iter().map(String::as_str));
+        scratch.run(git, &args, None)?;
+    }
+    if scratch.run(git, &["diff-index", "--cached", "--quiet", "--ignore-submodules=none", tip, "--"], None).is_ok() {
         return Ok(None);
     }
+    let tree = scratch.run(git, &["write-tree"], None)?;
+    let made = scratch.run(git, &["commit-tree", &tree], Some(b"patches"))?;
     let last = commit_info(git, &scratch, &["-1", &merge.id])?.pop().ok_or("unexpected git output: no merge")?;
-    let last = Made { tree: tree(tip)?, ..last };
-    let id = last.write(git, &scratch, made.as_deref(), &String::from_utf8_lossy(&merge.message), false)?;
+    let last = Made { tree: format!("{tip}^{{tree}}"), ..last };
+    let id = last.write(git, &scratch, Some(&made), &String::from_utf8_lossy(&merge.message), false)?;
     let run = |args: &[&str], input: Option<&[u8]>| scratch.output(git, args, input, &[]);
     let entry = Entry { id: id.clone(), parents: Vec::new(), message: merge.message.clone() };
-    let base = start.filter(|_| series.count == 0);
+    let base = start.filter(|_| parts.is_empty());
     let mut mails = write_mails(git, &run, &[], &["-1", &id], &[entry], base)?;
     // The commit is only in the scratch folder: name the merge.
     for named in mails.cut.iter_mut().chain(&mut mails.lossy) {
@@ -462,6 +482,51 @@ struct Series {
     base: Option<String>,
     /// What `git am` may change, when this application wrote the text.
     exact: Vec<Exact>,
+    unverified: Unverified,
+}
+
+/// What a text does not say about itself. It is restored all the same, and the user is told.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unverified {
+    /// Commits that may be missing: the numbers start above 1, as with `--start-number`.
+    pub before: u32,
+    /// Nothing marks where the last commit ends, so a cut there does not show.
+    pub end: bool,
+    /// The commits are not numbered.
+    pub count: bool,
+}
+
+/// The one place that says whether a text is whole, from the number of each mail and whether a signature ends it.
+/// `fixed`: this application wrote it, and always numbers from 1. A claim that does not hold is an error.
+fn check(numbers: &[Option<(u32, u32)>], signed: &[bool], fixed: bool, has_base: bool) -> Result<Unverified, String> {
+    let held = numbers.len();
+    let lost = |all: u32| Err(format!("The text holds {held} of {all} commits; copy the branch commits again"));
+    let follows = |a: Option<(u32, u32)>, b: Option<(u32, u32)>| {
+        a.zip(b).is_some_and(|((a, of), (b, all))| a.checked_add(1) == Some(b) && of == all)
+    };
+    // Run by run: a text may join what several commands wrote.
+    let mut before = 0;
+    for (i, &number) in numbers.iter().enumerate() {
+        let Some((n, all)) = number else { continue };
+        if n != all && !numbers.get(i + 1).is_some_and(|&next| follows(number, next)) {
+            return lost(all);
+        }
+        // Git writes the base on the first mail of its output, whatever its number.
+        let first = i == 0 || !follows(numbers[i - 1], number);
+        if first && n > 1 && !(i == 0 && has_base) {
+            if fixed {
+                return lost(all);
+            }
+            before += n - 1;
+        }
+    }
+    let end = signed.last() == Some(&false);
+    if let ([.., a, b], [.., true, false]) = (numbers, signed) {
+        if follows(*a, *b) {
+            return Err("The text ends in the middle of a commit; copy the branch commits again".into());
+        }
+    }
+    Ok(Unverified { before, end, count: !fixed && numbers.contains(&None) })
 }
 
 impl Series {
@@ -482,8 +547,9 @@ impl Series {
             any_empty: false,
             base: mails.first().and_then(|m| mail::base(m)).map(str::to_string),
             exact: Vec::new(),
+            unverified: Unverified::default(),
         };
-        let mut numbers = Vec::new();
+        let (mut numbers, mut signed) = (Vec::new(), Vec::new());
         for text in mails {
             let subject = mail::split_subject(text).map(|(head, rest)| (head, mail::split_number(rest)));
             let number = subject.and_then(|(_, (number, _))| number);
@@ -491,6 +557,7 @@ impl Series {
                 let mail = Mail::parse(text, series.count == 0)
                     .ok_or("A commit of the text cannot be read; copy the branch commits again")?;
                 series.any_empty |= mail.patch.is_empty();
+                signed.push(true);
                 series.mbox.push_str(&mail.for_am());
                 series.exact.push(Exact { message: mail.message, author: mail.author });
             } else {
@@ -499,6 +566,7 @@ impl Series {
                     continue; // A cover letter: `[PATCH 0/m]`.
                 }
                 series.any_empty |= empty;
+                signed.push(mail::is_signed(text));
                 // Without a patch, the text after the message would become part of it.
                 let text = if empty { without_trailer(text) } else { text };
                 match mail::split_subject(text) {
@@ -514,16 +582,10 @@ impl Series {
                 }
             }
             series.count += 1;
-            numbers.extend(number);
+            numbers.push(number);
         }
-        if let Some(&(first, all)) = numbers.first() {
-            // Git can start at another number, and writes the base on the first mail.
-            let first = if !ours && series.base.is_some() { first } else { 1 };
-            if !numbers.iter().map(|&(n, _)| n).eq(first..=all) {
-                let held = numbers.len();
-                return Err(format!("The text holds {held} of {all} commits; copy the branch commits again"));
-            }
-        }
+        let fixed = ours || mail::is_legacy(&text);
+        series.unverified = check(&numbers, &signed, fixed, series.base.is_some())?;
         Ok(series)
     }
 }
@@ -731,35 +793,28 @@ impl Made {
     }
 }
 
-/// Applies `series` on `start` in a scratch folder; the new commit, or `start` for no commits.
+/// Applies `series` on `start` in a scratch folder; the new commit.
 fn replay(
     git: &Git,
     common_dir: &Path,
     start: Option<&str>,
     config: &[String],
     series: &Series,
-    isolated: bool,
-) -> Result<(Scratch, Option<String>), String> {
-    let mut am = vec!["am", "--quiet", "--keep", "--keep-cr", "--whitespace=nowarn", "--no-scissors", "--no-signoff"];
+) -> Result<(Scratch, String), String> {
+    let mut am =
+        vec!["am", "--quiet", "--3way", "--keep", "--keep-cr", "--whitespace=nowarn", "--no-scissors", "--no-signoff"];
     if series.any_empty {
         am.push("--empty=keep");
     }
-    // A merge of files needs their earlier versions. Here they are at hand, but where the copy is pasted they may
-    // not be, so a series that needs them does not count as one that applies.
-    am.push(if isolated { "--no-3way" } else { "--3way" });
     let attempt = |full| -> Result<_, String> {
-        let scratch = Scratch::create(git, common_dir, start, config, isolated)?;
-        if series.count == 0 {
-            return Ok((scratch, start.map(str::to_string)));
-        }
+        let scratch = Scratch::create(git, common_dir, start, config, false)?;
         let tip = apply(git, &scratch, start, &am, &series.mbox, full)?;
-        Ok((scratch, Some(tip)))
+        Ok((scratch, tip))
     };
     let (scratch, tip) = match attempt(false) {
-        Err(_) if start.is_some() && !isolated => attempt(true)?,
+        Err(_) if start.is_some() => attempt(true)?,
         done => done?,
     };
-    let Some(tip) = tip.filter(|_| series.count > 0) else { return Ok((scratch, start.map(str::to_string))) };
 
     // `git am` leaves out a patch whose changes are already there, and still succeeds.
     let not_start = start.map(|s| format!("^{s}"));
@@ -776,7 +831,7 @@ fn replay(
     made.reverse();
     let kept = made.iter().zip(&series.exact).take_while(|(made, exact)| exact.is(made)).count();
     if kept == series.exact.len() {
-        return Ok((scratch, Some(tip)));
+        return Ok((scratch, tip));
     }
     let sign = scratch.run(git, &["config", "--type=bool", "--get", "commit.gpgSign"], None).is_ok_and(|v| v == "true");
     let mut parent = if kept == 0 { start.map(str::to_string) } else { Some(made[kept - 1].id.clone()) };
@@ -786,7 +841,7 @@ fn replay(
         }
         parent = Some(commit.write(git, &scratch, parent.as_deref(), &exact.message, sign)?);
     }
-    Ok((scratch, parent))
+    Ok((scratch, parent.unwrap_or(tip)))
 }
 
 /// The Git folder of the worktree, and the one all worktrees share.
@@ -938,7 +993,7 @@ pub fn is_series(text: &str) -> bool {
 /// Restores `text` as the new branch `name` and switches to it: on the commit it names as its base, or on the
 /// current one (`on_head`), or without a parent (an entire history). Until every commit applied, neither the
 /// repository's branches nor the user's files are touched. Returns how many commits it made.
-pub fn restore(git: &Git, text: &str, name: &str, on_head: bool) -> Result<u32, String> {
+pub fn restore(git: &Git, text: &str, name: &str, on_head: bool) -> Result<(u32, Unverified), String> {
     let series = Series::parse(text)?;
     if series.count == 0 {
         return Err("The clipboard holds no branch commits (git format-patch)".into());
@@ -962,12 +1017,11 @@ pub fn restore(git: &Git, text: &str, name: &str, on_head: bool) -> Result<u32, 
     };
 
     sweep_scratch();
-    let (_scratch, tip) = replay(git, &common_dir, start.as_deref(), &identity(git)?, &series, false)?;
-    let tip = tip.ok_or("The clipboard holds no branch commits (git format-patch)")?;
+    let (_scratch, tip) = replay(git, &common_dir, start.as_deref(), &identity(git)?, &series)?;
     // Applying can take minutes, and the user may have gone on working.
     ready(git, &git_dir)?;
     switch(git, name, &tip)?;
-    Ok(series.count as u32)
+    Ok((series.count as u32, series.unverified))
 }
 
 #[cfg(test)]
@@ -987,5 +1041,28 @@ mod tests {
         let (abandoned, other) = (folder("openidea-restore-abandoned"), folder("other"));
         sweep(tmp.path());
         assert!(running.dir.path().join("lock").exists() && other.exists() && !abandoned.exists());
+    }
+
+    #[test]
+    fn numbers_and_signatures_tell_whether_a_text_is_whole() {
+        let all = |numbers: &[(u32, u32)], signed: &[bool], fixed, base| {
+            check(&numbers.iter().map(|&n| Some(n)).collect::<Vec<_>>(), signed, fixed, base)
+        };
+        let before = |before| Ok(Unverified { before, ..Unverified::default() });
+        let yes = [true; 5];
+        assert_eq!(all(&[(1, 2), (2, 2), (1, 3), (2, 3), (3, 3)], &yes, false, false), before(0));
+        assert_eq!(all(&[(3, 5), (4, 5), (5, 5)], &yes[..3], false, false), before(2));
+        assert_eq!(all(&[(3, 5), (4, 5), (5, 5)], &yes[..3], false, true), before(0));
+        // A base stands only for the output it is in.
+        assert_eq!(all(&[(1, 1), (2, 2)], &yes[..2], false, true), before(1));
+        for lost in [&[(1, 3), (2, 3)][..], &[(1, 3), (3, 3)], &[(1, 2), (1, 2), (2, 2)]] {
+            assert!(all(lost, &yes[..lost.len()], false, true).unwrap_err().contains("holds"));
+        }
+        assert!(all(&[(2, 3), (3, 3)], &yes[..2], true, false).unwrap_err().contains("holds 2 of 3"));
+        assert!(all(&[(1, 2), (2, 2)], &[true, false], false, true).unwrap_err().contains("middle"));
+        // Two outputs, the last one without signatures.
+        assert!(all(&[(1, 1), (1, 1)], &[true, false], false, false).unwrap().end);
+        assert!(check(&[None], &[true], false, false).unwrap().count);
+        assert!(!check(&[None], &[true], true, false).unwrap().count);
     }
 }

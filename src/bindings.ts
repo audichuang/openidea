@@ -8983,6 +8983,12 @@ export type CliInstallation = {
 export type ClipBranchRestore = {
 	branch: string,
 	commits: number,
+	/**  Commits that may be missing: the numbers start above 1. */
+	maybeMissing: number,
+	/**  Nothing marks where the last commit ends, so a cut there does not show. */
+	openEnd: boolean,
+	/**  The text does not say how many commits there are. */
+	unnumbered: boolean,
 };
 
 /**  A branch's commits as a `git format-patch` mbox. */

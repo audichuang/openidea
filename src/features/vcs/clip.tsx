@@ -7,6 +7,7 @@
 import { useMemo, useState } from "react";
 import clsx from "clsx";
 import type {
+  ClipBranchRestore,
   ClipBranchSeries,
   ClipCopyResult,
   ClipCopySource,
@@ -978,6 +979,22 @@ function branchCopyNotes({ cut, lossy, squashed }: ClipBranchSeries): string[] {
   ].filter(Boolean);
 }
 
+/** What the text did not say about itself, so parts of it may be missing. */
+export function branchRestoreNotes({ maybeMissing, openEnd, unnumbered }: ClipBranchRestore): string[] {
+  const [first, missing] = [maybeMissing + 1, maybeMissing];
+  return [
+    missing
+      ? tx`The commits are numbered from ${first}. If the text was part of a longer series, the ${missing} commits before were not restored.`
+      : "",
+    openEnd
+      ? tx(
+          "Nothing in the text marks where its last commit ends, so a cut there does not show. Compare the last commit with its source.",
+        )
+      : "",
+    unnumbered ? tx("The commits are not numbered, so the text does not say how many there should be.") : "",
+  ].filter(Boolean);
+}
+
 /** Copy Branch Commits: `branch` since its fork point from main / master / develop… (or its entire history). */
 export async function copyBranchSeries(branch: string, full: boolean) {
   try {
@@ -1018,8 +1035,10 @@ async function pasteBranchSeries(text: string) {
       const { branch, commits } = r;
       notifications().notify({
         group: "clipcode",
-        level: "info",
+        // One patch has no number, so that alone is no reason to worry.
+        level: r.maybeMissing || r.openEnd ? "warning" : "info",
         title: tx`Restored ${commits} commits as the branch ${branch}.`,
+        body: branchRestoreNotes(r).join("\n") || undefined,
       });
       void refreshNow();
     } catch (e) {

@@ -54,6 +54,7 @@ import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { menuGroupItems } from "@/workbench/contributions";
 import {
+  branchRestoreNotes,
   copyBranchSeries,
   copyClip,
   copyCommitsLog,
@@ -320,4 +321,13 @@ it("says what copied branch commits do not carry", async () => {
   await copyBranchSeries("topic", true);
   const { body } = notify.mock.calls[1]![0];
   for (const said of ["each merge", "1234abcd", "5678abcd"]) expect(body).toContain(said);
+});
+
+it("says what a restored text leaves open", () => {
+  const whole = { branch: "b", commits: 3, maybeMissing: 0, openEnd: false, unnumbered: false };
+  expect(branchRestoreNotes(whole)).toEqual([]);
+  const notes = branchRestoreNotes({ ...whole, maybeMissing: 2, openEnd: true, unnumbered: true });
+  expect(notes).toHaveLength(3);
+  expect(notes[0]).toContain("from 3");
+  expect(notes[0]).toContain("the 2 commits before");
 });
