@@ -983,15 +983,19 @@ impl TransferImportPlan {
     /// If any destination repo or file changed after preview, returns a stale error
     /// and writes nothing.
     pub fn apply(&self, selection: &RestoreSelection) -> Result<RestoreExecutionResult, TransferError> {
-        self.apply_observed(selection, &mut |_, _| {})
+        self.apply_observed(selection, &|_| true, &mut |_, _| {}, &mut |_| {})
     }
 
     /// [`Self::apply`] observing every committed write as it lands: a
-    /// remote worker's e2e paste-hold pauses after the first.
+    /// remote worker's e2e paste-hold pauses after the first. `keep` is told an existing file
+    /// right before it is replaced or deleted, while it still holds its content; `false` leaves it alone.
+    /// `after_delete` is told each file that was deleted.
     pub fn apply_observed(
         &self,
         selection: &RestoreSelection,
+        keep: &dyn Fn(&Path) -> bool,
         after_write: &mut dyn FnMut(&restore::CreateOperation, &restore::CreateOutcome),
+        after_delete: &mut dyn FnMut(&Path),
     ) -> Result<RestoreExecutionResult, TransferError> {
         // Lock before revalidating: a check made before the lock leaves a
         // gap another paste could write into.
@@ -1013,7 +1017,8 @@ impl TransferImportPlan {
                     .is_ok_and(|now| now == previewed.file_state)
             })
         };
-        Ok(restore::execute_restore_plan_observed(&self.restore_plan, selection, &unchanged, after_write))
+        let plan = &self.restore_plan;
+        Ok(restore::execute_restore_plan_observed(plan, selection, keep, &unchanged, after_write, after_delete))
     }
 }
 

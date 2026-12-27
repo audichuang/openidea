@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 mod checkouts;
 mod compat;
+mod fork_replaced;
 mod format;
 mod keep;
 mod restored;
@@ -282,6 +283,8 @@ struct State {
     checkout: Option<PathBuf>,
     left: BTreeMap<PathBuf, Left>,
     vouched: BTreeMap<PathBuf, Vouched>,
+    /// fork: files the user had replaced as a whole while turns ran.
+    replaced: BTreeMap<PathBuf, fork_replaced::Since>,
     /// What was asked of Git ahead of the update under way.
     checkouts: Checkouts,
     /// What the store was last asked to write for.
@@ -309,7 +312,7 @@ pub(super) struct Queue {
     recall: RwLock<BTreeSet<PathBuf>>,
     /// Settings › Agents › "Review edits in the editor"; off until the host says where to read it.
     setting: RwLock<Option<Setting>>,
-    edits: Mutex<Vec<Edit>>,
+    edits: Mutex<Vec<fork_replaced::Report>>,
     state: Mutex<State>,
     /// `None` until the queue of the project's store is read.
     store: Mutex<Option<store::Store>>,
@@ -395,6 +398,8 @@ impl State {
     }
 
     fn ide_wrote(&mut self, path: PathBuf) {
+        // fork: no longer the file the user had replaced or deleted.
+        self.replaced.remove(&path);
         let Some(text) = read(&path) else { return };
         self.pending.retain(|p| p.edit.path != path);
         for turn in self.turns.values_mut() {
@@ -637,7 +642,7 @@ impl State {
         }
     }
 
-    fn edit(&mut self, edit: Edit) {
+    fn edit(&mut self, mut edit: Edit) {
         if edit.origin == Origin::Closed {
             return self.give_up(edit.path);
         }
@@ -645,6 +650,7 @@ impl State {
         {
             return;
         }
+        self.start_from_replaced(&mut edit);
         for turn in self.turns.values_mut() {
             turn.seen.insert(edit.path.clone(), edit.after.clone());
         }
@@ -1150,6 +1156,8 @@ impl State {
             scoped.extend(folders.into_iter().map(|dir| dir.join(".gitignore")));
         }
         candidates.extend(self.removed.paths().filter(|p| full || paths.contains(*p)).cloned());
+        // fork: back to what Git has, such a file differs from the replacement but not for Git.
+        candidates.extend(self.replaced.keys().filter(|p| full || paths.contains(*p)).cloned());
         for turn in self.turns.values_mut() {
             let Some(task) = turn.task.upgrade() else { continue };
             let (cwd, _, _) = task.last_turn();
@@ -1200,7 +1208,7 @@ impl State {
             if self.deleted.remove(&path) {
                 self.revision = self.revision.wrapping_add(1);
             }
-            if self.turns.values().any(|t| t.seen.get(&path) == Some(&text)) {
+            if self.turns.values().any(|t| t.seen.get(&path) == Some(&text)) || self.still_replaced(&path, &text) {
                 continue;
             }
             let mut prior = self.files.get(&path).map(|f| Some(f.text.clone()));
@@ -1216,7 +1224,7 @@ impl State {
                 }
                 prior = before_turns(&self.turns, &path, &mut self.checkouts);
             }
-            if prior == Some(None) {
+            if prior == Some(None) && !self.user_deleted(&path) {
                 let source = missing.iter().find(|p| self.files.get(*p).is_some_and(|f| similar(&f.text, &text)));
                 if let Some(old) = source
                     && let Some(mut file) = self.files.remove(old)
@@ -1310,7 +1318,15 @@ impl Shared {
         let (revision, waiting) = (state.revision, state.waiting());
         let edits = std::mem::take(&mut *self.review.edits.lock());
         let checkout = self.review_checkout(&state);
-        for mut edit in edits {
+        for report in edits {
+            // fork: a replaced file starts over at its place among the edits.
+            let mut edit = match report {
+                fork_replaced::Report::Edit(edit) => edit,
+                fork_replaced::Report::Replaced(replaced) => {
+                    state.replaced(replaced, &checkout);
+                    continue;
+                }
+            };
             // A document keeps the path it was opened by; the queue knows files by their real
             // one. Resolved here: the observer runs under the document's lock.
             if let Ok(real) = ide_core::canonicalize(&edit.path) {
@@ -1346,6 +1362,7 @@ impl Shared {
         }
         if state.turns.is_empty() {
             state.vouched.clear();
+            state.replaced.clear();
         }
         let active = state.active();
         self.review.active.store(active, Ordering::Release);
@@ -1817,7 +1834,8 @@ impl AgentManager {
         }
         let mut edits = self.shared.review.edits.lock();
         let wake = edits.is_empty();
-        edits.push(Edit { path: path.to_owned(), origin, absent: false, before: before.into(), after: after.into() });
+        let edit = Edit { path: path.to_owned(), origin, absent: false, before: before.into(), after: after.into() };
+        edits.push(fork_replaced::Report::Edit(edit));
         drop(edits);
         if wake {
             let shared = self.shared.clone();
