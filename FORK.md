@@ -68,7 +68,10 @@ What to read:
 What a merge waits for:
 
 - A PR merges once the jobs that test what it changed are green, even while `Fork CI passed` still waits on the macOS Rust tests or E2E: one that touches no Rust or UI code (docs, skills, CI config, `deny.toml`, frontend tests) does not wait for them (the user's call, 2026-12-13).
-- One that touches macOS-only Rust (`cfg(target_os = "macos")`) waits for the macOS job, the only one that compiles it.
+- A PR runs `Rust tests (macos-latest)` only when it touches macOS code, and then waits for it: that job is the only one that compiles such code. The Scope job decides from the content of the changed files, on both sides (`.github/scripts/fork-ci-macos.py`; its log names each file and why), and runs the job when it cannot tell. `develop`, `rebase/**` and manual runs are not narrowed.
+- So on any other PR the macOS tests and `Clippy (macOS)` first run on `develop`, after the merge. What to expect there is a changed signature that macOS code in another file uses, code left unused on macOS, or a test that behaves differently on macOS. To test it before the merge, run macOS alone on the branch: `gh workflow run fork-ci.yml -R audichuang/openidea --ref <branch> -f linux=false -f windows=false -f frontend=false -f e2e=false`.
+- A `develop` push checks only what it changed itself, so a docs or frontend push that replaces a queued run leaves the macOS job of the Rust merge before it unrun until the next Rust push. When the last `develop` run of a batch skipped it, dispatch `gh workflow run fork-ci.yml -R audichuang/openidea --ref develop`.
+- A macOS red on `develop` opens the issue `Fork CI failures on develop`, or comments on it when it is open. Handle it as "Handling a red job" says and fix it in a new PR, with the macOS-only run above when that PR skips the job itself. A red `Clippy (macOS)` also blocks a release of that commit unless an earlier full run of it was green ("A red after a green" below), so fix that one first. Revert the merge when the fix will take long.
 - Do not call the `Rust tests (macos-latest)` job stuck before about 90 min on a hosted runner, or 180 when its log says `target cache: no key; cold build` (the first develop run on a new base or of an ISO week).
 
 Handling a red job:

@@ -91,7 +91,7 @@ jobs:
           if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "rust=true" >> "$GITHUB_OUTPUT"; echo "web=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          git diff --name-only "$BASE...$GITHUB_SHA" | bash .github/scripts/fork-ci-scope.sh | tee -a "$GITHUB_OUTPUT"
+          git diff --name-only "$BASE...$GITHUB_SHA" | bash .github/scripts/fork-ci-scope.sh "$BASE" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
       # Why: E2E is most of a web change's wait and is not release evidence; a develop push whose tree a PR
       # run already passed every E2E shard on, against the same develop commit, would only run it again.
       # Anything else (another tree, develop moved before the merge, an API error) runs E2E.
@@ -109,6 +109,9 @@ jobs:
       - id: jobs
         env:
           INPUTS: ${{ toJSON(inputs) }}
+          # Why only a PR leaves macOS out: that job takes over an hour of a runner that does one at a time, and the
+          # develop push tests the merge again. Every other event keeps it.
+          MACOS: ${{ github.event_name != 'pull_request' || steps.scope.outputs.macos != 'false' }}
           # One entry per OS; slices > 1 splits it with nextest --partition slice:k/n.
           # macOS: clippy and every test in one job. Hosted, it spends about 45 min building, 30 testing and 6-12
           # in clippy (12-19..21), but a second hosted macOS arm64 job was not acquired by any runner (run
@@ -143,7 +146,7 @@ jobs:
             jq -r 'to_entries[] | "\(.key)=\(.value)"' <<< "$on"
             echo "partial=$(jq 'any(.[]; . == false)' <<< "$on")"
             echo "clippy=$(jq -c '[if .linux then "ubuntu-22.04" else empty end, if .windows then "windows-latest" else empty end]' <<< "$on")"
-            echo "tests=$(jq -c --argjson on "$on" '[.[] | select($on[.group]) | . as $l
+            echo "tests=$(jq -c --argjson on "$on" --argjson macos "$MACOS" '[.[] | select($on[.group] and (.group != "macos" or $macos)) | . as $l
             | if $l.slices > 1 then range(1; $l.slices + 1) as $k | $l + {partition: "\($k)/\($l.slices)"} else $l end
             | del(.group, .slices)]' <<< "$LEGS")"
           } | tee -a "$GITHUB_OUTPUT"
@@ -750,7 +753,7 @@ jobs:
         run: |
           # A job the scope skipped is fine; any failure or cancellation is not.
           echo "$RESULTS"
-          echo "$RESULTS" | grep -Eq '"(failure|cancelled)"' && exit 1 || exit 0
+          grep -Eq '"(failure|cancelled)"' <<< "$RESULTS" && exit 1 || exit 0
       # Why: a matrix leg cancelled before it got a runner still rolls up as `success` in
       # needs.<job>.result (macOS on run 44085308654, #334), so read every job of this attempt,
       # reruns' carried-over jobs included.
