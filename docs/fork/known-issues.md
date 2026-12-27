@@ -57,8 +57,8 @@
 | — | 視窗群組（macOS）：把分頁從「全螢幕、其他分頁都在休眠」的群組移到另一個群組時，若剛喚醒來頂替的分頁在全螢幕轉場期間被關掉，加入會被拒，移動的分頁落單；休眠分頁不遺失，轉場結束後再加入一次即可 | `src-tauri/src/window_groups.rs` 第二次 `show_replacement` 之後沒有再等；`rollback_join` 不放回來源群組 | 讀碼推論，未重現；修法：重複「顯示替代分頁、等轉場」到穩定，隨 fork 的轉場檢查一起列上游 PR 候選 | PR #1259 |
 | — | Agent 任務的行內 diff 評論還沒送出（含輸入中的草稿）時，切到別的專案分頁後原分頁休眠，評論會消失：休眠防護只看文件、一般審查草稿、圖片與 PR 草稿，不看這個只在記憶體的 store | 上游 `src/features/app/closeGuard.ts` `hasUnsavedChanges`、`src/features/agents/diffReviewComments.ts:122`（`l0ng-ai/openidea#13270`） | 單元測試重現（有評論時 `hasUnsavedChanges()` 為 false；兩檔與 NB 相同）；上游 PR 候選：把待送評論與草稿算進 `hasUnsavedChanges` | PR #1274 |
 | — | 完整的狀態讀取失敗後剛好找到新的巢狀儲存庫，而下一次完整讀取成功前只刷新了其他儲存庫時，新儲存庫的檔案會離開原本的變更清單（只丟分組，檔案內容不受影響） | `src/features/vcs/store.ts` 的 `rootsSettled`（fork 在讀取失敗時沿用上次的狀態） | 讀碼推論，三個條件要接連發生。修法：按儲存庫記錄哪些已讀到，局部刷新只清已讀儲存庫的歸屬。不要只收緊成「完整讀取成功才算」：試過，正常情況也會停住 | PR #1274 |
-| — | 遠端開發視窗的 Go to DDL 會先刪掉舊的 DDL 檔再建立新檔，建立失敗（例如斷線）時舊檔已經沒了 | 上游 `src/features/database/store.ts` `writeDdlFile` | 單元測試在上游原檔重現了呼叫順序，未實機測；上游 PR 候選 | PR #1284 |
 | — | Windows／Linux：焦點在 Agent 輸入框時，Ctrl+Alt+Shift+V 開啟上游的貼上歷史，不是 ClipCode 還原；其他地方與選單照舊 | 上游 `src/platform/keymaps/intellij-windows.ts:639` | 讀碼；照上游的快捷鍵 | PR #1284 |
 | — | 快速修正選單在游標上方、預覽疊在旁邊時，滑鼠移過項目清單會跳動；E2E 3/12 因此紅（`e2e/codeInsight.spec.ts:959`「above the caret, stacked」） | 上游 `e2e/codeInsight.spec.ts:981` | 純上游 `03fd8e29c` 本機重現；上游 PR 候選 | PR #1284 |
+| — | 未追蹤檔超過 50,000 個時，Agent 那一輪把大資料夾加進 `.gitignore` 後，Last Turn 的 Rollback 會刪掉使用者原有的未追蹤檔 | 上游 `crates/ide-vcs/src/status.rs` 的 `UNTRACKED_LIMIT` 折疊，與 `crates/ide-agent/src/worktree.rs` 的 `snapshot_repo_rows` | 純上游 `679730a3e` 上用測試重現；上游 PR 候選 | PR #1334 |
 
 <!-- prettier-ignore-end -->
