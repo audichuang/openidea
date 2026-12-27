@@ -5765,6 +5765,7 @@ dependencies = [
  "ignore",
  "libc",
  "notify",
+ "rayon",
  "redb",
  "regex-lite",
  "serde",

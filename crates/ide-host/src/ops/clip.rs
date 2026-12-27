@@ -1510,27 +1510,6 @@ pub struct ClipBranchSeries {
     pub squashed: bool,
 }
 
-fn git_out(repo: &Path, args: &[&str], stdin: Option<&str>) -> IdeResult<String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("git")
-        .args(args)
-        .current_dir(repo)
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(err)?;
-    if let Some(text) = stdin {
-        child.stdin.take().expect("piped").write_all(text.as_bytes()).map_err(err)?;
-    }
-    let out = child.wait_with_output().map_err(err)?;
-    if !out.status.success() {
-        return Err(IdeError::invalid(String::from_utf8_lossy(&out.stderr).trim().to_string()));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
 /// Copies `branch`'s commits since its fork point from `base` (default: main / master /
 /// develop / dev / trunk), or its entire history (`full`).
 pub fn copy_branch_series(repo: &Path, branch: &str, base: Option<&str>, full: bool) -> IdeResult<ClipBranchSeries> {
@@ -1540,60 +1519,18 @@ pub fn copy_branch_series(repo: &Path, branch: &str, base: Option<&str>, full: b
     Ok(ClipBranchSeries { text, commits, base, cut, lossy, squashed })
 }
 
-/// Pins `git show` / `git log` text against the user's Git config.
-const LOG_CONFIG: [&str; 6] =
-    ["-c", "core.quotePath=false", "-c", "i18n.logOutputEncoding=UTF-8", "-c", "log.showSignature=false"];
-const LOG_FORMAT: [&str; 4] = [
-    "--format=format:commit %H%d%nParents:% p%nAuthor: %an <%ae>%nDate:   %ad%n%n%w(0,4,4)%B",
-    "--date=default",
-    "--decorate=short",
-    "--no-notes",
-];
-const DIFF_FORMAT: [&str; 6] =
-    ["--no-color", "--no-ext-diff", "--no-textconv", "-M", "--src-prefix=a/", "--dst-prefix=b/"];
-
-/// What a pull request of `tip` into `base` holds, as text for reading: the full message of every commit
-/// of `base..tip` (oldest first, headers as in [`copy_commits_log`]), then one diff from the merge base,
-/// so a line changed twice shows once.
-pub fn copy_range_log(repo: &Path, base: &str, tip: &str) -> IdeResult<String> {
-    // Resolved first: a name could read as an option, and a branch could move between the commands.
-    let commit = |rev: &str| -> IdeResult<String> {
-        let spec = format!("{rev}^{{commit}}");
-        Ok(git_out(repo, &["rev-parse", "--verify", "--end-of-options", &spec], None)?.trim().to_string())
-    };
-    let (base, tip) = (commit(base)?, commit(tip)?);
-    let merge_base = git_out(repo, &["merge-base", &base, &tip], None)?.trim().to_string();
-    let range = format!("{base}..{tip}");
-    let mut args = LOG_CONFIG.to_vec();
-    args.extend(["log", "--no-color", "--no-patch", "--topo-order", "--reverse"]);
-    args.extend(LOG_FORMAT);
-    args.push(&range);
-    let log = git_out(repo, &args, None)?;
-    let mut args = LOG_CONFIG.to_vec();
-    args.push("diff");
-    args.extend(DIFF_FORMAT);
-    args.extend([merge_base.as_str(), tip.as_str()]);
-    let diff = git_out(repo, &args, None)?;
-    let short = |id: &str| id[..id.len().min(10)].to_string();
-    Ok(format!("{}\n\nDiff {}..{} (all commits above):\n\n{diff}", log.trim_end(), short(&merge_base), short(&tip)))
+/// Copy Log and Diff of a pull request ([`ide_vcs::fork_show::range_log`]).
+pub fn copy_range_log(repo: &Path, base: &str, tip: &str, cancel: &ide_core::CancellationToken) -> IdeResult<String> {
+    ide_vcs::fork_show::range_log(repo, base, tip, cancel)
 }
 
-/// The commits `revs`, in that order, as `git show` text for reading. The header is Git's own plus a
-/// `Parents:` line on every commit, so a reader can tell which commit follows which when branches
-/// interleave; a merge's diff is `--cc` (what the merge itself changed). The options pin the output
-/// against the user's Git config.
-pub fn copy_commits_log(repo: &Path, revs: &[String]) -> IdeResult<String> {
+/// Copy Log and Diff of the commits `revs` ([`ide_vcs::fork_show::commits_log`]).
+pub fn copy_commits_log(repo: &Path, revs: &[String], cancel: &ide_core::CancellationToken) -> IdeResult<String> {
     let hex = |r: &String| (4..=64).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_hexdigit());
     if revs.is_empty() || !revs.iter().all(hex) {
         return Err(IdeError::invalid("invalid revision"));
     }
-    let mut args = LOG_CONFIG.to_vec();
-    args.push("show");
-    args.extend(DIFF_FORMAT);
-    args.extend(LOG_FORMAT);
-    args.extend(["--cc", "--stdin"]);
-    // Stdin, not arguments: a long selection would pass Windows' command-line limit.
-    git_out(repo, &args, Some(&revs.join("\n")))
+    ide_vcs::fork_show::commits_log(repo, revs, cancel)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -2195,10 +2132,20 @@ pub async fn clip_copy_branch_series(
 
 /// Copy Log and Diff: `revs` (in the order to print) as `git show` text.
 #[command(trust = trusted)]
-pub async fn clip_copy_commits_log(host: &Host, window: &str, repo: PathBuf, revs: Vec<String>) -> IdeResult<String> {
+pub async fn clip_copy_commits_log(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    repo: PathBuf,
+    revs: Vec<String>,
+) -> IdeResult<String> {
     host.project(window)?;
     host.ensure_git_enabled(window)?;
-    blocking(move || copy_commits_log(&repo, &revs)).await
+    let cancel = host.begin_request(request);
+    let result = blocking(move || copy_commits_log(&repo, &revs, &cancel)).await;
+    host.end_request(request);
+    ide_core::memory::release_free_pages_soon();
+    result
 }
 
 /// Copy Log and Diff of a pull request: the messages of `base..tip` and their diff as one.
@@ -2206,13 +2153,18 @@ pub async fn clip_copy_commits_log(host: &Host, window: &str, repo: PathBuf, rev
 pub async fn clip_copy_range_log(
     host: &Host,
     window: &str,
+    request: ide_core::RequestId,
     repo: PathBuf,
     base: String,
     tip: String,
 ) -> IdeResult<String> {
     host.project(window)?;
     host.ensure_git_enabled(window)?;
-    blocking(move || copy_range_log(&repo, &base, &tip)).await
+    let cancel = host.begin_request(request);
+    let result = blocking(move || copy_range_log(&repo, &base, &tip, &cancel)).await;
+    host.end_request(request);
+    ide_core::memory::release_free_pages_soon();
+    result
 }
 
 /// Paste Branch Commits: restores an mbox as the new branch `name` (`git am --3way`).
@@ -3900,6 +3852,10 @@ mod tests {
         assert_eq!(fs::read_to_string(b.join("x.txt")).unwrap(), "appeared meanwhile\n");
     }
 
+    fn never() -> ide_core::CancellationToken {
+        ide_core::CancellationToken::new()
+    }
+
     #[test]
     fn commits_log_reads_as_git_show_with_merges_as_combined_diffs() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3922,7 +3878,7 @@ mod tests {
         // Differs from both parents, like a conflict resolved by hand.
         let hand = commit("o.txt", "by hand\n", "merge with an edit");
 
-        let text = copy_commits_log(&a, &[topic.clone(), clean.clone(), hand.clone()]).unwrap();
+        let text = copy_commits_log(&a, &[topic.clone(), clean.clone(), hand.clone()], &never()).unwrap();
         let block = |sha: &str| {
             let from = text.find(&format!("commit {sha}")).unwrap();
             let rest = &text[from + 7..];
@@ -3940,9 +3896,9 @@ mod tests {
         assert!(!ide_clip::branch_series::is_series(&text));
 
         for bad in ["HEAD", "--all", ""] {
-            assert!(copy_commits_log(&a, &[bad.to_string()]).is_err(), "{bad}");
+            assert!(copy_commits_log(&a, &[bad.to_string()], &never()).is_err(), "{bad}");
         }
-        assert!(copy_commits_log(&a, &[]).is_err());
+        assert!(copy_commits_log(&a, &[], &never()).is_err());
     }
 
     #[test]
@@ -3957,7 +3913,7 @@ mod tests {
         // Only on the base: neither its message nor its file belongs to the pull request.
         commit_file(&a, "base-only.txt", Some("b\n"), "base moved");
 
-        let text = copy_range_log(&a, "refs/heads/main", &tip).unwrap();
+        let text = copy_range_log(&a, "refs/heads/main", &tip, &never()).unwrap();
         let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} missing in {text}"));
         assert!(at("    first\n") < at("    second\n") && at("    why it changed") < at("    third\n"), "{text}");
         assert!(at("    third\n") < at("diff --git a/檔 案.txt"), "{text}");
@@ -3965,7 +3921,7 @@ mod tests {
         assert_eq!(text.matches("diff --git").count(), 1, "{text}");
         assert!(text.contains("+final") && !text.contains("draft"), "{text}");
         assert!(!text.contains("base moved") && !text.contains("base-only"), "{text}");
-        assert!(copy_range_log(&a, "--all", &tip).is_err());
+        assert!(copy_range_log(&a, "--all", &tip, &never()).is_err());
     }
 
     #[test]

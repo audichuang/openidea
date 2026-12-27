@@ -1,13 +1,13 @@
 # Copy Log and Diff (commits as text)
 
-Git Log and Git Graph right-click → Copy Log and Diff (`clip.copyCommitsLog`) puts the selected commits on the clipboard as `git show` text, oldest first, each with a `Parents:` line; a merge shows its `--cc` diff. It is plain text for a reader (a person or a model), not a ClipCode payload.
+Git Log and Git Graph right-click → Copy Log and Diff (`clip.copyCommitsLog`) puts the selected commits on the clipboard as `git show` text (read in the app, `crates/ide-vcs/src/fork_show.rs`), oldest first, each with a `Parents:` line; a merge shows its `--cc` diff. It is plain text for a reader (a person or a model), not a ClipCode payload.
 
 ## Driving it (works with `bridge-js.mjs` alone)
 
 - Fixture: `scripts/merge-shapes-repo.sh "$S/repo"` (24 commits, 6 merges, fixed hashes), opened with `openProjectInWindow`.
 - Git Log rows are virtualised: pick rows by their text, not by index, and scroll the list for rows outside the viewport. Shift-click selects a range, ⌘-click adds one.
 - A right-click on a row outside the selection replaces the selection with that row, in both views.
-- The Git Log command refuses a repository that is not an open project ("external Git log is not open"): for a repository opened only for scale, take the hashes with `git rev-list` in the shell and call `commands.clipCopyCommitsLog(repo, revs)`.
+- The Git Log command refuses a repository that is not an open project ("external Git log is not open"): for a repository opened only for scale, take the hashes with `git rev-list` in the shell and call `commands.clipCopyCommitsLog(nextRequestId(), repo, revs)`.
 - `git show --stdin` prints a repeated hash once, so a scale run needs that many real commits.
 
 ## Proof
