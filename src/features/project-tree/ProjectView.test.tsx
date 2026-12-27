@@ -124,6 +124,13 @@ function dispatchViaKeymap() {
   uninstallDispatcher = installKeyboardDispatcher(window);
 }
 
+// Deleting a file loads this for its usage search. On a slow machine the first load outlasts waitFor's second,
+// and the search's "Delete" progress dialog stays open into the next tests.
+// Before each test, because one of them resets the loaded modules.
+beforeEach(async () => {
+  await import("@/editor/refactor");
+});
+
 beforeEach(() => {
   localStorage.clear();
   fs = new MemoryFs(
