@@ -2081,7 +2081,18 @@ pub async fn clip_paste_apply(host: &Host, window: &str, apply: ClipPasteApply) 
     host.require_trust(window)?;
     let project = host.project(window)?;
     let git_access = host.ensure_git_enabled(window);
-    let (result, written) = blocking(move || apply_with_git_access(apply, git_access)).await?;
+    let projects = host.projects();
+    let (result, written) = blocking(move || {
+        let applied = apply_with_git_access(apply, git_access)?;
+        // The user restored these files: an agent's running command must not get them to undo.
+        for open in projects {
+            for path in &applied.1 {
+                open.agents.review_ide_created(path);
+            }
+        }
+        Ok(applied)
+    })
+    .await?;
     // The user confirmed the overwrite: open editors in every project and window show the restored
     // content, not their unsaved buffer (a stale one could save over it). Projects that do not have
     // a path open skip it. Text is written as UTF-8: a file kept in an encoding that misreads it
