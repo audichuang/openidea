@@ -411,6 +411,21 @@ impl State {
         }
     }
 
+    /// fork: see `AgentManager::review_user_replaced`.
+    fn user_replaced(&mut self, path: PathBuf, text: &str, bytes: &[u8]) {
+        self.pending.retain(|p| p.edit.path != path);
+        self.unsaved.remove(&path);
+        self.left.remove(&path);
+        self.deleted.remove(&path);
+        if self.files.remove(&path).is_some() {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        for turn in self.turns.values_mut() {
+            turn.seen.insert(path.clone(), text.to_owned());
+        }
+        self.vouch(&path, bytes);
+    }
+
     fn stamp(&self) -> Stamp {
         (self.revision, self.mid_turn(), self.heads.clone(), self.unsaved.len())
     }
@@ -1883,6 +1898,18 @@ impl AgentManager {
         }
         let path = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         self.shared.review_update(|state| state.vouch(&path, bytes));
+    }
+
+    /// fork: the user replaced the whole file with `bytes` (a ClipCode restore): it leaves the
+    /// queue, unsaved buffer included, and what an agent changes in it later starts from these
+    /// bytes. One update, so that no scan finds it half told. A file that is not text is left as is.
+    pub fn review_user_replaced(&self, path: &Path, bytes: &[u8]) {
+        if !self.observing_review() || bytes.len() as u64 > worktree::SAVED_MAX || ide_vfs::looks_binary(bytes) {
+            return;
+        }
+        let Some((text, _)) = format::decode(bytes) else { return };
+        let path = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        self.shared.review_update(|state| state.user_replaced(path, &text, bytes));
     }
 
     pub fn review_files(&self) -> Vec<AgentReviewFile> {

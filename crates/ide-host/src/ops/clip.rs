@@ -2090,31 +2090,25 @@ pub async fn clip_paste_apply(host: &Host, window: &str, apply: ClipPasteApply) 
     let project = host.project(window)?;
     let git_access = host.ensure_git_enabled(window);
     let projects = host.projects();
-    let (result, written) = blocking(move || {
-        // The user restored these files: an agent's running command must not get them to undo.
-        // Told as each one lands, before the watcher sees it.
+    let (result, _) = blocking(move || {
+        // Each file is told as it lands, before an agent's running command can touch it again.
         apply_with_git_access(apply, git_access, &|path, bytes| {
             for open in &projects {
-                // The restore replaces an unsaved buffer, as a save would: the queue forgets it.
-                open.agents.review_edit(path, ide_agent::review::Origin::Save, "", "");
-                open.agents.review_ide_created(path);
-                // What the agent changes in it later can be undone to these bytes.
-                open.agents.review_user_saved(path, bytes);
+                // The user restored it: not an agent's edit to undo.
+                open.agents.review_user_replaced(path, bytes);
+                // The user confirmed the overwrite: open editors in every project and window show the
+                // restored content, not their unsaved buffer (a stale one could save over it). Projects
+                // that do not have a path open skip it. Text is written as UTF-8: a file kept in an
+                // encoding that misreads it is kept as UTF-8 from now on, or it would open garbled again.
+                for path in open.documents.reload_overwritten(&[path.to_owned()]) {
+                    if let Err(e) = crate::ops::doc::remember_encoding(open, &path, "utf-8") {
+                        tracing::warn!("the encoding of {} was not kept: {e}", path.display());
+                    }
+                }
             }
         })
     })
     .await?;
-    // The user confirmed the overwrite: open editors in every project and window show the restored
-    // content, not their unsaved buffer (a stale one could save over it). Projects that do not have
-    // a path open skip it. Text is written as UTF-8: a file kept in an encoding that misreads it
-    // is kept as UTF-8 from now on, or it would open garbled again.
-    for open in host.projects() {
-        for path in open.documents.reload_overwritten(&written) {
-            if let Err(e) = crate::ops::doc::remember_encoding(&open, &path, "utf-8") {
-                tracing::warn!("the encoding of {} was not kept: {e}", path.display());
-            }
-        }
-    }
     project.sink.emit(ide_core::IdeEvent::VcsChanged { root: project.root.clone().into() });
     Ok(result)
 }
