@@ -158,7 +158,7 @@ main 基底的鎖（`vX.Y.Z-main-<9 碼>`）走 develop-moved 或 approved 時�
 4. rebase 完先做第 3d 步的防護核對，再重新產生生成檔（在 Mac mini 上 Rust 一律走 `rust-remote`）：
    - `pnpm install --lockfile-only`；`rust-remote --pull Cargo.lock metadata --format-version 1 > /dev/null`。
    - `rust-remote --pull src/bindings.ts --pull src-tauri/tests/commands.snap test -p openidea --test export_bindings`：衝突時取上游那邊會丟掉該 commit 帶的 fork 指令，不能只取上游。
-   - 列出 `Cargo.lock` 裡既不在 OLD_DEVELOP 也不在 vNEW 的外部套件版本，有就用 `rust-remote --pull Cargo.lock update -p <名>@<新版> --precise <OLD_DEVELOP 的版本>` 退回，或在 PR 說明寫為什麼要新版（重產會默默升級 fork 專用的套件，曾弄壞 Windows）：
+   - 列出 `Cargo.lock` 裡既不在 OLD_DEVELOP 也不在 vNEW 的外部套件版本，有就用 `rust-remote --pull Cargo.lock update -p <名>@<新版> --precise <OLD_DEVELOP 的版本>` 退回，或在 PR 說明寫為什麼要新版（重產會默默升級 fork 專用的套件，曾弄壞 Windows）。`update -p` 也會把不相關套件的相依改到別的版本（升 zbus 時 17 個套件的 `windows-sys`、`syn`、`getrandom` 被降版）：用 `git diff Cargo.lock` 逐項看，把無關的還原，再用 `cargo metadata --locked` 驗證。列法：
 
    ```sh
    pairs() { awk '/^\[\[package\]\]/{if(s)print n" "v; n=v=s=""} /^name = /{n=$3} /^version = /{v=$3} /^source = /{s=1} END{if(s)print n" "v}' | sort -u; }
@@ -210,9 +210,11 @@ main 基底的鎖（`vX.Y.Z-main-<9 碼>`）走 develop-moved 或 approved 時�
 
 這幾項不取代下面的完整閘門。看起來是上游也紅的，記下證據照常推，由第 3 步 Fork CI 的上游對照判斷。
 
-**完整閘門**：先在 PR 留言「本機閘門開始」（心跳）。各自跑、全部跑完再看結果：`pnpm knip`、`pnpm test`，以及 `rust-remote clippy --workspace --all-targets -- -D warnings`（快速檢查已在同一個 SHA 跑過就不重跑）。不跑整套 nextest、不在上游基底做本機對照：Rust 測試以第 3 步 Fork CI 在三個平台的結果為準。完整閘門可以和第 3 步的 Fork CI、第 3b 步的審查同時跑，不用等 CI。
+**完整閘門**：先在 PR 留言「本機閘門開始」（心跳）。各自跑、全部跑完再看結果：`pnpm knip`、`pnpm test`（本機負載高時改 `pnpm vitest run --maxWorkers=4`：語法解析有 50～200 毫秒的上限，負載 30 以上時每次紅的測試都不同），以及 `rust-remote clippy --workspace --all-targets -- -D warnings`（快速檢查已在同一個 SHA 跑過就不重跑）。不跑整套 nextest、不在上游基底做本機對照：Rust 測試以第 3 步 Fork CI 在三個平台的結果為準。完整閘門可以和第 3 步的 Fork CI、第 3b 步的審查同時跑，不用等 CI。
 
 **同一個 worktree 同時只跑一個 `rust-remote`**（bindings → clippy → targeted check 依序；前端閘門在本機，可以同時跑）：它把 worktree rsync 到 ubuntu 的 `build/<目錄名>` 再跑 cargo，兩條重疊時遠端的測試執行檔會不見。不同目錄名的 worktree 在遠端是不同目錄，可以平行。
+
+測試（nextest、test）不指定主機，讓 `rust-remote` 自己挑（外送只到 Linux 的 ttnas）；只在 ttnas 失敗的才用 `RUST_REMOTE_HOST=ubuntu` 重跑對照。clippy 要涵蓋 Linux 專用程式碼時指定 ubuntu，因為外送可能落到 MacBook Pro。
 
 - 中斷過的 `rust-remote` 要連遠端一起停：先停本機那條的整棵程序樹（含 rsync、ssh），再跑 `ssh -n ubuntu 'for p in /proc/[0-9]*; do readlink "$p/cwd" 2>/dev/null | grep -Eq "^$(readlink -f "$HOME/build")/<MAIN 的目錄名>(/|$)" && echo "${p#/proc/}"; done; echo end'`，把列出的 pid 所在的程序群組 kill（`kill -- -$(ps -o pgid= -p <pid> | tr -d ' ')`），輸出只剩 `end` 才在 `MAIN` 跑下一條；確認不了就交人。
 - `MAIN` 有任何閘門在跑時不改 `MAIN` 的檔：測試會在執行中讀原始檔，`rust-remote` 結束時還會把遠端的 `Cargo.lock` 拉回來。修正另開 `git worktree add --detach ../ar-$RUN-fix HEAD`（它和每個 PR worktree 都先在裡面跑 `pnpm install --frozen-lockfile --ignore-scripts` 再 commit，pre-commit 要用本地的 lint-staged），閘門跑完再 `git cherry-pick` 回 `MAIN`。
