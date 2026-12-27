@@ -703,7 +703,10 @@ jobs:
       - run: apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core
       - run: pnpm install --frozen-lockfile
       # Why grep-invert (#813): one fork-environment test. On every shard because Playwright filters before sharding.
-      - run: pnpm e2e --shard=${{ matrix.shard }}/12 --grep-invert "mainToolbarLayout\.spec\.ts the main toolbar compresses long labels before a short branch name"
+      # Why --trace: the config's retain-on-failure records every test, and each one loads about 2400 dev-server modules
+      # (90 MB). That cost a third of the time and was the main reason start-up passed its 10 s wait on slow runners. A test that
+      # fails twice still leaves the trace of its retry.
+      - run: pnpm e2e --shard=${{ matrix.shard }}/12 --trace=on-first-retry --grep-invert "mainToolbarLayout\.spec\.ts the main toolbar compresses long labels before a short branch name"
         env:
           HOME: /root
       - uses: actions/upload-artifact@v6
