@@ -2092,14 +2092,26 @@ async fn agent_review_clipcode_restored_files_are_not_the_agents() {
     f.commit();
     let id = f.start().await;
     let project = f.host.project("main").unwrap();
-    project.documents.open(&open).unwrap();
+    // An unsaved edit in it: the restore replaces that too.
+    let doc = project.documents.open(&open).unwrap();
+    let typed = ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: "typed ".into() }] };
+    project.documents.edit(doc.id, doc.version, typed).unwrap();
     f.write("agents.txt", "agent\n");
     let text = ["open.txt", "closed.txt", "made.txt"].map(|name| format!("// file: {name}\nrestored\n")).join("\n");
     let preview = clip_paste_preview(&f.host, "main", text, None, None, false, vec![], vec![]).await.unwrap();
     let apply = ClipPasteApply { id: preview.id, overwrite: vec![0, 1, 2], ..Default::default() };
     let result = clip_paste_apply(&f.host, "main", apply).await.unwrap();
     assert_eq!((result.created, result.overwritten), (1, 2), "{:?}", result.errors);
-    f.notify(&[open, closed, f.root.join("made.txt"), agents.clone()]);
+    f.notify(&[open, closed.clone(), f.root.join("made.txt"), agents.clone()]);
+    until(|| project.agents.review_files().iter().any(|x| x.path.0 == agents)).await;
+    project.documents.close(doc.id);
+    assert_eq!(project.agents.review_files().iter().map(|x| &x.path.0).collect::<Vec<_>>(), [&agents]);
+    // What the agent then changes in a restored file is its own, and Undo gives back the restore.
+    let restored = read(&closed);
+    fs::write(&closed, format!("{restored}\nagent\n")).unwrap();
+    f.notify(std::slice::from_ref(&closed));
     let files = f.finish(&id).await;
-    assert_eq!(files.iter().map(|x| &x.path.0).collect::<Vec<_>>(), [&agents]);
+    assert_eq!(files.iter().map(|x| &x.path.0).collect::<Vec<_>>(), [&agents, &closed]);
+    agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap();
+    assert_eq!((read(&agents), read(&closed)), ("old\n".into(), restored));
 }

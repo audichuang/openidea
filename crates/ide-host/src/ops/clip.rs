@@ -1393,10 +1393,15 @@ pub fn paste_apply(req: ClipPasteApply) -> IdeResult<ClipPasteResult> {
 /// Like [`paste_apply`], also returning the files the restore wrote (created
 /// or overwritten), so open documents can be reloaded from disk.
 pub fn paste_apply_with_paths(req: ClipPasteApply) -> IdeResult<(ClipPasteResult, Vec<PathBuf>)> {
-    apply_with_git_access(req, Ok(()))
+    apply_with_git_access(req, Ok(()), &|_, _| {})
 }
 
-fn apply_with_git_access(req: ClipPasteApply, git_access: IdeResult<()>) -> IdeResult<(ClipPasteResult, Vec<PathBuf>)> {
+/// `on_write` is told each restored file and what was written to it, as it lands.
+fn apply_with_git_access(
+    req: ClipPasteApply,
+    git_access: IdeResult<()>,
+    on_write: &dyn Fn(&Path, &[u8]),
+) -> IdeResult<(ClipPasteResult, Vec<PathBuf>)> {
     let (_, pending) = {
         let mut guard = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         guard.as_mut().and_then(|m| m.remove(&req.id))
@@ -1430,7 +1435,10 @@ fn apply_with_git_access(req: ClipPasteApply, git_access: IdeResult<()>) -> IdeR
                 .map(|op| op.relative_path.clone().unwrap_or_else(|| op.raw_path.clone()))
                 .collect();
             let r = plan
-                .apply_observed(&selection, &mut |op, _| written.push(op.absolute_path.clone()))
+                .apply_observed(&selection, &mut |op, _| {
+                    on_write(&op.absolute_path, op.non_text.as_ref().map_or(op.content.as_bytes(), |n| &n.bytes));
+                    written.push(op.absolute_path.clone());
+                })
                 .map_err(|e| IdeError::invalid(e.paste_message()))?;
             let result = ClipPasteResult {
                 created: n(r.created_count),
@@ -2083,14 +2091,17 @@ pub async fn clip_paste_apply(host: &Host, window: &str, apply: ClipPasteApply) 
     let git_access = host.ensure_git_enabled(window);
     let projects = host.projects();
     let (result, written) = blocking(move || {
-        let applied = apply_with_git_access(apply, git_access)?;
         // The user restored these files: an agent's running command must not get them to undo.
-        for open in projects {
-            for path in &applied.1 {
+        // Told as each one lands, before the watcher sees it.
+        apply_with_git_access(apply, git_access, &|path, bytes| {
+            for open in &projects {
+                // The restore replaces an unsaved buffer, as a save would: the queue forgets it.
+                open.agents.review_edit(path, ide_agent::review::Origin::Save, "", "");
                 open.agents.review_ide_created(path);
+                // What the agent changes in it later can be undone to these bytes.
+                open.agents.review_user_saved(path, bytes);
             }
-        }
-        Ok(applied)
+        })
     })
     .await?;
     // The user confirmed the overwrite: open editors in every project and window show the restored
