@@ -8,7 +8,7 @@ import { branchRef } from "./viewState";
 /** Commits added to the graph at a time: laying out more in one go drops frames on a merge-heavy history. */
 export const PAGE = 300;
 /** Commits a later request asks for: each walks the whole history again whatever its size. */
-export const NEXT_PAGE = 3000;
+export const NEXT_PAGE = 1500;
 
 export interface GraphFilters {
   /** Branches to show; empty: every branch. */
