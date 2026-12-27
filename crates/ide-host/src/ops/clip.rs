@@ -1581,6 +1581,8 @@ pub struct ClipBranchSeries {
     pub cut: Vec<String>,
     /// Commits whose message is not UTF-8 text, so characters were replaced.
     pub lossy: Vec<String>,
+    /// The commits had merges among them; restoring gives a straight line that ends in the same files.
+    pub flattened: bool,
     /// The commits do not apply without their merges, so each merge became one commit.
     pub squashed: bool,
 }
@@ -1590,8 +1592,8 @@ pub struct ClipBranchSeries {
 pub fn copy_branch_series(repo: &Path, branch: &str, base: Option<&str>, full: bool) -> IdeResult<ClipBranchSeries> {
     let git = Git::open(repo).map_err(err)?;
     let copied = ide_clip::branch_series::copy(&git, branch, base, full).map_err(IdeError::invalid)?;
-    let ide_clip::branch_series::Copied { text, commits, base, cut, lossy, squashed } = copied;
-    Ok(ClipBranchSeries { text, held: None, commits, base, cut, lossy, squashed })
+    let ide_clip::branch_series::Copied { text, commits, base, cut, lossy, flattened, squashed } = copied;
+    Ok(ClipBranchSeries { text, held: None, commits, base, cut, lossy, flattened, squashed })
 }
 
 /// Copy Log and Diff of a pull request ([`ide_vcs::fork_show::range_log`]).

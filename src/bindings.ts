@@ -9131,6 +9131,8 @@ export type ClipBranchSeries = {
 	cut: string[],
 	/**  Commits whose message is not UTF-8 text, so characters were replaced. */
 	lossy: string[],
+	/**  The commits had merges among them; restoring gives a straight line that ends in the same files. */
+	flattened: boolean,
 	/**  The commits do not apply without their merges, so each merge became one commit. */
 	squashed: boolean,
 };

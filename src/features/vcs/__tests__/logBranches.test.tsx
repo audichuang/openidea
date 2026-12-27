@@ -56,7 +56,7 @@ import { ContextMenuHost, iconMarkup } from "@/ui";
 import * as branchOps from "../branchOps";
 import syncStyles from "../BranchSync.module.css";
 import { VcsDialogHost } from "../dialogs";
-import { registerClipActions } from "../clip";
+import { registerClipActions } from "../clipActions";
 import { buildLogTree, type LogTreeInput } from "../log/branchTree";
 import { BranchesPanel } from "../log/BranchesPanel";
 import { FilterBar } from "../log/FilterBar";

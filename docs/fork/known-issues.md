@@ -60,5 +60,7 @@
 | — | Windows／Linux：焦點在 Agent 輸入框時，Ctrl+Alt+Shift+V 開啟上游的貼上歷史，不是 ClipCode 還原；其他地方與選單照舊 | 上游 `src/platform/keymaps/intellij-windows.ts:639` | 讀碼；照上游的快捷鍵 | PR #1284 |
 | — | 快速修正選單在游標上方、預覽疊在旁邊時，滑鼠移過項目清單會跳動；E2E 3/12 因此紅（`e2e/codeInsight.spec.ts:959`「above the caret, stacked」） | 上游 `e2e/codeInsight.spec.ts:981` | 純上游 `03fd8e29c` 本機重現；上游 PR 候選 | PR #1284 |
 | — | 未追蹤檔超過 50,000 個時，Agent 那一輪把大資料夾加進 `.gitignore` 後，Last Turn 的 Rollback 會刪掉使用者原有的未追蹤檔 | 上游 `crates/ide-vcs/src/status.rs` 的 `UNTRACKED_LIMIT` 折疊，與 `crates/ide-agent/src/worktree.rs` 的 `snapshot_repo_rows` | 純上游 `679730a3e` 上用測試重現；上游 PR 候選 | PR #1334 |
+| — | ClipCode：提交訊息結尾沒有換行時（`git commit --cleanup=verbatim`、`git commit-tree`），複製分支再還原會多一個換行；檔案、作者、日期不變 | `crates/ide-clip/src/branch_mail.rs` 的 `normal()`（`git am` 一定補行尾） | 實測；文字裡沒有地方記「結尾沒有換行」，要保留得改 IntelliJ、VS Code、Orca 共用的格式 | fork 已知限制（2026-12-27 驗收） |
+| — | ClipCode：`git clone --depth=1` 的分支頂端剛好是合併提交時，複製完整歷史不會提示合併會變成直線（還原結果不受影響） | `crates/ide-clip/src/branch_series.rs` 的 `copy()`：Git 不列出淺層邊界提交的父提交 | 讀碼與 `git log` 輸出（Codex）；修法：對邊界提交另讀原始標頭 | fork 已知限制（2026-12-27） |
 
 <!-- prettier-ignore-end -->

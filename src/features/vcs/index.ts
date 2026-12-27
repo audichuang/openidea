@@ -32,7 +32,7 @@ import { listedGroup } from "./changes";
 import { installChangelists } from "./changelists";
 import { trackStagingContext } from "./staging";
 import { registerHistoryActions, trackOperationContext } from "./historyActions";
-import { registerClipActions } from "./clip";
+import { registerClipActions } from "./clipActions";
 import { registerLogPaneActions } from "./logPaneActions";
 import {
   BRANCH_COMPARISON_KIND,
