@@ -9,6 +9,15 @@ use ide_host::ops::blocking;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, WebviewWindow};
 
+/// Measure the supplied payload on this computer even when the project is remote.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn clipboard_compression_sizes(text: String, dense: bool) -> IdeResult<(u32, u32, u32)> {
+    ide_host::ops::blocking(move || ide_clipboard::compression_sizes(&text, dense).map_err(ide_core::IdeError::from))
+        .await
+}
+
 /// Writes text locally, without WebView user-activation requirements.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -79,6 +88,22 @@ pub async fn clipboard_text(app: AppHandle) -> IdeResult<Option<String>> {
 #[specta::specta]
 pub async fn clipboard_has_text(app: AppHandle) -> IdeResult<bool> {
     with_clipboard(app, || Ok(ide_clipboard::has_text())).await
+}
+
+/// [`clipboard_text`] for a plugin: on macOS also the text beside a file list, which a paste skips
+/// for the files.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn clipboard_text_with_files(app: AppHandle) -> IdeResult<Option<String>> {
+    #[cfg(target_os = "macos")]
+    {
+        with_clipboard(app, || Ok(ide_clipboard::text_with_files())).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        clipboard_text(app).await
+    }
 }
 
 /// Absolute paths on the clipboard, empty when it holds no file list.
@@ -192,6 +217,7 @@ fn slash(path: &Path) -> String {
 }
 
 ide_command::desktop_domain!(
+    clipboard_compression_sizes,
     clipboard_file_list,
     clipboard_has_files,
     clipboard_has_image,
@@ -199,6 +225,7 @@ ide_command::desktop_domain!(
     clipboard_image,
     clipboard_set_file_list,
     clipboard_text,
+    clipboard_text_with_files,
     clipboard_write_text,
     clipboard_write_image,
 );
