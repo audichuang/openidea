@@ -1,4 +1,4 @@
-/** Loading the graph: pages of commits of the chosen branches, laid out as they arrive. */
+/** Loading the graph: pages of commits of the chosen branches, added to the graph a few hundred at a time. */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Branch, GraphStash, GraphWorkingState } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
@@ -165,7 +165,7 @@ export function useGraphData(repo: string | null, filters: GraphFilters, version
       if (!isLive()) return;
       const signature = JSON.stringify([branches, tags]);
       if (preserve && signature === refs.current) {
-        // The history can still differ (Fetch Full History, a moved tag): ask again for what is not shown yet.
+        // What waits can still be out of date (Fetch Full History, the label of a moved tag): ask for it again.
         const cur = latest.current;
         if (cur.ahead.length) {
           const next = { ...cur, ahead: [], done: false };
