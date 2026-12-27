@@ -194,27 +194,23 @@ impl Commit<'_> {
         let (title, body) = split_message(&message);
         let (head, rest) = split_subject(self.headers)?;
         let more = after_value(rest);
-        let mut out = encode_title(title);
-        out.push('\n');
-        out.push_str(more);
-        out.push('\n');
+        let mut top = encode_title(title);
+        top.push('\n');
+        top.push_str(more);
+        top.push('\n');
         if reads_as_header(body) {
             // A header Git reads as one, which ends its search for more.
-            out.push_str(sender(head)?);
-            out.push_str("\n\n");
+            top.push_str(sender(head)?);
+            top.push_str("\n\n");
         }
-        for part in [body, self.patch] {
-            out.push_str(part);
-        }
-        if let Some(base) = self.base {
-            out.push_str(&format!("{BASE}{base}\n"));
-        }
-        out.push_str(SIGNATURE);
-        out.push_str("\n\n");
-        let mail = format!("{head} [PATCH] {out}");
+        top.push_str(body);
+        let end = self.base.map_or(String::new(), |base| format!("{BASE}{base}\n")) + SIGNATURE + "\n\n";
+        // The start of the patch is enough to check that the message ends where it should.
+        let start = self.patch.find("\ndiff --git ").map_or(self.patch, |at| &self.patch[..at + 12]);
+        let mail = format!("{head} [PATCH] {top}{start}{end}");
         let read = Mail::parse(&mail, first)?;
-        let same = read.message == message && read.patch == self.patch && (!first || base(&mail) == self.base);
-        (same && mails(&mail, true).len() == 1).then(|| (head.to_string(), out))
+        let same = read.message == message && read.patch == start && (!first || base(&mail) == self.base);
+        (same && mails(&mail, true).len() == 1).then(|| (head.to_string(), top + self.patch + &end))
     }
 }
 

@@ -206,7 +206,7 @@ fn write_mails(
     // A message may quote a mail, so only a commit of the range starts one, once.
     let (mut at, mut starts) = (0, Vec::new());
     for line in raw.split_inclusive(|&b| b == b'\n') {
-        let start = std::str::from_utf8(line).is_ok_and(mail::is_mail_start);
+        let start = line.starts_with(b"From ") && std::str::from_utf8(line).is_ok_and(mail::is_mail_start);
         let id = line.get(5..).and_then(|l| l.split(|&b| b == b' ').next()).unwrap_or_default();
         if let Some(entry) = start.then(|| messages.remove(id)).flatten() {
             starts.push((at, entry));
