@@ -666,7 +666,7 @@ fn files_that_are_not_utf_8_are_restored() {
     fs::write(r.join("new.txt"), [line.repeat(20), b"\xa4\xe5\n".to_vec()].concat()).unwrap();
     commit(&r, ".gitattributes", "*.txt diff\n", "rename and delete");
     fs::write(r.join("add.txt"), [&line[..], &line[..]].concat()).unwrap();
-    commit(&r, "nul.txt", "a\0b\n", "change");
+    commit(&r, "binary.txt", "a\0b\n", "change");
     round_trip(&r);
     let changed = git(&r, &["diff", "--stat", "topic", "restored"]);
     assert_eq!(changed, "");
