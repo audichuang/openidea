@@ -562,11 +562,11 @@ describe("git graph bridge", () => {
       useVcs.setState({ kinds: {} });
     });
 
-    it("stashes and rolls back the graph repository's changes, leaving the selection alone", () => {
+    it("stashes and rolls back the graph repository's changes, leaving the selection alone", async () => {
       bridge().stashChanges(LIB);
-      expect(stashChanges).toHaveBeenLastCalledWith([], LIB);
+      await vi.waitFor(() => expect(stashChanges).toHaveBeenLastCalledWith([], LIB));
       bridge().rollback(LIB);
-      expect(showRollbackDialog).toHaveBeenLastCalledWith([`${LIB}/b.ts`]);
+      await vi.waitFor(() => expect(showRollbackDialog).toHaveBeenLastCalledWith([`${LIB}/b.ts`]));
       expect(useVcs.getState().repo).toBe(APP);
     });
   });

@@ -25,13 +25,20 @@ import { currentRepo, focusRepo, repoName, repoOf, useVcs } from "./store";
 import { emptyFilters, openLogTab, selectGitTab, setLogFilters, useGitLog } from "./logStore";
 import { toolWindowService } from "@/workbench/contributions";
 import { mergeIntoCurrent, rebaseOnto } from "./branchOps";
-import { applyStash, dropStash, showRollbackDialog, showUnstashDialog, stashChanges } from "./changeOps";
 import { rollbackCandidates } from "./changeTargets";
 import { runOp } from "./ops";
 import { confirmDialog, promptText } from "./dialogs";
 import { GraphBranchFilterPopup } from "./gitGraphBranchFilter";
 import { call, commands } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
+import { lazyFunction } from "@/platform/lazyFunction";
+
+const changeOps = () => import("./changeOps");
+const applyStash = lazyFunction(changeOps, "applyStash");
+const dropStash = lazyFunction(changeOps, "dropStash");
+const showRollbackDialog = lazyFunction(changeOps, "showRollbackDialog");
+const showUnstashDialog = lazyFunction(changeOps, "showUnstashDialog");
+const stashChanges = lazyFunction(changeOps, "stashChanges");
 
 /** The Git Log changes menu's ClipCode entry reads the log's selection; point it at the graph's. */
 export function retargetClipItems(items: MenuItem[], commits: GraphCommit[]): MenuItem[] {
@@ -233,7 +240,7 @@ export function createGitGraphBridge(): GitGraphBridge {
       return [
         { label: "Apply", run: () => void applyStash(stash, false, repo) },
         { label: "Pop", run: () => void applyStash(stash, true, repo) },
-        { label: "Unstash…", run: () => showUnstashDialog(stash.index, repo) },
+        { label: "Unstash…", run: () => void showUnstashDialog(stash.index, repo) },
         { kind: "separator" },
         { label: "Drop", danger: true, icon: "trash", run: () => void dropStash(stash, repo) },
       ];
@@ -255,7 +262,7 @@ export function createGitGraphBridge(): GitGraphBridge {
       void stashChanges([], repo);
     },
     rollback(repo) {
-      showRollbackDialog(rollbackCandidates().filter((f) => repoOf(f.path) === repo));
+      void showRollbackDialog(rollbackCandidates().filter((f) => repoOf(f.path) === repo));
     },
     async showLog(repo) {
       await focusRepo(repo);
