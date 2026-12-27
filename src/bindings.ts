@@ -731,9 +731,9 @@ export const commands = {
 	/**  ClipCode for VS Code's Copy Branch Commits: `branch` since its fork point (or `full` history) as an mbox. */
 	clipCopyBranchSeries: (repo: string, branch: string, base: string | null, full: boolean) => typedError<ClipBranchSeries, IdeError>(__TAURI_INVOKE("clip_copy_branch_series", { repo, branch, base, full })),
 	/**  Copy Log and Diff: `revs` (in the order to print) as `git show` text. */
-	clipCopyCommitsLog: (repo: string, revs: string[]) => typedError<string, IdeError>(__TAURI_INVOKE("clip_copy_commits_log", { repo, revs })),
+	clipCopyCommitsLog: (request: RequestId, repo: string, revs: string[]) => typedError<string, IdeError>(__TAURI_INVOKE("clip_copy_commits_log", { request, repo, revs })),
 	/**  Copy Log and Diff of a pull request: the messages of `base..tip` and their diff as one. */
-	clipCopyRangeLog: (repo: string, base: string, tip: string) => typedError<string, IdeError>(__TAURI_INVOKE("clip_copy_range_log", { repo, base, tip })),
+	clipCopyRangeLog: (request: RequestId, repo: string, base: string, tip: string) => typedError<string, IdeError>(__TAURI_INVOKE("clip_copy_range_log", { request, repo, base, tip })),
 	/**  The copy picker's tree for `paths` ([`copy_scan`]); cancellable through `request`. */
 	clipCopyScan: (request: RequestId, paths: string[], honorIgnore: boolean) => typedError<ClipScanNode[], IdeError>(__TAURI_INVOKE("clip_copy_scan", { request, paths, honorIgnore })),
 	/**  The copy picker's tree for a copy of commits ([`copy_scan_commits`]). */

@@ -113,10 +113,14 @@ function notifyCopied(r: ClipCopyResult, included = false) {
 }
 
 // A dismissed preview must not open later or replace the user's clipboard.
-async function preparing<T>(title: string, start: (request: RequestId) => Promise<T>): Promise<T | null> {
-  const request = nextRequestId();
-  const work = start(request);
+async function preparing<T>(title: string, start: (request: () => RequestId) => Promise<T>): Promise<T | null> {
   let discarded = false;
+  let running: RequestId | undefined;
+  // Called once per step of the work, so a discarded copy does not start its next one.
+  const work = start(() => {
+    if (discarded) throw new Error("discarded");
+    return (running = nextRequestId());
+  });
   let close: (() => void) | undefined;
   const timer = setTimeout(() => {
     close = openDialog((dismiss) => (
@@ -126,8 +130,8 @@ async function preparing<T>(title: string, start: (request: RequestId) => Promis
         width={420}
         onClose={() => {
           discarded = true;
-          // Its Git processes would hold up the next copy.
-          void commands.cancelRequest(request).catch(() => {});
+          // What it still runs would hold up the next copy.
+          if (running) void commands.cancelRequest(running).catch(() => {});
           dismiss();
         }}
         buttons={[{ label: "Discard result", role: "cancel" }]}
@@ -184,7 +188,7 @@ export async function copyCommitsPicked(source: ClipCopySource & { paths?: strin
   let tree: ClipScanNode | null;
   try {
     tree = await preparing(tx("Reading the files of the commits…"), (request) =>
-      call(commands.clipCopyScanCommits(request, source)),
+      call(commands.clipCopyScanCommits(request(), source)),
     );
   } catch (e) {
     notifyCopyFailed(e);
@@ -206,7 +210,7 @@ export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick 
   let result: ClipCopyResult;
   try {
     const prepared = await preparing(tx("Preparing clipboard text…"), (request) =>
-      call(commands.clipCopy(request, source, "exclude")),
+      call(commands.clipCopy(request(), source, "exclude")),
     );
     if (!prepared) return false;
     result = prepared;
@@ -218,7 +222,7 @@ export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick 
   const chosen = await resolveNonText(result, askNonText, async () => {
     try {
       return await preparing(tx("Including non-text files…"), (request) =>
-        call(commands.clipCopy(request, source, "include")),
+        call(commands.clipCopy(request(), source, "include")),
       );
     } catch (e) {
       notifications().notify({ group: "clipcode", level: "warning", title: "ClipCode copy failed", body: String(e) });
@@ -318,6 +322,9 @@ export function commitsSource(cs: readonly Commit[]): ClipCopySource | null {
   return { kind: "commits", repo: repoOf(cs[0]!), tip: cs[0]!.id, selected: cs.map((c) => c.id) };
 }
 
+/** Nothing is said of a copy the user discarded. */
+const LOG_COPIED = (copied: boolean) => (copied ? "Log and diff copied to the clipboard" : "");
+
 /**
  * Copy Log and Diff: the selection (newest first) as `git show` text, oldest first, so a merge reads
  * as git prints it (its parents, a combined diff). Plain text for reading, not a ClipCode payload.
@@ -328,19 +335,20 @@ export async function copyCommitsLog(cs: readonly Commit[]) {
     tx("Copy log and diff"),
     async () => {
       const oldestFirst = [...cs].reverse();
-      const texts = await Promise.all(
-        [...new Set(oldestFirst.map(repoOf))].map((repo) =>
-          call(
-            commands.clipCopyCommitsLog(
-              repo,
-              oldestFirst.filter((c) => repoOf(c) === repo).map((c) => c.id),
-            ),
-          ),
-        ),
-      );
+      const texts = await preparing(tx("Preparing clipboard text…"), async (request) => {
+        const texts: string[] = [];
+        for (const repo of new Set(oldestFirst.map(repoOf))) {
+          const ids = oldestFirst.filter((c) => repoOf(c) === repo).map((c) => c.id);
+          // oxlint-disable-next-line no-await-in-loop -- each already uses several threads
+          texts.push(await call(commands.clipCopyCommitsLog(request(), repo, ids)));
+        }
+        return texts;
+      });
+      if (!texts) return false;
       await copyText(texts.join("\n"));
+      return true;
     },
-    { success: "Log and diff copied to the clipboard", refresh: false },
+    { success: LOG_COPIED, refresh: false },
   );
 }
 
@@ -353,18 +361,21 @@ export async function copyRangesLog(ranges: readonly GraphLogRange[]): Promise<b
   const done = await runOp(
     tx("Copy log and diff"),
     async () => {
-      const texts = await Promise.all(
-        ranges.map(async ({ repo, base, head, tip }) => {
-          const text = await call(commands.clipCopyRangeLog(repo, base, tip));
-          return ranges.length > 1
-            ? `===== ${baseName(repo)} (${short(head)} -> ${short(base)}) =====\n\n${text}`
-            : text;
-        }),
-      );
+      const texts = await preparing(tx("Preparing clipboard text…"), async (request) => {
+        const texts: string[] = [];
+        for (const { repo, base, head, tip } of ranges) {
+          // oxlint-disable-next-line no-await-in-loop -- each already uses several threads
+          const text = await call(commands.clipCopyRangeLog(request(), repo, base, tip));
+          const title = `===== ${baseName(repo)} (${short(head)} -> ${short(base)}) =====`;
+          texts.push(ranges.length > 1 ? `${title}\n\n${text}` : text);
+        }
+        return texts;
+      });
+      if (!texts) return false;
       await copyText(texts.join("\n"));
       return true;
     },
-    { success: "Log and diff copied to the clipboard", refresh: false },
+    { success: LOG_COPIED, refresh: false },
   );
   return done ?? false;
 }

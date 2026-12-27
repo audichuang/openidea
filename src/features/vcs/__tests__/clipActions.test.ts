@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const notify = vi.fn();
 const call = vi.fn();
+const cancelRequest = vi.fn(async (_request: number) => undefined);
 const copyText = vi.fn(async (_text: string) => undefined);
 const readClipboardText = vi.fn(async () => "");
 const openDialog = vi.fn();
@@ -41,10 +42,11 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       clipCopy: (_request: number, source: unknown) => ({ source }),
       clipCopyBranchSeries: (...series: unknown[]) => ({ series }),
-      clipCopyCommitsLog: (...log: unknown[]) => ({ log }),
-      clipCopyRangeLog: (...log: unknown[]) => ({ log }),
+      clipCopyCommitsLog: (_request: number, ...log: unknown[]) => ({ log }),
+      clipCopyRangeLog: (_request: number, ...log: unknown[]) => ({ log }),
       clipPastePreview: (...preview: unknown[]) => ({ preview }),
       clipPasteDiscard: (discard: number) => ({ discard }),
+      cancelRequest: (request: number) => cancelRequest(request),
       fsEntryKind: (entryKind: string) => ({ entryKind }),
     },
   };
@@ -111,6 +113,28 @@ it("names each repository of a log and diff that spans several", async () => {
   );
   await copyRangesLog([range("/w/api")]);
   expect(copyText.mock.calls[1]![0]).toBe("log /w/api,refs/heads/develop,t1\n");
+});
+
+it("stops a discarded log copy before the next repository and leaves the clipboard alone", async () => {
+  vi.clearAllMocks();
+  vi.useFakeTimers();
+  try {
+    let finish = (_: string) => {};
+    call.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+    const commit = (id: string, repo: string) => ({ id, repo }) as never;
+    const copy = copyCommitsLog([commit("c1", "/r"), commit("x1", "/other")]);
+    await vi.advanceTimersByTimeAsync(300);
+    const dialog = openDialog.mock.calls.at(-1)![0](() => {});
+    dialog.props.onClose();
+    expect(cancelRequest).toHaveBeenCalledTimes(1);
+    finish("text");
+    await copy;
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(copyText).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 describe("ClipCode: Copy to Clipboard without an argument", () => {
