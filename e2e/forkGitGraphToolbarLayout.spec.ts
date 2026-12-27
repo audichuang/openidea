@@ -146,8 +146,8 @@ test.describe("columns", () => {
           return {
             header: columns(el.parentElement!.querySelector('[role="row"]')!),
             row: columns(row),
-            // 180px, or 60% of a list too narrow for that; the row's right padding is 8px.
-            description: Math.floor(Math.min(180, (row.getBoundingClientRect().width - 8) * 0.6)),
+            // 150px, or 60% of a list too narrow for that; the row's right padding is 8px.
+            description: Math.floor(Math.min(150, (row.getBoundingClientRect().width - 8) * 0.6)),
             sideways: el.scrollWidth > el.clientWidth,
           };
         });

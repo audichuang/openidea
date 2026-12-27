@@ -103,7 +103,7 @@
 /* A column that does not fit wraps below the row's one line, where it is clipped: the last one goes first. */
 .header,
 .row {
-  --description-min: min(180px, 60%);
+  --description-min: min(150px, 60%);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
