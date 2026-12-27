@@ -9,6 +9,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::clip::without_bom;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ChangeType {
     New,
@@ -102,7 +104,7 @@ pub fn ascii_trim(value: &str) -> &str {
 
 /// Read the source-root metadata from the first line, if present.
 pub fn extract_source_root(clipboard_text: &str) -> Option<String> {
-    let first_line = clipboard_text.split('\n').next().unwrap_or("");
+    let first_line = without_bom(clipboard_text).split('\n').next().unwrap_or("");
     let value = ascii_trim(first_line.strip_prefix(SOURCE_ROOT_MARKER)?);
     (!value.is_empty()).then(|| value.to_string())
 }
@@ -393,7 +395,7 @@ pub fn parse_clipboard(content: &str, header_format: &str) -> Vec<ParsedEntry> {
 
     // Mirror JS `split(/\r?\n/)`: a `\r` is dropped only before a `\n`, so the
     // final segment keeps any trailing `\r`.
-    let mut lines: Vec<&str> = content.split('\n').collect();
+    let mut lines: Vec<&str> = without_bom(content).split('\n').collect();
     let last = lines.len() - 1;
     for line in &mut lines[..last] {
         *line = line.strip_suffix('\r').unwrap_or(line);
