@@ -453,7 +453,10 @@ fn switch(git: &Git, name: &str, tip: &str) -> Result<(), String> {
     // 1 is a refusal before the first write. Anything else, such as a Git LFS file that cannot be fetched or a
     // refused ref, may have stopped halfway: undo this switch's own writes, and nothing else.
     if !matches!(e, GitError::Failed { code: Some(1), .. }) {
-        let undone = undo(git, head.as_deref(), &touched, &new);
+        // Nothing to undo when it stopped before that, at another process's index lock for one.
+        let wrote = out(git, &["status", "--porcelain", "--untracked-files=no"]).map_or(true, |s| !s.is_empty())
+            || new.iter().filter_map(|t| on_disk(git, t)).any(|p| p.symlink_metadata().is_ok());
+        let undone = if wrote { undo(git, head.as_deref(), &touched, &new) } else { Ok(()) };
         if !on_branch && at(&branch).as_deref() == Some(tip) {
             out(git, &["update-ref", "-d", &branch, tip])?;
         }

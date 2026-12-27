@@ -320,6 +320,22 @@ fn a_switch_refused_after_the_files_were_written_is_undone() {
     assert_eq!(state(&r), before);
 }
 
+/// Another process holds the index: Git stops before it writes a file, so there is nothing to put back.
+#[test]
+fn a_switch_stopped_by_a_locked_index_is_not_undone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "a.txt", "a\n", "a");
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    fs::write(r.join(".git/index.lock"), "").unwrap();
+    let e = paste(&r, &text).unwrap_err();
+    fs::remove_file(r.join(".git/index.lock")).unwrap();
+    assert!(e.contains("index.lock") && !e.contains("halfway"), "{e}");
+    assert!(!r.join("a.txt").exists());
+    assert_eq!(git(&r, &["branch", "--list", "restored"]).trim(), "");
+}
+
 /// In a sparse checkout Git overwrites a file outside the chosen folders, whatever the options say.
 #[test]
 fn a_sparse_checkout_keeps_local_files() {
