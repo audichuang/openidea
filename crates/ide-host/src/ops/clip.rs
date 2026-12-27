@@ -1012,17 +1012,29 @@ enum Pending {
 }
 
 static NEXT: AtomicU32 = AtomicU32::new(1);
-/// The last preview per window: an Apply writes exactly what was shown.
-static PENDING: Mutex<Option<HashMap<u32, Pending>>> = Mutex::new(None);
+/// The previews by id, each with the window showing it: an Apply writes exactly what was shown.
+static PENDING: Mutex<Option<HashMap<u32, (String, Pending)>>> = Mutex::new(None);
 
 fn keep(p: Pending) -> u32 {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let mut guard = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-    let map = guard.get_or_insert_with(HashMap::new);
-    // One open preview at a time is all the UI shows; older ones are dropped.
-    map.clear();
-    map.insert(id, p);
+    guard.get_or_insert_with(HashMap::new).insert(id, (String::new(), p));
     id
+}
+
+/// Drops the previews of `window` except `shown`, which becomes its own: a window shows one at a time.
+fn show_only(window: &str, shown: Option<u32>) {
+    let mut guard = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(map) = guard.as_mut() else { return };
+    map.retain(|id, (owner, _)| owner != window || Some(*id) == shown);
+    if let Some((owner, _)) = shown.and_then(|id| map.get_mut(&id)) {
+        *owner = window.to_string();
+    }
+}
+
+/// `window` closed: its preview goes with it.
+pub(crate) fn close_window_preview(window: &str) {
+    show_only(window, None);
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
@@ -1343,7 +1355,7 @@ pub fn paste_preview_file(id: u32, action: &str, index: u32) -> IdeResult<ClipPa
     let i = index as usize;
     let (incoming, existing) = {
         let guard = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(Pending::Files(plan)) = guard.as_ref().and_then(|m| m.get(&id)) else {
+        let Some((_, Pending::Files(plan))) = guard.as_ref().and_then(|m| m.get(&id)) else {
             return Err(IdeError::invalid("The paste preview is gone; paste again"));
         };
         let restore = plan.restore_plan();
@@ -1389,7 +1401,7 @@ pub fn paste_apply_with_paths(req: ClipPasteApply) -> IdeResult<(ClipPasteResult
 }
 
 fn apply_with_git_access(req: ClipPasteApply, git_access: IdeResult<()>) -> IdeResult<(ClipPasteResult, Vec<PathBuf>)> {
-    let pending = {
+    let (_, pending) = {
         let mut guard = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         guard.as_mut().and_then(|m| m.remove(&req.id))
     }
@@ -2111,6 +2123,7 @@ pub async fn clip_paste_preview(
     let project = host.project(window)?;
     let settings = clip_settings(&project.settings.effective().vcs.clip_code);
     let git_access = host.ensure_git_enabled(window);
+    let window = window.to_string();
     blocking(move || {
         if let Err(disabled) = git_access
             && commits::is_commit_payload(&text)
@@ -2121,9 +2134,31 @@ pub async fn clip_paste_preview(
         // The project's other roots resolve their labels only when restoring into the project itself.
         // Missing ones too: their labels must not fall through to `dest`.
         let content_roots = if same_dir(dest, &project.root) { project.declared_content_roots() } else { Vec::new() };
-        paste_preview_remapped(dest, repo.as_deref(), &content_roots, &text, adjust_paths, &repos, &remaps, &settings)
+        let preview = paste_preview_remapped(
+            dest,
+            repo.as_deref(),
+            &content_roots,
+            &text,
+            adjust_paths,
+            &repos,
+            &remaps,
+            &settings,
+        )?;
+        show_only(&window, Some(preview.id));
+        Ok(preview)
     })
     .await
+}
+
+/// The dialog of the preview `id` closed without applying it: its files are no longer held in memory.
+#[command(trust = trusted)]
+pub async fn clip_paste_discard(host: &Host, window: &str, id: u32) -> IdeResult<()> {
+    host.project(window)?;
+    let mut guard = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = guard.as_mut() {
+        map.remove(&id);
+    }
+    Ok(())
 }
 
 /// Writes the preview `apply.id` as confirmed.
@@ -2229,6 +2264,7 @@ ide_command::domain!(
     clip_copy_range_log,
     clip_paste_apply,
     clip_paste_branch_series,
+    clip_paste_discard,
     clip_paste_preview,
     clip_paste_preview_file,
 );

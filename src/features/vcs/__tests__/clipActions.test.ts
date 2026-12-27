@@ -4,6 +4,7 @@ const notify = vi.fn();
 const call = vi.fn();
 const copyText = vi.fn(async (_text: string) => undefined);
 const readClipboardText = vi.fn(async () => "");
+const openDialog = vi.fn();
 let activePath: string | null = null;
 let openPaths: string[] = [];
 
@@ -14,6 +15,11 @@ vi.mock("@/workbench/contributions", async (importOriginal) => {
     notifications: () => ({ notify: (n: unknown) => notify(n) }),
     editorService: () => ({ activePath: () => activePath, openPaths: () => openPaths }),
   };
+});
+
+vi.mock("../dialogs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../dialogs")>();
+  return { ...real, openDialog: (render: unknown) => openDialog(render) };
 });
 
 vi.mock("@/ui/selectableText", async (importOriginal) => {
@@ -37,6 +43,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       clipCopyCommitsLog: (...log: unknown[]) => ({ log }),
       clipCopyRangeLog: (...log: unknown[]) => ({ log }),
       clipPastePreview: (...preview: unknown[]) => ({ preview }),
+      clipPasteDiscard: (discard: number) => ({ discard }),
       fsEntryKind: (entryKind: string) => ({ entryKind }),
     },
   };
@@ -189,11 +196,34 @@ describe("ClipCode: Paste and Restore Files destination", () => {
     );
   });
 
-  it("ignores the folder it was invoked on (the Project view passes none, older callers did)", async () => {
-    await executeAction("clip.paste", ["/m/repo/src"]);
-    await vi.waitFor(() => expect(call).toHaveBeenCalled());
-    expect(call).toHaveBeenCalledWith({ preview: expect.arrayContaining(["/m", "/m/other"]) });
-    expect(call).not.toHaveBeenCalledWith({ preview: expect.arrayContaining(["/m/repo/src"]) });
+  it("starts from the folder it was invoked on, keeping the project root as the destination", async () => {
+    const file = { index: 0, path: "repo/src/a.ts", source: "repo/src/a.ts", action: "create", reason: null };
+    call.mockResolvedValue({ mode: "files", files: [file] });
+    await executeAction("clip.paste", "/m/demo");
+    const remaps = [{ from: "repo/src/a.ts", to: "demo/repo/src/a.ts" }];
+    await vi.waitFor(() =>
+      expect(call).toHaveBeenLastCalledWith({
+        preview: [expect.any(String), "/m", "/m/other", false, ["/m/repo", "/m/other"], remaps],
+      }),
+    );
+  });
+
+  it("releases the first preview when planning it in the folder fails", async () => {
+    const file = { index: 0, path: "repo/src/a.ts", source: "repo/src/a.ts", action: "create", reason: null };
+    call.mockResolvedValueOnce({ id: 3, mode: "files", files: [file] }).mockRejectedValueOnce(new Error("refused"));
+    await executeAction("clip.paste", "/m/demo");
+    await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith({ discard: 3 }));
+    expect(openDialog).not.toHaveBeenCalled();
+  });
+
+  it.each(["/m", "/elsewhere/x", "/m/repo"])("previews once, at the root, for %s", async (folder) => {
+    const file = { index: 0, path: "repo/src/a.ts", source: "repo/src/a.ts", action: "create", reason: null };
+    call.mockResolvedValue({ mode: "files", files: [file] });
+    await executeAction("clip.paste", folder);
+    await vi.waitFor(() => expect(openDialog).toHaveBeenCalled());
+    expect(call.mock.calls.filter(([p]) => p.preview)).toEqual([
+      [{ preview: [expect.any(String), "/m", "/m/other", false, ["/m/repo", "/m/other"], []] }],
+    ]);
   });
 });
 

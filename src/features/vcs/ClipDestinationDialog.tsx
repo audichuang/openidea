@@ -1,12 +1,14 @@
 /**
- * The paste preview's Move All To dialog: a path inside the destination, typed or chosen with the
- * folder chooser, with a note when it names a folder that does not exist yet (the paste creates it).
+ * The paste preview's Move All To dialog: a path inside the destination, typed, picked from the list of
+ * folders below the field or chosen with the folder chooser, with a note when it names a folder that does
+ * not exist yet (the paste creates it).
  */
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { choosePath } from "@/platform/choosePath";
 import { tx } from "@/platform/i18n";
+import { isImeKey } from "@/platform/ime";
 import { call, commands, isErrorKind } from "@/platform/ipc";
-import { Button, Dialog, Input, T } from "@/ui";
+import { Button, Dialog, Input, List, listNavigate, Popup, T } from "@/ui";
 import { openDialog } from "./dialogs";
 import styles from "./common.module.css";
 import clipStyles from "./clip.module.css";
@@ -18,7 +20,7 @@ export function destinationInput(value: string, root: string): string | null {
   const r = norm(root);
   if (v === r) v = "";
   else if (v.startsWith(`${r}/`)) v = v.slice(r.length + 1);
-  if (/^(\/|[A-Za-z]:)/.test(v) || v.split("/").includes("..")) return null;
+  if (/^(\/|.:)/.test(v) || v.split("/").includes("..")) return null;
   return v;
 }
 
@@ -36,6 +38,16 @@ export function chosenFolder(picked: string, root: string): string | null {
   return same(head, `${r}/`) ? v.slice(r.length + 1) : null;
 }
 
+/** The typed path split at its last `/`: the folder listed below the field, and the start of a name in it. */
+function listedAt(value: string, root: string): { dir: string; name: string } | null {
+  if (destinationInput(value, root) === null) return null;
+  const [v, r] = [value.trimStart(), root].map((p) => p.replace(/\\/g, "/")) as [string, string];
+  const top = `${r.replace(/\/+$/, "")}/`;
+  const rel = `${v}/` === top ? "" : v.startsWith(top) ? v.slice(top.length) : v;
+  const cut = rel.lastIndexOf("/") + 1;
+  return { dir: rel.slice(0, cut), name: rel.slice(cut) };
+}
+
 const joinRoot = (root: string, rel: string) => (rel ? `${root.replace(/[\\/]+$/, "")}/${rel}` : root);
 
 /** Asks for the folder the paste goes in, relative to `root` (`current` now). Null when cancelled. */
@@ -49,7 +61,7 @@ export function askDestination(root: string, current: string): Promise<string | 
   });
 }
 
-function DestinationDialog({
+export function DestinationDialog({
   root,
   current,
   onDone,
@@ -64,6 +76,20 @@ function DestinationDialog({
   const [checked, setChecked] = useState<{ folder: string; kind: "missing" | "file" | "dir" } | null>(null);
   // Bumped after the chooser returns: it may have created the folder.
   const [recheck, setRecheck] = useState(0);
+  const area = useRef<HTMLDivElement>(null);
+  const [listing, setListing] = useState(true);
+  // Until something is typed the list shows the root's folders, not those matching the folder set now.
+  const [edited, setEdited] = useState(false);
+  const [active, setActive] = useState(-1);
+  const [found, setFound] = useState<{ query: string; folders: string[] } | null>(null);
+  const at = edited ? listedAt(value, root) : { dir: "", name: "" };
+  // `./` keeps the lookup to this root (not web or package folders); the backend decodes percent signs.
+  const query = listing && at ? `./${at.dir}${at.name.startsWith(".") ? "." : ""}`.replaceAll("%", "%25") : null;
+  const folders =
+    at && found && found.query === query
+      ? found.folders.filter((f) => f.toLowerCase().startsWith(at.name.toLowerCase()))
+      : [];
+  const shown = folders.length > 0;
   const to = destinationInput(value, root);
   const folder = to;
   const state = folder && checked?.folder === folder ? checked.kind : null;
@@ -84,13 +110,54 @@ function DestinationDialog({
   }, [root, folder, recheck]);
   const missing = state === "missing" ? folder : null;
 
+  // One folder is read per level; typing filters what was read.
+  useEffect(() => {
+    if (query === null) return;
+    let live = true;
+    call(commands.pathCompletions(`${root}/_`, query))
+      // Not a name the field would read as another path (outer spaces, a backslash).
+      .then((all) => all.filter((f) => f.dir && f.name !== ".git" && destinationInput(f.name, root) === f.name))
+      .then((dirs) => dirs.map((f) => f.name))
+      .catch(() => [])
+      .then((names) => live && setFound({ query, folders: names }));
+    return () => {
+      live = false;
+    };
+  }, [root, query]);
+
+  const close = () => {
+    setListing(false);
+    setActive(-1);
+  };
+  const type = (next: string) => {
+    setValue(next);
+    setEdited(true);
+    setActive(-1);
+    setListing(true);
+  };
+  const choose = (name: string) => type(`${at?.dir ?? ""}${name}/`);
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeKey(e.nativeEvent) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const picked = shown ? folders[active] : undefined;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (shown) setActive(listNavigate(e.key, { items: folders, active, wrap: true }) ?? active);
+      else setListing(true);
+    } else if (picked && (e.key === "Enter" || e.key === "Tab")) {
+      e.preventDefault();
+      e.stopPropagation();
+      choose(picked);
+    }
+  };
+
   const browse = async () => {
     const start = folder != null && missing !== folder ? joinRoot(root, folder) : root;
     const picked = await choosePath({ directory: true, title: tx("Choose Destination Folder"), defaultPath: start });
     if (!picked) return;
     setRecheck((n) => n + 1);
     const rel = chosenFolder(picked, root);
-    setValue(rel ?? picked);
+    type(rel ?? picked);
+    close();
   };
 
   const submit = () => {
@@ -117,29 +184,70 @@ function DestinationDialog({
         <label htmlFor={id} className={styles.fieldLabel}>
           <T>Path in the destination</T>
         </label>
-        <div className={styles.cloneDirRow}>
-          <Input
-            id={id}
-            className={styles.cloneDirInput}
-            data-autofocus
-            autoSelect
-            mono
-            value={value}
-            invalid={!!error}
-            aria-describedby={`${id}-note`}
-            onChange={(e) => setValue(e.target.value)}
-          />
-          <Button aria-label={tx("Browse for the destination folder")} onClick={() => void browse()}>
-            <T>Browse…</T>
-          </Button>
+        {/* The list opens below the note, so it never covers what will be created. */}
+        <div ref={area} className={clipStyles.destinationArea}>
+          <div className={styles.cloneDirRow}>
+            <Input
+              id={id}
+              className={styles.cloneDirInput}
+              data-autofocus
+              autoSelect
+              mono
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={shown}
+              aria-controls={shown ? `${id}-list` : undefined}
+              aria-activedescendant={shown && folders[active] ? `${id}-list-${active}` : undefined}
+              value={value}
+              invalid={!!error}
+              aria-describedby={`${id}-note`}
+              onChange={(e) => type(e.target.value)}
+              onKeyDown={onKeyDown}
+              onClick={() => setListing(true)}
+              onBlur={close}
+            />
+            <Button aria-label={tx("Browse for the destination folder")} onClick={() => void browse()}>
+              <T>Browse…</T>
+            </Button>
+          </div>
+          <div id={`${id}-note`} className={clipStyles.destinationNote}>
+            {error ? (
+              <div className={styles.error}>{error}</div>
+            ) : missing ? (
+              <div className={clipStyles.newFolder}>{willCreate(missing)}</div>
+            ) : to === "" ? (
+              <div className={styles.hint}>{atRoot(root)}</div>
+            ) : null}
+          </div>
         </div>
-        <div id={`${id}-note`}>
-          {error ? (
-            <div className={styles.error}>{error}</div>
-          ) : missing ? (
-            <div className={clipStyles.newFolder}>{willCreate(missing)}</div>
-          ) : null}
-        </div>
+        <Popup
+          open={shown}
+          anchor={area}
+          matchWidth
+          role="presentation"
+          autoFocus={false}
+          restoreFocus={false}
+          onClose={close}
+          className={styles.prefixPopup}
+        >
+          <div style={{ height: Math.min(folders.length, 8) * 24 }}>
+            <List
+              id={`${id}-list`}
+              items={folders}
+              getKey={(name) => name}
+              activeIndex={active}
+              onActivate={choose}
+              focusable={false}
+              aria-label={tx("Folders")}
+              className={styles.prefixList}
+              renderItem={(name) => (
+                <span className={styles.targetName} title={name}>
+                  {name}
+                </span>
+              )}
+            />
+          </div>
+        </Popup>
       </form>
     </Dialog>
   );
@@ -147,6 +255,10 @@ function DestinationDialog({
 
 function notAFolder(path: string): string {
   return tx`${path} is a file, not a folder.`;
+}
+
+function atRoot(root: string): string {
+  return tx`Restores in the destination root ${root}`;
 }
 
 function willCreate(folder: string): string {

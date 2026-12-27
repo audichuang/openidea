@@ -629,6 +629,7 @@ impl Host {
         }
         // After the cancels: a capture or open still running then discards what it registers.
         ops::heap::close_window_snapshots(self, window);
+        ops::clip::close_window_preview(window);
         let project = project?;
         if project.views.detach(window) {
             self.leave_project(window, &project);

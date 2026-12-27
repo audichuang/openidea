@@ -9784,6 +9784,7 @@
   "Choose Destination Folder": "選擇目的資料夾",
   "Browse for the destination folder": "瀏覽目的資料夾",
   "Will create the folder {folder}": "將新建資料夾 {folder}",
+  "Restores in the destination root {root}": "還原到目的地根目錄 {root}",
   "{path} is a file, not a folder.": "{path} 是檔案，不是資料夾。",
   "Copy Changed Files": "複製變更檔案",
   "Copy every commit message and the whole diff as text": "以文字複製所有 commit 訊息與完整差異",

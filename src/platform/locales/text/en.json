@@ -9784,6 +9784,7 @@
   "Choose Destination Folder": "Choose Destination Folder",
   "Browse for the destination folder": "Browse for the destination folder",
   "Will create the folder {folder}": "Will create the folder {folder}",
+  "Restores in the destination root {root}": "Restores in the destination root {root}",
   "Browse…": "Browse…",
   "{path} is a file, not a folder.": "{path} is a file, not a folder.",
   "Copy Changed Files": "Copy Changed Files",

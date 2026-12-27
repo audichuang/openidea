@@ -414,6 +414,15 @@
   font-size: var(--fs-small);
 }
 /* Change Destination: a folder the paste will create (a typo shows here). */
+.destinationArea {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+/* One line kept free, so the folder list does not jump when the note appears. */
+.destinationNote {
+  min-height: 18px;
+}
 .newFolder {
   color: var(--warning);
   font-size: var(--fs-small);
