@@ -68,6 +68,7 @@ const summary = (over: Partial<ClipNonTextSummary> = {}): ClipNonTextSummary => 
 
 const result = (text: string, nonText: ClipNonTextSummary, extra: Partial<ClipCopyResult> = {}): ClipCopyResult => ({
   text,
+  held: null,
   mode: "files",
   files: 1,
   commits: 0,

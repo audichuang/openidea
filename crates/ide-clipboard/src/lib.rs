@@ -799,7 +799,10 @@ mod imp {
         autoreleasepool(|_| {
             let board = NSPasteboard::generalPasteboard();
             board.clearContents();
-            if board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString }) {
+            // fork: as a string, macOS keeps a UTF-16 copy of every large text for minutes after it is freed.
+            // A leading byte order mark never reached the clipboard that way either.
+            let data = NSData::with_bytes(text.strip_prefix('\u{feff}').unwrap_or(text).as_bytes());
+            if board.setData_forType(Some(&data), unsafe { NSPasteboardTypeString }) {
                 Ok(())
             } else {
                 Err(std::io::Error::other("Cannot write clipboard text"))

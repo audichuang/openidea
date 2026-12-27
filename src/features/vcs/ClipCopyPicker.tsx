@@ -168,7 +168,7 @@ function CompressionPreview({ paths, sourceOf }: { paths: string[]; sourceOf: (p
     const stop = new AbortController();
     pending.current = { request, stop };
     try {
-      const result = await call(commands.clipCopy(request, sourceOf(paths), "include"));
+      const result = await call(commands.clipCopy(request, sourceOf(paths), "include", null));
       if (stop.signal.aborted) return;
       const text = result.files
         ? await compressionSummary(result.text, dense, { signal: stop.signal })
