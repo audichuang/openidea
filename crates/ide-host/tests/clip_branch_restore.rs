@@ -606,3 +606,222 @@ fn a_patch_from_another_tool_restores_without_its_prefix() {
     paste_branch_series(&r, &text.replace('\n', "\r\n"), "crlf", false).unwrap();
     assert_eq!(commits(&r, "crlf"), commits(&r, "topic"));
 }
+
+/// Each message on a commit of its own.
+#[test]
+fn every_message_is_restored_byte_for_byte() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    let messages = [
+        "title\n\nbefore\n---\nafter\n",
+        "title\n\nIndex: abc\n",
+        "title\n\ndiff --git a/x b/x\n+line\n",
+        "title\n\n--- a/file\nrest\n",
+        "title\n\nFrom: Someone Else <e@example.org>\n\nbody\n",
+        "title\n\nDate: Mon, 1 Jan 2001 00:00:00 +0000\nbody\n",
+        "title\n\nSubject: another\n",
+        "title\n\n[PATCH] body\n",
+        "title\n\ntrailing  \n\n\ntwo blanks above, two below\n\n\n",
+        "  leading blanks\n",
+        "title\n\n    indented\n",
+        "title\n\n-- \nfooter\n",
+        "title\n\nbase-commit: 0123456789abcdef0123456789abcdef01234567\n",
+        "multi\nline\n\nbody\n",
+        "[PATCH 1/2] a title like Git's\n",
+        "修正 😀 a title long enough that Git would break it into several lines of the mail\n",
+        "title\n\nFrom 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2001\nFrom: A <a@b.c>\nSubject: [PATCH] x\n\ny\n",
+    ];
+    for (i, message) in messages.iter().enumerate() {
+        commit(&r, &format!("{i}.txt"), "x\n", message);
+        git(&r, &["commit", "-q", "--allow-empty", "--cleanup=verbatim", "-m", message]);
+    }
+    git(&r, &["commit", "-q", "--allow-empty", "--allow-empty-message", "-m", ""]);
+    commit(&r, "last.txt", "x\n", "last");
+    let raw = |rev: &str| git(&r, &["log", "--format=%T%n%an %ae %ad%n%B|", &format!("main..{rev}")]);
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    paste(&r, &text).unwrap();
+    assert_eq!(raw("restored"), raw("topic"));
+    // An application may turn every line end into CRLF.
+    git(&r, &["checkout", "-q", "main"]);
+    paste_branch_series(&r, &text.replace('\n', "\r\n"), "crlf", false).unwrap();
+    assert_eq!(raw("crlf"), raw("topic"));
+}
+
+/// Big5, whatever .gitattributes says, and a function name Git cuts inside a character.
+#[test]
+fn files_that_are_not_utf_8_are_restored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = init(tmp.path());
+    let line = b"\xa4\xa4\xa4\xe5\n";
+    fs::write(r.join("old.txt"), line.repeat(20)).unwrap();
+    fs::write(r.join("gone.txt"), line).unwrap();
+    let long = format!("{}\n{}", "中文函式名稱".repeat(20), "x\n".repeat(20));
+    commit(&r, "text.txt", &long, "root");
+    git(&r, &["checkout", "-q", "-b", "topic"]);
+    fs::write(r.join("add.txt"), line).unwrap();
+    commit(&r, "text.txt", &format!("{long}more\n"), "add");
+    git(&r, &["mv", "old.txt", "new.txt"]);
+    git(&r, &["rm", "-q", "gone.txt"]);
+    fs::write(r.join("new.txt"), [line.repeat(20), b"\xa4\xe5\n".to_vec()].concat()).unwrap();
+    commit(&r, ".gitattributes", "*.txt diff\n", "rename and delete");
+    fs::write(r.join("add.txt"), [&line[..], &line[..]].concat()).unwrap();
+    commit(&r, "nul.txt", "a\0b\n", "change");
+    round_trip(&r);
+    let changed = git(&r, &["diff", "--stat", "topic", "restored"]);
+    assert_eq!(changed, "");
+}
+
+#[test]
+fn a_text_that_lost_its_end_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    for n in ["1", "2", "3"] {
+        commit(&r, n, "x\n", n);
+    }
+    let text = copy(&r);
+    git(&r, &["checkout", "-q", "main"]);
+    let before = state(&r);
+    let last = text.rfind("\nFrom ").unwrap() + 1;
+    for (kept, error) in [(&text[..last], "holds 2 of 3"), (&text[..text.len() - 40], "middle of a commit")] {
+        let e = paste(&r, kept).unwrap_err();
+        assert!(e.contains(error), "{e}");
+        assert_eq!(state(&r), before);
+    }
+    let first = text.find("\nFrom ").unwrap() + 1;
+    let e = paste(&r, &text[first..]).unwrap_err();
+    assert!(e.contains("holds 2 of 3"), "{e}");
+}
+
+#[test]
+fn a_branch_without_a_common_commit_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    git(&r, &["checkout", "-q", "--orphan", "alone"]);
+    commit(&r, "a.txt", "x\n", "alone");
+    let e = copy_branch_series(&r, "alone", None, false).unwrap_err().message;
+    assert!(e.contains("alone and main have no common commit"), "{e}");
+    git(&r, &["checkout", "-q", "topic"]);
+    commit(&r, "b.txt", "x\n", "topic");
+    git(&r, &["checkout", "-q", "main"]);
+    commit(&r, "c.txt", "x\n", "main");
+    let shallow = tmp.path().join("shallow");
+    let url = format!("file://{}", r.display());
+    git(tmp.path(), &["clone", "-q", "--depth=1", "--no-single-branch", &url, "shallow"]);
+    git(&shallow, &["branch", "topic", "origin/topic"]);
+    let e = copy_branch_series(&shallow, "topic", None, false).unwrap_err().message;
+    assert!(e.contains("shallow"), "{e}");
+}
+
+#[test]
+fn text_that_only_starts_like_a_mail_is_no_series() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    let e = paste(&r, "From abcdef0 here is what I found\n").unwrap_err();
+    assert!(e.contains("holds no branch commits"), "{e}");
+}
+
+#[test]
+fn a_tag_with_the_branch_name_is_not_copied() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "tagged.txt", "x\n", "tagged");
+    git(&r, &["tag", "topic"]);
+    git(&r, &["tag", "-f", "main"]);
+    commit(&r, "wanted.txt", "x\n", "wanted");
+    let copied = copy_branch_series(&r, "topic", None, false).unwrap();
+    assert_eq!(copied.commits, 2);
+    assert!(copied.text.contains("Subject: [PATCH 2/2] wanted"), "{}", copied.text);
+}
+
+/// Copies `topic` (and with `full` its entire history), restores it, and expects the branch's files. The titles.
+fn round_trip_of_merges(r: &Path, full: bool) -> Vec<String> {
+    let objects = git(r, &["count-objects"]);
+    let copied = copy_branch_series(r, "topic", None, full).unwrap();
+    assert_eq!(git(r, &["count-objects"]), objects, "copying wrote to the repository");
+    git(r, &["checkout", "-q", "main"]);
+    let name = if full { "full" } else { "restored" };
+    let made = paste_branch_series(r, &copied.text, name, false).unwrap().commits;
+    assert_eq!(git(r, &["rev-parse", &format!("{name}^{{tree}}")]), git(r, &["rev-parse", "topic^{tree}"]));
+    let titles = match copied.base {
+        Some(base) => git(r, &["log", "--reverse", "--format=%s", &format!("{base}..{name}")]),
+        None => git(r, &["log", "--reverse", "--format=%s", name]),
+    };
+    let titles: Vec<String> = titles.lines().map(str::to_string).collect();
+    assert_eq!((made as usize, copied.commits as usize), (titles.len(), titles.len()));
+    titles
+}
+
+/// `topic` with the branch `side` merged into it; `git format-patch` leaves merges out.
+fn merged(tmp: &Path) -> PathBuf {
+    let r = start(tmp);
+    git(&r, &["checkout", "-q", "-b", "side"]);
+    commit(&r, "side.txt", "x\n", "side");
+    git(&r, &["checkout", "-q", "topic"]);
+    commit(&r, "topic.txt", "x\n", "topic");
+    git(&r, &["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+    r
+}
+
+#[test]
+fn a_clean_merge_restores_as_its_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = merged(tmp.path());
+    let mut titles = round_trip_of_merges(&r, false);
+    titles.sort();
+    assert_eq!(titles, ["side", "topic"]);
+}
+
+#[test]
+fn a_file_only_a_merge_added_is_restored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = merged(tmp.path());
+    fs::write(r.join("only-at-merge.txt"), "x\n").unwrap();
+    git(&r, &["add", "-A"]);
+    git(&r, &["commit", "-q", "--amend", "--no-edit"]);
+    commit(&r, "after.txt", "x\n", "after");
+    let titles = round_trip_of_merges(&r, false);
+    assert_eq!((titles.len(), titles[3].as_str()), (4, "merge side"));
+    assert_eq!(round_trip_of_merges(&r, true).len(), 5);
+}
+
+/// The usual shape of a long-lived branch: main merged into it, with a conflict settled there.
+#[test]
+fn a_merge_that_settled_a_conflict_is_restored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "base.txt", "topic\n", "topic");
+    git(&r, &["checkout", "-q", "main"]);
+    commit(&r, "base.txt", "main\n", "on main");
+    git(&r, &["checkout", "-q", "topic"]);
+    assert!(!git_ok(&r, &["merge", "-q", "main"]));
+    commit(&r, "base.txt", "both\n", "merge main");
+    commit(&r, "after.txt", "x\n", "after");
+    assert_eq!(round_trip_of_merges(&r, false), ["topic", "merge main", "after"]);
+    assert_eq!(round_trip_of_merges(&r, true), ["root", "topic", "merge main", "after"]);
+}
+
+/// A branch that is nothing but a merge.
+#[test]
+fn a_range_of_only_a_merge_is_restored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = merged(tmp.path());
+    fs::write(r.join("extra.txt"), "x\n").unwrap();
+    git(&r, &["add", "-A"]);
+    git(&r, &["commit", "-q", "--amend", "--no-edit"]);
+    git(&r, &["branch", "-f", "main", "topic^2"]);
+    let titles = round_trip_of_merges(&r, false);
+    assert_eq!(titles, ["topic", "merge side"]);
+}
+
+#[test]
+fn a_copy_names_the_messages_other_tools_cut() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = start(tmp.path());
+    commit(&r, "a.txt", "x\n", "fine\n\n----\n- a list\n");
+    assert!(copy_branch_series(&r, "topic", None, false).unwrap().cut.is_empty());
+    commit(&r, "b.txt", "x\n", "title\n\nabove\n---\nbelow");
+    let copied = copy_branch_series(&r, "topic", None, false).unwrap();
+    assert_eq!(copied.cut, [git(&r, &["rev-parse", "--short=8", "topic"])]);
+    assert!(!copied.squashed && copied.lossy.is_empty());
+}

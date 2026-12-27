@@ -1502,6 +1502,12 @@ pub struct ClipBranchSeries {
     pub commits: u32,
     /// The fork point the patches apply onto; `None`: the entire history (self-contained).
     pub base: Option<String>,
+    /// Commits whose message other tools cut at a line such as `---`.
+    pub cut: Vec<String>,
+    /// Commits whose message is not UTF-8 text, so characters were replaced.
+    pub lossy: Vec<String>,
+    /// The commits do not apply without their merges, so each merge became one commit.
+    pub squashed: bool,
 }
 
 fn git_out(repo: &Path, args: &[&str], stdin: Option<&str>) -> IdeResult<String> {
@@ -1525,37 +1531,13 @@ fn git_out(repo: &Path, args: &[&str], stdin: Option<&str>) -> IdeResult<String>
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The first local branch of main / master / develop / dev / trunk other than `branch`.
-fn default_base(repo: &Path, branch: &str) -> Option<String> {
-    ["main", "master", "develop", "dev", "trunk"].into_iter().find_map(|b| {
-        (b != branch && git_out(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")], None).is_ok())
-            .then(|| b.to_string())
-    })
-}
-
 /// Copies `branch`'s commits since its fork point from `base` (default: main / master /
 /// develop / dev / trunk), or its entire history (`full`).
 pub fn copy_branch_series(repo: &Path, branch: &str, base: Option<&str>, full: bool) -> IdeResult<ClipBranchSeries> {
-    if full {
-        let git = Git::open(repo).map_err(err)?;
-        let text = ide_clip::branch_series::copy(&git, &["--root", branch]).map_err(err)?;
-        let commits = git_out(repo, &["rev-list", "--count", branch], None)?.trim().parse().unwrap_or(0);
-        return Ok(ClipBranchSeries { text, commits, base: None });
-    }
-    let base = base
-        .map(str::to_string)
-        .or_else(|| default_base(repo, branch))
-        .ok_or_else(|| IdeError::invalid("No main, master, develop, dev or trunk branch to copy the commits since"))?;
-    let mb = git_out(repo, &["merge-base", &base, branch], None)?.trim().to_string();
-    let commits: u32 =
-        git_out(repo, &["rev-list", "--count", &format!("{mb}..{branch}")], None)?.trim().parse().unwrap_or(0);
-    if commits == 0 {
-        return Err(IdeError::invalid(format!("{branch} has no commits that {base} does not have (already merged)")));
-    }
     let git = Git::open(repo).map_err(err)?;
-    let text =
-        ide_clip::branch_series::copy(&git, &[&format!("--base={mb}"), &format!("{mb}..{branch}")]).map_err(err)?;
-    Ok(ClipBranchSeries { text, commits, base: Some(mb) })
+    let copied = ide_clip::branch_series::copy(&git, branch, base, full).map_err(IdeError::invalid)?;
+    let ide_clip::branch_series::Copied { text, commits, base, cut, lossy, squashed } = copied;
+    Ok(ClipBranchSeries { text, commits, base, cut, lossy, squashed })
 }
 
 /// Pins `git show` / `git log` text against the user's Git config.
@@ -1614,18 +1596,6 @@ pub fn copy_commits_log(repo: &Path, revs: &[String]) -> IdeResult<String> {
     git_out(repo, &args, Some(&revs.join("\n")))
 }
 
-/// Whether `text` is a `git format-patch` mbox (a branch series).
-pub fn is_branch_series(text: &str) -> bool {
-    text.strip_prefix("From ")
-        .and_then(|rest| rest.split_once(' '))
-        .is_some_and(|(sha, _)| (7..=64).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
-/// The `base-commit:` trailer of a branch series.
-fn series_base(text: &str) -> Option<String> {
-    text.lines().find_map(|l| l.strip_prefix("base-commit: ").map(|s| s.trim().to_string()))
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipBranchRestore {
@@ -1637,12 +1607,11 @@ pub struct ClipBranchRestore {
 /// HEAD with `on_head`, or an orphan branch for an entire history). All or nothing: the branch appears
 /// and is checked out once every commit applied.
 pub fn paste_branch_series(repo: &Path, text: &str, name: &str, on_head: bool) -> IdeResult<ClipBranchRestore> {
-    if !is_branch_series(text) {
+    if !ide_clip::branch_series::is_series(text) {
         return Err(IdeError::invalid("The clipboard holds no branch commits (git format-patch)"));
     }
     let git = Git::open(repo).map_err(err)?;
-    let commits =
-        ide_clip::branch_series::restore(&git, text, name, series_base(text).as_deref(), on_head).map_err(err)?;
+    let commits = ide_clip::branch_series::restore(&git, text, name, on_head).map_err(err)?;
     Ok(ClipBranchRestore { branch: name.to_string(), commits })
 }
 
@@ -3956,7 +3925,7 @@ mod tests {
         assert!(block(&hand).contains("(HEAD -> main)"), "{text}");
         assert!(block(&hand).contains("diff --cc o.txt"), "{text}");
         assert!(block(&hand).contains("++by hand"), "{text}");
-        assert!(!is_branch_series(&text));
+        assert!(!ide_clip::branch_series::is_series(&text));
 
         for bad in ["HEAD", "--all", ""] {
             assert!(copy_commits_log(&a, &[bad.to_string()]).is_err(), "{bad}");
@@ -4029,7 +3998,7 @@ mod tests {
         git(&a, &["commit", "-q", "-m", "two"]);
         let series = copy_branch_series(&a, "topic", None, false).unwrap();
         assert_eq!(series.commits, 2);
-        assert!(is_branch_series(&series.text));
+        assert!(ide_clip::branch_series::is_series(&series.text));
         assert!(series.text.contains("base-commit: "));
 
         // The other side has the base commit (a clone of main).

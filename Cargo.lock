@@ -4788,6 +4788,7 @@ version = "0.1.63"
 dependencies = [
  "base64 0.22.1",
  "dunce",
+ "flate2",
  "libc",
  "nix 0.27.1",
  "process-wrap",
