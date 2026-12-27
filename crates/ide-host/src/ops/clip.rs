@@ -1,7 +1,8 @@
 //! Clipboard copy / paste in the snip-sync / ClipCode format (`ide-clip`): the
 //! file payload ClipCode (IntelliJ, VS Code) restores, and the commit payload
-//! that replays commits in another repository. The frontend owns the system
-//! clipboard; these commands build the text and plan / apply a paste of it.
+//! that replays commits in another repository. The frontend decides what
+//! reaches the system clipboard; these commands build the text (a large one stays here, see
+//! [`ClipText`]) and plan / apply a paste of it.
 
 use crate::Host;
 use ide_clip::commits::CommitNonTextOptions;
@@ -181,8 +182,10 @@ fn non_text_summary(s: &NonTextSummary) -> ClipNonTextSummary {
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipCopyResult {
-    /// The clipboard text.
+    /// The clipboard text; empty when `held`.
     pub text: String,
+    /// See [`ClipText::held`].
+    pub held: Option<u32>,
     /// `files` or `commits`.
     pub mode: String,
     pub files: u32,
@@ -229,6 +232,7 @@ impl ClipCopyResult {
     fn empty() -> Self {
         Self {
             text: String::new(),
+            held: None,
             mode: "files".into(),
             files: 0,
             commits: 0,
@@ -513,6 +517,7 @@ fn file_copy(
         skipped_symlink_dir_paths: refusals.symlink_dir_paths,
         filtered: n(report.filtered),
         text: o.payload,
+        held: None,
     })
 }
 
@@ -604,6 +609,7 @@ fn commit_result(export: commits::CommitExport, settings: &Settings) -> ClipCopy
         skipped_symlink_dir_paths: Vec::new(),
         filtered: 0,
         text: export.text,
+        held: None,
     }
 }
 
@@ -1028,9 +1034,71 @@ fn show_only(window: &str, shown: Option<u32>) {
     }
 }
 
-/// `window` closed: its preview goes with it.
+/// `window` closed: its preview and held texts go with it.
 pub(crate) fn close_window_preview(window: &str) {
     show_only(window, None);
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, (owner, _)| owner != window);
+}
+
+/// Copied text, or the number it is held under. On its way through the window a text of 100 MB is copied and
+/// parsed several times, and macOS keeps the freed memory for minutes.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipText {
+    /// Empty when `held`.
+    pub text: String,
+    /// The text stays in this process until `clipboard_write_clip` or `clip_copy_discard` takes it.
+    pub held: Option<u32>,
+}
+
+/// A copied log. As before it is a plain string unless the window asked to hold it, so that a window and a remote
+/// backend of different versions still understand each other.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(untagged)]
+pub enum ClipLog {
+    Text(String),
+    Held { held: u32 },
+}
+
+impl ClipLog {
+    fn new(host: &Host, window: &str, mut text: String, over: Option<u32>) -> IdeResult<Self> {
+        let held = hold(host, window, &mut text, over)?;
+        Ok(held.map_or(Self::Text(text), |held| Self::Held { held }))
+    }
+}
+
+/// Texts waiting for the clipboard by number, each with its window.
+static HELD: Mutex<BTreeMap<u32, (String, String)>> = Mutex::new(BTreeMap::new());
+
+/// Holds `text` for `window` when it is longer than `over` UTF-16 units, leaving it empty.
+fn hold(host: &Host, window: &str, text: &mut String, over: Option<u32>) -> IdeResult<Option<u32>> {
+    // A UTF-16 unit is at most three bytes.
+    let long = |over: usize| text.len() / 3 > over || text.encode_utf16().count() > over;
+    if !over.is_some_and(|over| long(over as usize)) {
+        return Ok(None);
+    }
+    // The window may have closed during the copy.
+    host.project(window)?;
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    // By the project's window: a window beside it can close in the middle of a copy.
+    held.insert(id, (host.owner_window(window).to_string(), std::mem::take(text)));
+    Ok(Some(id))
+}
+
+/// The `parts` as one text. Takes the held ones, which only the window that copied them may.
+pub fn take_text(window: &str, parts: Vec<ClipText>) -> IdeResult<String> {
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let mut texts = Vec::with_capacity(parts.len());
+    for part in parts {
+        texts.push(match part.held {
+            None => part.text,
+            Some(id) if held.get(&id).is_some_and(|(owner, _)| owner == window) => held.remove(&id).unwrap().1,
+            Some(_) => return Err(IdeError::invalid("The copied text is gone; copy again")),
+        });
+    }
+    drop(held);
+    Ok(if texts.len() == 1 { texts.remove(0) } else { texts.concat() })
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
@@ -1502,7 +1570,10 @@ fn apply_with_git_access(
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipBranchSeries {
+    /// Empty when `held`.
     pub text: String,
+    /// See [`ClipText::held`].
+    pub held: Option<u32>,
     pub commits: u32,
     /// The fork point the patches apply onto; `None`: the entire history (self-contained).
     pub base: Option<String>,
@@ -1520,7 +1591,7 @@ pub fn copy_branch_series(repo: &Path, branch: &str, base: Option<&str>, full: b
     let git = Git::open(repo).map_err(err)?;
     let copied = ide_clip::branch_series::copy(&git, branch, base, full).map_err(IdeError::invalid)?;
     let ide_clip::branch_series::Copied { text, commits, base, cut, lossy, squashed } = copied;
-    Ok(ClipBranchSeries { text, commits, base, cut, lossy, squashed })
+    Ok(ClipBranchSeries { text, held: None, commits, base, cut, lossy, squashed })
 }
 
 /// Copy Log and Diff of a pull request ([`ide_vcs::fork_show::range_log`]).
@@ -1955,16 +2026,27 @@ pub async fn clip_copy(
     request: ide_core::RequestId,
     source: ClipCopySource,
     #[default] non_text: ClipNonTextMode,
+    hold_over: Option<u32>,
 ) -> IdeResult<ClipCopyResult> {
     let project = host.project(window)?;
     let settings = clip_settings(&project.settings.effective().vcs.clip_code);
     if !matches!(source, ClipCopySource::Files { .. }) {
         host.ensure_git_enabled(window)?;
     }
-    cancellable(host, request, move |opts| {
+    let mut result = cancellable(host, request, move |opts| {
         copy_in_cancellable(&project.root, &project.content_roots(), source, &settings, non_text, opts)
     })
-    .await
+    .await?;
+    result.held = hold(host, window, &mut result.text, hold_over)?;
+    Ok(result)
+}
+
+/// The copy that `held` belongs to ended without the clipboard.
+#[command(trust = always)]
+pub fn clip_copy_discard(host: &Host, window: &str, held: Vec<u32>) {
+    let window = host.owner_window(window);
+    let mut texts = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    texts.retain(|id, (owner, _)| owner != window || !held.contains(id));
 }
 
 /// Runs a copy's `work`, stopping its Git processes when `request` is cancelled: a copy the user gave up
@@ -2142,10 +2224,13 @@ pub async fn clip_copy_branch_series(
     branch: String,
     base: Option<String>,
     full: bool,
+    hold_over: Option<u32>,
 ) -> IdeResult<ClipBranchSeries> {
     host.project(window)?;
     host.ensure_git_enabled(window)?;
-    blocking(move || copy_branch_series(&repo, &branch, base.as_deref(), full)).await
+    let mut series = blocking(move || copy_branch_series(&repo, &branch, base.as_deref(), full)).await?;
+    series.held = hold(host, window, &mut series.text, hold_over)?;
+    Ok(series)
 }
 
 /// Copy Log and Diff: `revs` (in the order to print) as `git show` text.
@@ -2156,14 +2241,15 @@ pub async fn clip_copy_commits_log(
     request: ide_core::RequestId,
     repo: PathBuf,
     revs: Vec<String>,
-) -> IdeResult<String> {
+    hold_over: Option<u32>,
+) -> IdeResult<ClipLog> {
     host.project(window)?;
     host.ensure_git_enabled(window)?;
     let cancel = host.begin_request(request);
     let result = blocking(move || copy_commits_log(&repo, &revs, &cancel)).await;
     host.end_request(request);
     ide_core::memory::release_free_pages_soon();
-    result
+    ClipLog::new(host, window, result?, hold_over)
 }
 
 /// Copy Log and Diff of a pull request: the messages of `base..tip` and their diff as one.
@@ -2175,14 +2261,15 @@ pub async fn clip_copy_range_log(
     repo: PathBuf,
     base: String,
     tip: String,
-) -> IdeResult<String> {
+    hold_over: Option<u32>,
+) -> IdeResult<ClipLog> {
     host.project(window)?;
     host.ensure_git_enabled(window)?;
     let cancel = host.begin_request(request);
     let result = blocking(move || copy_range_log(&repo, &base, &tip, &cancel)).await;
     host.end_request(request);
     ide_core::memory::release_free_pages_soon();
-    result
+    ClipLog::new(host, window, result?, hold_over)
 }
 
 /// Paste Branch Commits: restores an mbox as the new branch `name` (`git am --3way`).
@@ -2208,6 +2295,7 @@ pub async fn clip_paste_branch_series(
 ide_command::domain!(
     clip:
     clip_copy,
+    clip_copy_discard,
     clip_copy_scan,
     clip_copy_scan_commits,
     clip_copy_branch_series,

@@ -738,13 +738,15 @@ export const commands = {
 	 *  The clipboard text for `source` (file or commit payload); the UI writes it. `non_text`
 	 *  `Exclude` still reports the non-text files found, for the dialog that asks before `Include`.
 	 */
-	clipCopy: (request: RequestId, source: ClipCopySource, nonText: ClipNonTextMode) => typedError<ClipCopyResult, IdeError>(__TAURI_INVOKE("clip_copy", { request, source, nonText })),
+	clipCopy: (request: RequestId, source: ClipCopySource, nonText: ClipNonTextMode, holdOver: number | null) => typedError<ClipCopyResult, IdeError>(__TAURI_INVOKE("clip_copy", { request, source, nonText, holdOver })),
 	/**  ClipCode for VS Code's Copy Branch Commits: `branch` since its fork point (or `full` history) as an mbox. */
-	clipCopyBranchSeries: (repo: string, branch: string, base: string | null, full: boolean) => typedError<ClipBranchSeries, IdeError>(__TAURI_INVOKE("clip_copy_branch_series", { repo, branch, base, full })),
+	clipCopyBranchSeries: (repo: string, branch: string, base: string | null, full: boolean, holdOver: number | null) => typedError<ClipBranchSeries, IdeError>(__TAURI_INVOKE("clip_copy_branch_series", { repo, branch, base, full, holdOver })),
 	/**  Copy Log and Diff: `revs` (in the order to print) as `git show` text. */
-	clipCopyCommitsLog: (request: RequestId, repo: string, revs: string[]) => typedError<string, IdeError>(__TAURI_INVOKE("clip_copy_commits_log", { request, repo, revs })),
+	clipCopyCommitsLog: (request: RequestId, repo: string, revs: string[], holdOver: number | null) => typedError<ClipLog, IdeError>(__TAURI_INVOKE("clip_copy_commits_log", { request, repo, revs, holdOver })),
+	/**  The copy that `held` belongs to ended without the clipboard. */
+	clipCopyDiscard: (held: number[]) => __TAURI_INVOKE<void>("clip_copy_discard", { held }),
 	/**  Copy Log and Diff of a pull request: the messages of `base..tip` and their diff as one. */
-	clipCopyRangeLog: (request: RequestId, repo: string, base: string, tip: string) => typedError<string, IdeError>(__TAURI_INVOKE("clip_copy_range_log", { request, repo, base, tip })),
+	clipCopyRangeLog: (request: RequestId, repo: string, base: string, tip: string, holdOver: number | null) => typedError<ClipLog, IdeError>(__TAURI_INVOKE("clip_copy_range_log", { request, repo, base, tip, holdOver })),
 	/**  The copy picker's tree for `paths` ([`copy_scan`]); cancellable through `request`. */
 	clipCopyScan: (request: RequestId, paths: string[], honorIgnore: boolean) => typedError<ClipScanNode[], IdeError>(__TAURI_INVOKE("clip_copy_scan", { request, paths, honorIgnore })),
 	/**  The copy picker's tree for a copy of commits ([`copy_scan_commits`]). */
@@ -802,6 +804,8 @@ export const commands = {
 	 *  for the files.
 	 */
 	clipboardTextWithFiles: () => typedError<string | null, IdeError>(__TAURI_INVOKE("clipboard_text_with_files")),
+	/**  fork: writes the parts of a ClipCode copy as one text, held ones without a trip through the window. */
+	clipboardWriteClip: (parts: ClipText[]) => typedError<null, IdeError>(__TAURI_INVOKE("clipboard_write_clip", { parts })),
 	/**  Copies image pixels to this computer's clipboard, including from remote project windows. */
 	clipboardWriteImage: (png: string) => typedError<null, IdeError>(__TAURI_INVOKE("clipboard_write_image", { png })),
 	/**  Writes text locally, without WebView user-activation requirements. */
@@ -9116,7 +9120,10 @@ export type ClipBranchRestore = {
 
 /**  A branch's commits as a `git format-patch` mbox. */
 export type ClipBranchSeries = {
+	/**  Empty when `held`. */
 	text: string,
+	/**  See [`ClipText::held`]. */
+	held: number | null,
 	commits: number,
 	/**  The fork point the patches apply onto; `None`: the entire history (self-contained). */
 	base: string | null,
@@ -9157,8 +9164,10 @@ export type ClipCodeSettings = {
 };
 
 export type ClipCopyResult = {
-	/**  The clipboard text. */
+	/**  The clipboard text; empty when `held`. */
 	text: string,
+	/**  See [`ClipText::held`]. */
+	held: number | null,
 	/**  `files` or `commits`. */
 	mode: string,
 	files: number,
@@ -9255,6 +9264,12 @@ export type ClipFilterRule = {
 	value?: string,
 	enabled?: boolean,
 };
+
+/**
+ *  A copied log. As before it is a plain string unless the window asked to hold it, so that a window and a remote
+ *  backend of different versions still understand each other.
+ */
+export type ClipLog = string | { held: number };
 
 export type ClipNonTextFile = {
 	/**  The path as the payload spells it. */
@@ -9457,6 +9472,17 @@ export type ClipScanNode = {
 	/**  Listed without its children (a cache or ignored folder): scan it on its own to open it. */
 	collapsed: boolean,
 	children: ClipScanNode[],
+};
+
+/**
+ *  Copied text, or the number it is held under. On its way through the window a text of 100 MB is copied and
+ *  parsed several times, and macOS keeps the freed memory for minutes.
+ */
+export type ClipText = {
+	/**  Empty when `held`. */
+	text: string,
+	/**  The text stays in this process until `clipboard_write_clip` or `clip_copy_discard` takes it. */
+	held: number | null,
 };
 
 /**  A window's answer to `ClipboardRequested`: its machine's clipboard. */

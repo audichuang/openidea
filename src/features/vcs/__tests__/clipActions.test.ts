@@ -4,6 +4,7 @@ const notify = vi.fn();
 const call = vi.fn();
 const cancelRequest = vi.fn(async (_request: number) => undefined);
 const copyText = vi.fn(async (_text: string) => undefined);
+const discardHeld = vi.fn(async (_held: number[]) => undefined);
 const readClipboardText = vi.fn(async () => "");
 const openDialog = vi.fn();
 let activePath: string | null = null;
@@ -40,10 +41,15 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     call: (p: unknown) => call(p),
     commands: {
       ...real.commands,
+      clipboardWriteClip: (parts: unknown) => ({ parts }),
       clipCopy: (_request: number, source: unknown) => ({ source }),
       clipCopyBranchSeries: (...series: unknown[]) => ({ series }),
-      clipCopyCommitsLog: (_request: number, ...log: unknown[]) => ({ log }),
-      clipCopyRangeLog: (_request: number, ...log: unknown[]) => ({ log }),
+      clipCopyCommitsLog: (_request: number, repo: string, revs: string[], over: number | null) => ({
+        log: [repo, revs],
+        over,
+      }),
+      clipCopyDiscard: (held: number[]) => discardHeld(held),
+      clipCopyRangeLog: (_request: number, ...log: unknown[]) => ({ log: log.slice(0, 3) }),
       clipPastePreview: (...preview: unknown[]) => ({ preview }),
       clipPasteDiscard: (discard: number) => ({ discard }),
       cancelRequest: (request: number) => cancelRequest(request),
@@ -54,6 +60,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { setInvokeRoute } from "@/platform/tauriCore";
 import { menuGroupItems } from "@/workbench/contributions";
 import {
   branchRestoreNotes,
@@ -97,6 +104,56 @@ it("copies the selected commits oldest first, one git show per repository", asyn
   expect(copyText.mock.calls[0]![0]).toBe("show /r a1,c3\n\nshow /other x1\n");
 });
 
+it("has the backend write what it holds, in order with what it returned", async () => {
+  vi.clearAllMocks();
+  const answers = [{ held: 3 }, "small\n"];
+  call.mockImplementation(async (p: object) => ("log" in p ? answers.shift() : null));
+  const commit = (id: string, repo: string) => ({ id, repo }) as never;
+  await copyCommitsLog([commit("x1", "/other"), commit("a1", "/r")]);
+  expect(call.mock.calls.at(-1)![0]).toEqual({
+    parts: [
+      { text: "", held: 3 },
+      { text: "\n", held: null },
+      { text: "small\n", held: null },
+    ],
+  });
+  expect(copyText).not.toHaveBeenCalled();
+  expect(discardHeld).toHaveBeenCalledWith([3]);
+});
+
+it("says when the held text cannot reach the clipboard, and frees it", async () => {
+  vi.clearAllMocks();
+  const copied = { text: "", held: 5, files: 2, mode: "commits", nonText: { count: 0 }, notify: true };
+  call.mockImplementation(async (p: object) => {
+    if ("source" in p) return copied;
+    throw new Error("OpenClipboard failed");
+  });
+  expect(await copyClip({ kind: "commits", repo: "/r", tip: "b", selected: ["b"] })).toBe(false);
+  expect(notify).toHaveBeenCalledTimes(1);
+  expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Cannot access the clipboard" }));
+  expect(discardHeld).toHaveBeenCalledWith([5]);
+});
+
+it("lets only this computer's own backend hold a text", async () => {
+  vi.clearAllMocks();
+  const log = async () => {
+    call.mockResolvedValue("x");
+    await copyCommitsLog([{ id: "a1", repo: "/r" } as never]);
+    return call.mock.calls.at(-1)![0].over;
+  };
+  // A browser has no backend that reaches the clipboard.
+  expect(await log()).toBeNull();
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  try {
+    expect(await log()).toBe(1024 * 1024);
+    setInvokeRoute(() => null);
+    expect(await log()).toBeNull();
+  } finally {
+    setInvokeRoute(null);
+    vi.unstubAllGlobals();
+  }
+});
+
 it("names each repository of a log and diff that spans several", async () => {
   vi.clearAllMocks();
   call.mockImplementation(async (p: { log: string[] }) => `log ${p.log.join()}\n`);
@@ -119,7 +176,7 @@ it("stops a discarded log copy before the next repository and leaves the clipboa
   vi.clearAllMocks();
   vi.useFakeTimers();
   try {
-    let finish = (_: string) => {};
+    let finish = (_: unknown) => {};
     call.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
     const commit = (id: string, repo: string) => ({ id, repo }) as never;
     const copy = copyCommitsLog([commit("c1", "/r"), commit("x1", "/other")]);
@@ -127,8 +184,10 @@ it("stops a discarded log copy before the next repository and leaves the clipboa
     const dialog = openDialog.mock.calls.at(-1)![0](() => {});
     dialog.props.onClose();
     expect(cancelRequest).toHaveBeenCalledTimes(1);
-    finish("text");
+    finish({ held: 7 });
     await copy;
+    // The text the backend holds is freed.
+    expect(discardHeld).toHaveBeenCalledWith([7]);
     expect(call).toHaveBeenCalledTimes(1);
     expect(copyText).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();

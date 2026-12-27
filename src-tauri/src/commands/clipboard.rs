@@ -33,6 +33,19 @@ pub async fn clipboard_write_text(app: AppHandle, window: WebviewWindow, text: S
     with_clipboard(app, move || ide_clipboard::set_text(&text, owner).map_err(ide_core::IdeError::from)).await
 }
 
+/// fork: writes the parts of a ClipCode copy as one text, held ones without a trip through the window.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn clipboard_write_clip(
+    app: AppHandle,
+    window: WebviewWindow,
+    parts: Vec<ide_host::ops::clip::ClipText>,
+) -> IdeResult<()> {
+    let text = ide_host::ops::clip::take_text(crate::state::AppState::owner_window(window.label()), parts)?;
+    clipboard_write_text(app, window, text).await
+}
+
 /// Copies image pixels to this computer's clipboard, including from remote project windows.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -226,6 +239,7 @@ ide_command::desktop_domain!(
     clipboard_set_file_list,
     clipboard_text,
     clipboard_text_with_files,
+    clipboard_write_clip,
     clipboard_write_text,
     clipboard_write_image,
 );

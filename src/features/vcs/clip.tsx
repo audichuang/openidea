@@ -16,13 +16,16 @@ import type {
   ClipPasteRemap,
   ClipPasteResult,
   ClipScanNode,
+  ClipLog,
+  ClipText,
   Commit,
   RequestId,
 } from "@/bindings";
-import { readClipboardText } from "@/platform/clipboard";
+import { hasDesktopClipboard, readClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { call, commands, IpcError, isTauri, nextRequestId } from "@/platform/ipc";
 import { loadSettings, useProject } from "@/platform/project";
+import { hasInvokeRoute } from "@/platform/tauriCore";
 import { workflowSettings, type ClipCodeSettingsValid } from "@/platform/workflowSettings";
 import { registerActions, type Action } from "@/platform/actions";
 import { Button, Checkbox, Dialog, Icon, ProgressBar, T, Tree } from "@/ui";
@@ -110,6 +113,39 @@ function notifyCopied(r: ClipCopyResult, included = false) {
   if (r.mode !== "commits") body += namedSkips(r);
   if (!r.notify && level === "info") return;
   notifications().notify({ group: "clipcode", level, title: parts.join(" "), body });
+}
+
+/** Longer text without a compression estimate does not pass through the window either. */
+const HOLD_LOG_OVER = 1024 * 1024;
+/** Only this computer's own backend can put a text it holds on this computer's clipboard. */
+const holdOver = (length: number) => (hasDesktopClipboard() && !hasInvokeRoute() ? length : null);
+
+type Clip = Pick<ClipText, "text" | "held">;
+type Keep = <C extends Clip>(copied: Promise<C>) => Promise<C>;
+
+/** Runs a copy; the texts the backend holds for it (each `keep`) are freed however it ends. */
+async function withHeld<T>(copy: (keep: Keep) => Promise<T>): Promise<T> {
+  const held: number[] = [];
+  try {
+    return await copy(async (copied) => {
+      const clip = await copied;
+      if (clip.held != null) held.push(clip.held);
+      return clip;
+    });
+  } finally {
+    if (held.length) void commands.clipCopyDiscard(held).catch(() => {});
+  }
+}
+
+const logClip = async (log: Promise<ClipLog>): Promise<Clip> => {
+  const copied = await log;
+  return typeof copied === "string" ? { text: copied, held: null } : { text: "", held: copied.held };
+};
+
+/** Puts `parts` on the clipboard as one text. */
+async function writeClip(parts: readonly Clip[]) {
+  if (parts.every((p) => p.held == null)) await copyText(parts.map((p) => p.text).join(""));
+  else await call(commands.clipboardWriteClip(parts.map(({ text, held }) => ({ text, held }))));
 }
 
 // A dismissed preview must not open later or replace the user's clipboard.
@@ -206,11 +242,15 @@ export async function copyCommitsPicked(source: ClipCopySource & { paths?: strin
  * Builds the payload for `source` and puts it on the clipboard, reporting what was copied. `confirmed`: what
  * the copy picker showed when Copy was pressed; a copy within it skips the large-copy confirm.
  */
-export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick | null = null): Promise<boolean> {
+export const copyClip = (source: ClipCopySource, confirmed: ConfirmedPick | null = null): Promise<boolean> =>
+  withHeld((keep) => copyClipHeld(source, confirmed, keep));
+
+async function copyClipHeld(source: ClipCopySource, confirmed: ConfirmedPick | null, keep: Keep): Promise<boolean> {
+  const over = holdOver(AUTO_ESTIMATE_MAX);
   let result: ClipCopyResult;
   try {
     const prepared = await preparing(tx("Preparing clipboard text…"), (request) =>
-      call(commands.clipCopy(request(), source, "exclude")),
+      keep(call(commands.clipCopy(request(), source, "exclude", over))),
     );
     if (!prepared) return false;
     result = prepared;
@@ -222,7 +262,7 @@ export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick 
   const chosen = await resolveNonText(result, askNonText, async () => {
     try {
       return await preparing(tx("Including non-text files…"), (request) =>
-        call(commands.clipCopy(request(), source, "include")),
+        keep(call(commands.clipCopy(request(), source, "include", over))),
       );
     } catch (e) {
       notifications().notify({ group: "clipcode", level: "warning", title: "ClipCode copy failed", body: String(e) });
@@ -232,7 +272,7 @@ export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick 
   if (!chosen) return false;
   result = chosen;
   // A files copy that kept no file is Nothing to copy, even when a size placeholder fills the text.
-  if (result.files === 0 && (result.mode === "files" || result.text === "")) {
+  if (result.files === 0 && (result.mode === "files" || (result.text === "" && result.held == null))) {
     // Not a failure: name what was refused (a symlinked folder, a non-portable name) so the user sees why.
     const named = (
       namedSkips(result) + (result.mode === "files" ? nothingCopiedWhy(result, source.kind === "files") : "")
@@ -259,7 +299,7 @@ export async function copyClip(source: ClipCopySource, confirmed: ConfirmedPick 
     if (!ok) return false;
   }
   try {
-    await copyText(result.text);
+    await writeClip([result]);
   } catch (e) {
     notifications().notify({
       group: "clipcode",
@@ -333,21 +373,23 @@ export async function copyCommitsLog(cs: readonly Commit[]) {
   if (!cs.length) return;
   await runOp(
     tx("Copy log and diff"),
-    async () => {
-      const oldestFirst = [...cs].reverse();
-      const texts = await preparing(tx("Preparing clipboard text…"), async (request) => {
-        const texts: string[] = [];
-        for (const repo of new Set(oldestFirst.map(repoOf))) {
-          const ids = oldestFirst.filter((c) => repoOf(c) === repo).map((c) => c.id);
-          // oxlint-disable-next-line no-await-in-loop -- each already uses several threads
-          texts.push(await call(commands.clipCopyCommitsLog(request(), repo, ids)));
-        }
-        return texts;
-      });
-      if (!texts) return false;
-      await copyText(texts.join("\n"));
-      return true;
-    },
+    () =>
+      withHeld(async (keep) => {
+        const oldestFirst = [...cs].reverse();
+        const over = holdOver(HOLD_LOG_OVER);
+        const texts = await preparing(tx("Preparing clipboard text…"), async (request) => {
+          const texts: Clip[] = [];
+          for (const repo of new Set(oldestFirst.map(repoOf))) {
+            const ids = oldestFirst.filter((c) => repoOf(c) === repo).map((c) => c.id);
+            // oxlint-disable-next-line no-await-in-loop -- each already uses several threads
+            texts.push(await keep(logClip(call(commands.clipCopyCommitsLog(request(), repo, ids, over)))));
+          }
+          return texts;
+        });
+        if (!texts) return false;
+        await writeClip(texts.flatMap((clip, i) => (i ? [{ text: "\n", held: null }, clip] : [clip])));
+        return true;
+      }),
     { success: LOG_COPIED, refresh: false },
   );
 }
@@ -360,21 +402,24 @@ export async function copyRangesLog(ranges: readonly GraphLogRange[]): Promise<b
   const short = (ref: string) => ref.replace(/^refs\/(heads|remotes|tags)\//, "");
   const done = await runOp(
     tx("Copy log and diff"),
-    async () => {
-      const texts = await preparing(tx("Preparing clipboard text…"), async (request) => {
-        const texts: string[] = [];
-        for (const { repo, base, head, tip } of ranges) {
-          // oxlint-disable-next-line no-await-in-loop -- each already uses several threads
-          const text = await call(commands.clipCopyRangeLog(request(), repo, base, tip));
-          const title = `===== ${baseName(repo)} (${short(head)} -> ${short(base)}) =====`;
-          texts.push(ranges.length > 1 ? `${title}\n\n${text}` : text);
-        }
-        return texts;
-      });
-      if (!texts) return false;
-      await copyText(texts.join("\n"));
-      return true;
-    },
+    () =>
+      withHeld(async (keep) => {
+        const over = holdOver(HOLD_LOG_OVER);
+        const parts = await preparing(tx("Preparing clipboard text…"), async (request) => {
+          const parts: Clip[] = [];
+          for (const { repo, base, head, tip } of ranges) {
+            // oxlint-disable-next-line no-await-in-loop -- each already uses several threads
+            const clip = await keep(logClip(call(commands.clipCopyRangeLog(request(), repo, base, tip, over))));
+            const title = `===== ${baseName(repo)} (${short(head)} -> ${short(base)}) =====`;
+            if (ranges.length > 1) parts.push({ text: `${parts.length ? "\n" : ""}${title}\n\n`, held: null });
+            parts.push(clip);
+          }
+          return parts;
+        });
+        if (!parts) return false;
+        await writeClip(parts);
+        return true;
+      }),
     { success: LOG_COPIED, refresh: false },
   );
   return done ?? false;
@@ -1011,8 +1056,12 @@ export function branchRestoreNotes({ maybeMissing, openEnd, unnumbered }: ClipBr
 /** Copy Branch Commits: `branch` since its fork point from main / master / develop… (or its entire history). */
 export async function copyBranchSeries(branch: string, full: boolean) {
   try {
-    const r = await call(commands.clipCopyBranchSeries(currentRepoPath(), branch, null, full));
-    await copyText(r.text);
+    const r = await withHeld(async (keep) => {
+      const over = holdOver(HOLD_LOG_OVER);
+      const series = await keep(call(commands.clipCopyBranchSeries(currentRepoPath(), branch, null, full, over)));
+      await writeClip([series]);
+      return series;
+    });
     const { commits } = r;
     const base = r.base?.slice(0, 8);
     notifications().notify({
