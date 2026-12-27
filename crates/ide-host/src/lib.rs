@@ -340,6 +340,7 @@ impl Host {
         let global_settings = SettingsStore::load(&config_dir, None);
         // Before anything looks for tools: an install cut short by a crash left its previous copy aside.
         ide_tools::recover_interrupted_installs(&ide_tools::tools_dir(&local_data_dir));
+        runtime.spawn_blocking(ide_clip::branch_series::sweep_scratch);
         let ssh = Arc::new(ide_ssh::SshManager::new(data_dir.join("ssh-passwords.json")));
         let migration = ssh.clone();
         runtime.spawn_blocking(move || migration.start_password_migration());
@@ -628,6 +629,7 @@ impl Host {
         }
         // After the cancels: a capture or open still running then discards what it registers.
         ops::heap::close_window_snapshots(self, window);
+        ops::clip::close_window_preview(window);
         let project = project?;
         if project.views.detach(window) {
             self.leave_project(window, &project);

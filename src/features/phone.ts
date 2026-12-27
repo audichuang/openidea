@@ -67,6 +67,9 @@ import { activate as ssh } from "./ssh";
 import { activate as lspMessages } from "./lsp-messages";
 import { activate as mobilePairing } from "./mobile-pairing";
 import { activate as remoteDev } from "./remote-dev";
+// Fork-owned features, as in src/features/fork.ts.
+import { activate as gitGraphBridge } from "./vcs/gitGraphBridge";
+import { activate as gitGraph } from "./git-graph";
 
 type Activate = () => void | (() => void);
 
@@ -138,6 +141,8 @@ const OTHERS: Array<[string, Activate]> = [
   ["lsp-messages", lspMessages],
   ["remote-dev", remoteDev],
   ["mobile-pairing", mobilePairing],
+  ["vcs-git-graph-bridge", gitGraphBridge],
+  ["git-graph", gitGraph],
 ];
 
 /** Features of the tool windows people pin to the phone's bar, so a pinned one starts alone. */

@@ -34,6 +34,7 @@ ide-vcs.workspace = true
 ide-svn.workspace = true
 ide-github.workspace = true
 ide-p4.workspace = true
+ide-clip.workspace = true
 ide-dap.workspace = true
 ide-heap.workspace = true
 ide-jvm-attach.workspace = true
