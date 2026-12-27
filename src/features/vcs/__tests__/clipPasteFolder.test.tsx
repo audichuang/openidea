@@ -200,6 +200,9 @@ describe("Paste and Restore on a folder", () => {
     fireEvent.change(to, { target: { value: "docs" } });
     fireEvent.submit(to.form!);
     await screen.findByText("/p/docs");
+    // The new folder is open: what would be overwritten shows without a click.
+    const overwritten = screen.getByRole("checkbox", { name: "Restore docs/c.ts" });
+    expect(overwritten.getAttribute("aria-checked")).toBe("false");
     again.mockResolvedValue({ status: "ok", data: preview(9, files("")) });
     fireEvent.click(screen.getByRole("button", { name: "Reset Destinations" }));
     await screen.findByText("/p");

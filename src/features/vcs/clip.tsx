@@ -824,6 +824,8 @@ export function PastePreviewDialog({
           <div className={styles.split}>
             <div className={styles.treePane}>
               <Tree<PasteNode>
+                // Expansion is only a default: a new preview's folders would start closed.
+                key={preview.id}
                 roots={tree}
                 getKey={(n) => n.key}
                 getLabel={(n) => n.name}
