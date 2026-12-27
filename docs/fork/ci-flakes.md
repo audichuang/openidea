@@ -29,5 +29,6 @@
 | — | 不錄 trace 後重試才過一次的 E2E：`agentAutomations:1880`、`diff:312`、`feignNavigation:230`、`findInFilesArrows:9`（12-25 也有一次）、`lookupTab:11`、`makefile:7`、`mergeEditor:340`、`mobileAgentTasks:304`、`mobileGestures:162`、`remoteHostUpload:186`、`vimLookupKeys:13`、`workflowNeeds:6` | Linux E2E 容器 | 12-27 runs 52042543514、52042546705 | 測試跑得比較快才露出來，觀察 |
 | — | `ide-index worker::metric_tests::readers_interleave_during_batch_publish_and_subtree_removal`（讀取者應插在批次中間，得到 `file_count=0/2048`） | Windows | 12-27 PR #1316 run 52041606924 的 2/3 job 內連紅兩次（第 1 次）；該 PR 沒動 `ide-index`，上一輪 run 52036711647 同一個 job 是綠的 | 讀碼推論、未重現：測試固定睡 5 毫秒等讀取者排隊，runner 忙時會錯過。再出現時查原因 |
 | — | `e2e/buttonHoverWithoutColorMix.spec.ts:4`（測試本身通過，結束後 `route.fetch: Test ended` 讓整個 job 失敗） | Linux E2E 容器 | 12-27 PR #1316 run 52041606924 的 E2E 3/12（第 1 次） | 結束時還有攔截中的 CSS 請求；再出現時在測試結尾加 `page.unrouteAll({ behavior: "ignoreErrors" })` |
+| — | `src/features/project-tree/ProjectView.test.tsx`「focuses Cancel on macOS before deleting README.md / src from the keyboard」、「focuses Delete … outside macOS」 | Frontend tests（Linux），本機高負載也紅過 | 12-28 PR #1345 的 3/3（job 161232498268）紅前兩個；**已修** | 測試的問題：刪檔時才第一次載入 `@/editor/refactor` 做用途搜尋，沒有轉譯快取又慢的機器要超過 1 秒，`waitFor` 先到期；沒收掉的「Looking for usages…」視窗再弄紅後面的測試。改成測試前先載入。上游 PR 候選 |
 
 <!-- prettier-ignore-end -->
