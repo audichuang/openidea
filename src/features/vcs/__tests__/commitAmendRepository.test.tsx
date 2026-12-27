@@ -36,6 +36,7 @@ import { installDraftRevision } from "../commitSelection";
 import { flushDraft, installCommitMessages, setAmend, useCommit } from "../commitStore";
 import { CommitToolWindow } from "../CommitView";
 import { VcsDialogHost } from "../dialogs";
+import { forkStagingRepos } from "../forkStagingRepos";
 import { useVcs } from "../store";
 
 const API = "/p/api/a.ts";
@@ -126,6 +127,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forkStagingRepos.upstream = false;
   dispose.forEach((off) => off());
   cleanup();
   flushDraft();
@@ -401,6 +403,7 @@ it("asks when other repositories were staged since Amend was selected", async ()
 });
 
 it("says that nothing is selected once every staged repository is excluded", async () => {
+  forkStagingRepos.upstream = true; // upstream's staged-repository selection
   useProject.setState({ settings: { vcs: { git: { stagingArea: true }, commit: { nonModal: true } } } as Settings });
   useVcs.setState({ status: [API, WEB].map((path) => ({ ...file(path), staged: "modified", unstaged: null })) });
   useCommit.setState({ groupByRepo: true });
