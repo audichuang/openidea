@@ -73,10 +73,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   };
 });
 
-// Upstream's Abort Rebase (v0.1.51) confirms first; these tests answer yes.
-vi.mock("../dialogs", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../dialogs")>()),
-  confirmDialog: async () => true,
+// Upstream's Abort confirms first; these tests answer yes.
+vi.mock("@/workbench/messages", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/workbench/messages")>()),
+  confirm: async () => true,
 }));
 
 import { registerActions } from "@/platform/actions";

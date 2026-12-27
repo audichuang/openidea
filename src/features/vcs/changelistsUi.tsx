@@ -1,7 +1,5 @@
 /** Change list dialogs: New / Edit Changelist, Move to Another Changelist, delete. */
 import { useId, useRef, useState, type ChangeEvent } from "react";
-import { clearContext, setContext } from "@/platform/context";
-import { onWorkflowSettingsChange } from "@/platform/workflowSettings";
 import { Checkbox, Dialog, IconButton, Input, Popup, SelectListbox, T, type SelectOption } from "@/ui";
 import type { InputProps } from "@/ui/Input";
 import { notifications } from "@/workbench/contributions";
@@ -279,18 +277,6 @@ export async function deleteChangelist(id: string) {
 
 export function setActiveChangelist(id: string) {
   updateChangelists((s) => setActiveList(s, id));
-}
-
-const STAGING_CONTEXT = "vcsStagingArea";
-
-/** Keeps `vcsStagingArea` in sync for `when` clauses (actions that narrow a commit are off with it). */
-export function trackStagingContext(): () => void {
-  setContext(STAGING_CONTEXT, stagingAreaOn());
-  const off = onWorkflowSettingsChange(stagingAreaOn, (on) => setContext(STAGING_CONTEXT, on));
-  return () => {
-    off();
-    clearContext(STAGING_CONTEXT);
-  };
 }
 
 /**

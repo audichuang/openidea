@@ -25,7 +25,7 @@ import type { GraphCommit } from "../graph";
 import { LogIdContext } from "../logContext";
 import { loadLogDetails } from "../logDetails";
 import { useLogOptions } from "../logOptions";
-import { createLogGraphPresenter } from "../logPresentation";
+import { createLogGraphPresenter } from "../pagedLogGraphPresenter";
 import { anchoredScrollTop } from "../logScrollAnchor";
 import { nextSpeedMatch } from "../logSearch";
 import { changesDiffData, showChangesDiff, useLogChanges } from "../logChanges";

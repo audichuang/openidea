@@ -50,7 +50,7 @@ import { CommitMessage } from "../log/CommitMessage";
 import { viewOptionsMenu } from "../log/FilterBar";
 import { DEFAULT_LOG_OPTIONS, useLogOptions } from "../logOptions";
 import { emptyFilters, openLogTab, reloadLog, selectGitTab, useGitLog } from "../logStore";
-import * as logPresentation from "../logPresentation";
+import * as pagedPresenter from "../pagedLogGraphPresenter";
 import { commitKey } from "../multiRoot";
 import { useVcs } from "../store";
 
@@ -198,8 +198,8 @@ describe("log controls", () => {
     // The fork lays pages out in its own presenter (`createLogGraphPresenter`), past presentLogGraph:
     // count the presenter's calls.
     const present = vi.fn();
-    const create = logPresentation.createLogGraphPresenter;
-    vi.spyOn(logPresentation, "createLogGraphPresenter").mockImplementation(() => {
+    const create = pagedPresenter.createLogGraphPresenter;
+    vi.spyOn(pagedPresenter, "createLogGraphPresenter").mockImplementation(() => {
       const presenter = create();
       return (...args: Parameters<typeof presenter>) => {
         present();

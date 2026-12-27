@@ -28,8 +28,8 @@ vi.mock("../graph", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../graph")>();
   return { ...actual, compactLanes: vi.fn(actual.compactLanes) };
 });
-vi.mock("../logPresentation", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../logPresentation")>();
+vi.mock("../pagedLogGraphPresenter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../pagedLogGraphPresenter")>();
   return {
     ...actual,
     createLogGraphPresenter: (onReady?: () => void) =>

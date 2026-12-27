@@ -2,7 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import type { Commit } from "@/bindings";
 import * as graphModule from "../graph";
-import { createLogGraphPresenter, presentLogGraph } from "../logPresentation";
+import { presentLogGraph } from "../logPresentation";
+import { createLogGraphPresenter } from "../pagedLogGraphPresenter";
 import { DEFAULT_LOG_OPTIONS, type LogOptions } from "../logOptions";
 
 vi.mock("../graph", async (importOriginal) => {

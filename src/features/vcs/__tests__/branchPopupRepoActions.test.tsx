@@ -38,7 +38,8 @@ vi.mock("@/platform/ipc", async (original) => {
   };
 });
 
-import { BranchesPopupHost, showBranchesPopup, useBranchesPopup } from "../BranchWidget";
+import { showBranchesPopup, useBranchesPopup } from "../branchesPopupState";
+import { BranchesPopupHost } from "../BranchesPopup";
 import { useVcs } from "../store";
 import { useProject } from "@/platform/project";
 

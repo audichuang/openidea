@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Commit } from "@/bindings";
 import * as graph from "../graph";
-import { createLogGraphPresenter, presentLogGraph } from "../logPresentation";
+import { presentLogGraph } from "../logPresentation";
+import { createLogGraphPresenter } from "../pagedLogGraphPresenter";
 import { DEFAULT_LOG_OPTIONS } from "../logOptions";
 
 vi.mock("../graph", async (importOriginal) => {

@@ -739,8 +739,8 @@ export function registerHistoryActions(): () => void {
       icon: "commit",
       // With the staging area a commit takes the whole index, not one list's changes.
       when: "vcsAvailable && !vcsStagingArea",
-      run: ({ arg }) => {
-        commitChangelist(listArg(arg) ?? useChangelists.getState().state.active);
+      run: async ({ arg }) => {
+        await commitChangelist(listArg(arg) ?? useChangelists.getState().state.active);
       },
     },
 

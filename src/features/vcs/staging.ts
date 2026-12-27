@@ -5,6 +5,7 @@
  */
 import type { ChangelistState, FileStatus } from "@/bindings";
 import { useMemo } from "react";
+import { clearContext, setContext } from "@/platform/context";
 import { onWorkflowSettingsChange, useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import {
   addedThenDeleted,
@@ -37,6 +38,18 @@ const enabled = (vcs: { git: { stagingArea: boolean }; commit: { nonModal: boole
  * checkboxes ([`hasIndex`]), and neither changes how the other commits.
  */
 export const stagingAreaOn = () => enabled(workflowSettings().vcs) && anyGit(useVcs.getState());
+
+const STAGING_CONTEXT = "vcsStagingArea";
+
+/** Keeps `vcsStagingArea` in sync for `when` clauses (actions that narrow a commit are off with it). */
+export function trackStagingContext(): () => void {
+  setContext(STAGING_CONTEXT, stagingAreaOn());
+  const off = onWorkflowSettingsChange(stagingAreaOn, (on) => setContext(STAGING_CONTEXT, on));
+  return () => {
+    off();
+    clearContext(STAGING_CONTEXT);
+  };
+}
 
 export const useStagingArea = () => {
   const git = useVcs(anyGit);

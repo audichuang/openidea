@@ -25,14 +25,8 @@ import { currentRepo, focusRepo, repoName, repoOf, useVcs } from "./store";
 import { emptyFilters, openLogTab, selectGitTab, setLogFilters, useGitLog } from "./logStore";
 import { toolWindowService } from "@/workbench/contributions";
 import { mergeIntoCurrent, rebaseOnto } from "./branchOps";
-import {
-  applyStash,
-  dropStash,
-  rollbackCandidates,
-  showRollbackDialog,
-  showUnstashDialog,
-  stashChanges,
-} from "./changeOps";
+import { applyStash, dropStash, showRollbackDialog, showUnstashDialog, stashChanges } from "./changeOps";
+import { rollbackCandidates } from "./changeTargets";
 import { runOp } from "./ops";
 import { confirmDialog, promptText } from "./dialogs";
 import { GraphBranchFilterPopup } from "./gitGraphBranchFilter";

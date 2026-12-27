@@ -30,7 +30,7 @@ import { lazyWhen, lazyComponent } from "@/ui";
 import { commitWindowFocused, registerVcsActions } from "./actions";
 import { listedGroup } from "./changes";
 import { installChangelists } from "./changelists";
-import { trackStagingContext } from "./changelistsUi";
+import { trackStagingContext } from "./staging";
 import { registerHistoryActions, trackOperationContext } from "./historyActions";
 import { registerClipActions } from "./clip";
 import { registerLogPaneActions } from "./logPaneActions";
