@@ -7277,6 +7277,7 @@
   "This project is built by Maven or Gradle: build and deploy the artifacts they define.": "This project is built by Maven or Gradle: build and deploy the artifacts they define.",
   "This project is untrusted. Workspace automations stay paused until you trust the project.": "This project is untrusted. Workspace automations stay paused until you trust the project.",
   "This repository is a shallow clone.": "This repository is a shallow clone.",
+  "No common commit of {base} and {head} was found, but the history here is incomplete. Fetch the full history and try again.": "No common commit of {base} and {head} was found, but the history here is incomplete. Fetch the full history and try again.",
   "These annotations come from a shallow clone and may show the wrong commit and author.": "These annotations come from a shallow clone and may show the wrong commit and author.",
   "This repository uses {format} signing.": "This repository uses {format} signing.",
   "This result is from an earlier stop, another frame or another session.": "This result is from an earlier stop, another frame or another session.",

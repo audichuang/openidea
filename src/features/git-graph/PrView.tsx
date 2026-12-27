@@ -17,6 +17,7 @@ import {
 import clsx from "clsx";
 import type { Branch, ChangedFile, Commit } from "@/bindings";
 import { formatDay } from "@/platform/dateFormat";
+import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import {
@@ -416,6 +417,7 @@ export function PrView(p: {
   repo: string;
   /** The repository's current branch; null when detached. */
   current: string | null;
+  shallow?: boolean;
   version: number;
   /** Bumped by the toolbar's Refresh. */
   reload: number;
@@ -452,7 +454,7 @@ export function PrView(p: {
           emptyLabel="No matching branches or tags"
         />
       ) : null}
-      <PrBody repo={repo} target={target} onTab={(tab) => setPrChoice(repo, { tab })} />
+      <PrBody repo={repo} target={target} shallow={p.shallow} onTab={(tab) => setPrChoice(repo, { tab })} />
     </div>
   );
 }
@@ -461,6 +463,7 @@ export function PrView(p: {
 export function PrBody(p: {
   repo: string;
   target: PrTarget;
+  shallow?: boolean;
   /** false where the counts already show elsewhere. */
   summary?: boolean;
   onTab: (tab: PrChoice["tab"]) => void;
@@ -472,6 +475,16 @@ export function PrBody(p: {
   if (!base || !data || data.status === "loading")
     return <EmptyState title={<Spinner size={16} />} className={styles.empty} />;
   if (data.status === "same") return <EmptyState title="Base and head are the same" className={styles.empty} />;
+  if (data.status === "unrelated" && p.shallow)
+    return (
+      <EmptyState
+        title="This repository is a shallow clone."
+        className={styles.empty}
+        actions={<Button onClick={() => void executeAction("vcs.unshallow", { repo })}>Fetch Full History</Button>}
+      >
+        {tx`No common commit of ${shortRef(base)} and ${shortRef(head)} was found, but the history here is incomplete. Fetch the full history and try again.`}
+      </EmptyState>
+    );
   if (data.status === "unrelated")
     return (
       <EmptyState title="No common history" className={styles.empty}>

@@ -63,8 +63,8 @@ export interface GitGraphRepoState {
   roots: string[];
   /** The repository the vcs feature has selected. */
   repo: string | null;
-  /** Root → current branch (null: detached) and HEAD commit. */
-  heads: Record<string, { head: string | null; headCommit: string | null }>;
+  /** Root → current branch (null: detached), HEAD commit, and whether the clone is shallow. */
+  heads: Record<string, { head: string | null; headCommit: string | null; shallow?: boolean }>;
   /** Root → merge / rebase / cherry-pick / revert in progress. */
   operations: Record<string, string>;
   /** Bumped after each vcs refresh (commit, checkout, fetch…): the graph reloads on change. */

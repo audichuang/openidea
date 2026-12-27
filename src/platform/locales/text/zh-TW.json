@@ -9818,6 +9818,8 @@
   "Swap Base and Head": "交換兩側分支",
   "Base and head are the same": "兩側是同一個分支",
   "No common history": "沒有共同歷史",
+  "This repository is a shallow clone.": "這個存放庫是淺層複製。",
+  "No common commit of {base} and {head} was found, but the history here is incomplete. Fetch the full history and try again.": "找不到 {base} 與 {head} 的共同提交，但這裡的歷史不完整。請取得完整歷史記錄後再試一次。",
   "Choose a base branch to compare": "選擇要合併到的分支",
   "{count} repositories": "{count} 個存放庫",
   "Head Branch": "來源分支",

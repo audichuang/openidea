@@ -5198,6 +5198,7 @@
   "Choose a base branch to compare": "选择要比较的基础分支",
   "Base and head are the same": "基础分支和比较分支相同",
   "No common history": "没有共同历史",
+  "No common commit of {base} and {head} was found, but the history here is incomplete. Fetch the full history and try again.": "找不到 {base} 和 {head} 的共同提交，但这里的历史不完整。请获取完整历史后再试一次。",
   "{base} and {head} have no common commit to compare from.": "{base} 和 {head} 没有可用于比较的共同提交。",
   "Commits: {ahead} ahead, {behind} behind {base}": "提交：领先 {ahead} 个，落后 {base} {behind} 个",
   "Pull Request": "拉取请求",
