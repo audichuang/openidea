@@ -15,6 +15,8 @@ not done: answer "does this break for other languages / platforms / entry points
   feature, or user environment.
 - Reproduce locally when possible (`fixtures/` projects, `fork-verify` for runtime). If the reporter's
   platform (often Windows/Linux) can't be reproduced here, say so up front.
+- A reproduction counts only when its cause explains the output or state the reporter posted. Reread the issue's
+  comments before implementing and before each review round.
 - Do not ask for a generic environment/log checklist before trying the flow and inspecting the code.
   Record the attempt and result; ask only for a fact that actually blocks the next diagnostic step.
   Missing fields, limited time, or unavailable automation are not by themselves reasons to ask the reporter.

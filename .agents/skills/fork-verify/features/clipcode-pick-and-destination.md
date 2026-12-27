@@ -10,7 +10,7 @@
 - Fixtures: two git repos with different layouts (e.g. `app/{src,node_modules,dist,gen}` with `gen/` in `.gitignore`, and `packages/web/src/main.ts`), opened in two windows with `openProjectInWindow`; answer the trust dialog by clicking its "Trust Project" button.
 - Context menus: `contextmenu` MouseEvent on the `[role=treeitem]`, then click the `[role=menuitem]`.
 - Dialog tree: expand by dispatching pointerdown/mousedown/mouseup/click on the row's `[data-tree-toggle]` (ArrowRight on the row does nothing); tick with a `mousedown` on the row's `[role=checkbox]`; select a paste row by clicking its name span. The prompt's input takes `document.execCommand("insertText")`.
-- Screenshots without real input: `screencapture -x -o -l <window id>`, the id from `CGWindowListCopyWindowInfo` filtered by the dev pid and the window title.
+- Screenshots without real input: the window-id `screencapture` in `../SKILL.md` (Native AppKit), filtered by the window title too.
 
 ## Proof
 

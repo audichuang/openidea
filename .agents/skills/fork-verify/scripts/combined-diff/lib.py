@@ -3,14 +3,19 @@
 - js(): runs JS in a webview window through ../bridge-js.mjs (no Tauri MCP needed).
 - Real input: cliclick (clicks), wheel.swift (CGEvent pixel wheel, built once into the temp dir), osascript (focus).
 - PERF_WT: worktree whose `target/debug/openidea` is measured (default: the git root of the current directory).
-- PERF_PORT: MCP bridge port from `pnpm dev:status` (default 9223).
+- PERF_PORT: MCP bridge port (default: what `pnpm dev:status` reports for PERF_WT).
 """
 import json, os, statistics, subprocess, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BRIDGE = os.path.join(HERE, "..", "bridge-js.mjs")
 WT = os.environ.get("PERF_WT") or subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
-PORT = os.environ.get("PERF_PORT", "9223")
+PORT = os.environ.get("PERF_PORT")
+if not PORT:
+    bridges = json.loads(subprocess.run(["node", "scripts/dev-status.ts"], cwd=WT, capture_output=True, text=True).stdout)["bridges"]
+    if not bridges:
+        raise SystemExit(f"dev app of {WT} not running")
+    PORT = str(bridges[0]["port"])
 PROBE = open(os.path.join(HERE, "probe.js")).read()
 WHEEL = os.path.join(tempfile.gettempdir(), "oi-verify-wheel")
 

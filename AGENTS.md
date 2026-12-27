@@ -102,7 +102,7 @@ Run what Fork CI runs for the parts you touched before opening a PR:
 
 - Frontend: `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm knip`, `pnpm test`, `pnpm build`,
   and `pnpm e2e` for UI flows. Run a subset with `pnpm vitest run <path>`: `pnpm test -- <path>` ignores the
-  filter and runs the whole suite (several minutes).
+  filter and runs the whole suite (several minutes). Format with `pnpm format <path>` (oxfmt); there is no prettier.
 - Local Playwright reuses whatever already answers on its port (1450), which can be another worktree's Vite: set
   `OPENIDEA_E2E_PORT` to a free port per worktree. A log without `[WebServer]` lines tested someone else's server.
 - Rust: where the machine's own agent rules say where to run Cargo or how to handle its build output, follow
@@ -111,7 +111,8 @@ Run what Fork CI runs for the parts you touched before opening a PR:
   `rust-remote nextest run --workspace --profile ubuntu-remote` (`FORK.md` Merge gate). `cargo fmt --all`
   rewrites files and `rust-remote` brings back only `Cargo.lock` and `--pull` paths, so run it locally
   (`PATH="$HOME/.cargo/bin:$PATH" cargo fmt --all`). Run clippy once before committing, not while iterating.
-- After changing IPC types, regenerate and commit `src/bindings.ts`; CI fails if it differs.
+- After changing IPC types, or a `///` comment on a command or one of its types (it is copied into the bindings),
+  regenerate and commit `src/bindings.ts`; CI fails if it differs.
 - macOS-only code (`cfg(target_os = "macos")`) is invisible to a plain remote check. Crates without Objective-C
   build scripts check remotely with `--target aarch64-apple-darwin` (`ide-clip` does); `openidea` does not, so
   `src-tauri`'s macOS code first compiles in Fork CI's macOS job or `pnpm dev:app`.

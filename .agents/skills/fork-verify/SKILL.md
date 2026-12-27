@@ -77,12 +77,12 @@ guard_input && swift .agents/skills/fork-verify/scripts/drag.swift X1 Y1 X2 Y2  
 guard_input && cliclick m:X,Y          # hover
 ```
 
-- **Look at the real screen (`screencapture -x`) before OS input, and run the guard in the same call, immediately before each input**, native menu clicks and wheel bursts included. The guard knows only the system prompt owners listed in its script. System Events can report the expected frontmost window while a system permission dialog covers it; the guard also checks WindowServer for on-screen prompts. If a prompt is visible, leave it for the user and continue through the webview.
+- **Look at the real screen (`screencapture -x`) before OS input, and run the guard in the same call, immediately before each input**, native menu clicks and wheel bursts included. The guard knows only the system prompt owners listed in its script. System Events can report the expected frontmost window while a system permission dialog covers it; the guard also checks WindowServer for on-screen prompts. For a visible prompt, see the last item of this list; when it has to stay, continue through the webview.
 - **Bring the target window forward first**: `manage_window action=focus windowId=project-N`. A window in a tab group, or on another Space (fullscreen), is invisible to System Events until then; only the selected tab of a group is an AX window.
 - **Coordinates**: screen point = window origin (from `osascript ... position`) + the element's CSS rect center (from `webview_find_element` or `getBoundingClientRect`). The webview fills the window, so there is no title-bar offset; recheck it once in windowed mode.
 - In fullscreen keep the pointer off the top edge: the menu bar slides down over the page toolbar and tab row, and a click or capture lands on it. `src-tauri/src/titlebar.rs` hides the native toolbar for the whole fullscreen stay and makes the `NSToolbarFullScreenWindow` strip transparent, so a native toolbar covering the page is a regression.
-- Before a paste test, put a fresh sentinel on the clipboard (`printf 'SENTINEL-%s' $RANDOM | pbcopy`) and read the result through Tauri MCP. Copying inside OpenIDEA hides clipboard bugs.
-- Computer Use, `osascript` and `cliclick` drive the real screen: say so to the user first, and don't touch other apps' dialogs (e.g. a "claude wants to control Codex Computer Use" prompt): leave them for the user.
+- Before a paste test, put a fresh sentinel on the clipboard (`printf 'SENTINEL-%s' $RANDOM | pbcopy`) and read the result through Tauri MCP. Copying inside OpenIDEA hides clipboard bugs. Save the user's text first (`pbpaste > "$S/clip"`) and `pbcopy` it back at the end; an image or file on the clipboard can't be restored that way, so tell the user before overwriting it.
+- Computer Use, `osascript` and `cliclick` drive the real screen: say so to the user first, and never quit another app. System notifications, Tips banners, Problem Reporter and dialogs your own test opened may be closed (user, 2026-12-03): confirm the owner in `CGWindowListCopyWindowInfo`, close it, list again. Password and permission prompts and other apps' dialogs (e.g. "claude wants to control Codex Computer Use") stay for the user. A local Playwright run can raise the macOS local-network permission prompt: stop the dev app and ask the user to answer it rather than waiting with the slot held.
 
 ## Tauri MCP on this app
 
@@ -192,7 +192,7 @@ Starting:
 
 While it runs:
 
-- Vite hot-reloads frontend edits. Rust edits rebuild and restart the app, closing the windows you set up.
+- Vite hot-reloads frontend edits. Rust edits usually rebuild and restart the app, closing the windows you set up, but not always: putting a `crates/` file back to the base's version has left the fixed binary running. Before a before/after run that swaps a Rust file, check that `target/debug/openidea` is newer than the swap and the app is alive, otherwise launch again.
 - After a rebase, a branch switch or a swapped frontend file, launch again before you drive or measure through `import("/src/…")`: the bare URL can be a second module instance with its own stores, so the app doesn't react and the numbers are void. To keep the session, import the URL the app uses (`openidea-upstream-pr`'s `references/measuring.md`, "Drive the copy the app uses").
 - For a before/after run that swaps a frontend file to the base's version, check that Vite serves the swapped text (`curl -s localhost:<vite port>/<f>`) before you click: the watcher can miss an overwrite, and the before run then shows the fixed behaviour.
 - For an A/B of a frontend change that queues background requests, reload the webview (`location.reload()` through the bridge) before each arm: the previous arm's queue keeps sending requests and counts in the next arm's numbers.
@@ -207,7 +207,7 @@ While it runs:
 ## Native AppKit
 
 - Window frames: the `{name, position, size} of windows` recipe above. Fullscreen should equal the screen (minus the notch safe area on notched displays).
-- Pixels: `screencapture -x <evidence dir>/after-1.png`. Drags: `drag.swift` in screen points.
+- Pixels: `screencapture -x -o -l <window id> <evidence dir>/after-1.png`, the id from `CGWindowListCopyWindowInfo` filtered by the dev pid: a full-screen shot catches the user's other windows and dialogs, so use it only to look for system prompts and delete it. Crop with `sips -c <height> <width> --cropOffset <y> <x>` (no ImageMagick or PIL here). Drags: `drag.swift` in screen points.
 - Run against the `pnpm dev:app` process itself (with or without the `.app` runner). A plain `cargo build` binary lacks `devUrl` and shows a blank window.
 - AppKit view trees: lldb attach hangs (Developer mode off). Temporarily `eprintln!` `_subtreeDescription` behind an env var; remove before committing.
 - AppKit chrome (`hide_tab_bar` in `macos.rs`; the fullscreen strip `conceal` and the page-drawn traffic lights in `titlebar.rs`) can only be judged live: AppKit re-applies state on its run loop. Recheck after a resize, a tab switch, a new tab, entering and leaving fullscreen.
@@ -241,7 +241,7 @@ For Git Log, Commit and Push layout changes, use two disposable repositories who
 Put proof (anything a PR or a later session reads; it must survive reboots) in the main checkout's `.agent-work/<topic>/evidence/`, not under `/tmp`. The main checkout is `$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")`; add `.agent-work/` to its `.git/info/exclude` if missing.
 
 - Name screenshots `before.png`, `after.png`, `after-N.png` for multi-step flows, same state and window size. Report absolute paths for the PR's **How it was verified**, and never commit screenshots to the branch.
-- The baseline for `before.png` is `fork/develop` or the change stashed, not fork `main` (the last release).
+- The baseline for `before.png` is `fork/develop`, not fork `main` (the last release). Get it by committing your edits and writing the base's file over yours (`git show fork/develop:<file> > <file>`), or from a second worktree, never with `git stash`: all worktrees share one stash.
 - Add the numbers that matter (computed colors, frames, text) as `.json`/`.txt`. Save a Tauri MCP screenshot with `filePath` when it must outlive the session.
 - Cover every entry the feature map lists for the feature, and light and dark themes for anything colored.
 - Check side effects directly: files on disk, the fixture repo's `git` state, settings in the dev data dir.

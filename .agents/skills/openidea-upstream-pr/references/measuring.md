@@ -14,11 +14,12 @@
 - **Local E2E under `heavy`**: start Vite yourself on `OPENIDEA_E2E_PORT` first, because time queued for a `heavy` slot counts against Playwright's 60 s `webServer` start timeout. Stop it by the PID `lsof -t -iTCP:<port> -sTCP:LISTEN` reports: killing the `pnpm exec vite` wrapper leaves its node child on the port, serving files from before your edits.
 - **DOM benchmarks you write yourself**: force GC between cycles (live `Range`s from a synchronous loop are never collected and slow every later mutation), run each variant in its own browser process, and time the operation also without a layout just before it, since an `offsetHeight` between steps hides a forced layout.
 - **A probe that times the work after a keystroke** types inside a comment: an insert elsewhere can make a syntax error that sends the branch down its error path and hides the gain.
+- **jsdom timings only point at a suspect**: one read 140 ms per key where the app on macOS took 15–17 ms. Measure `main` in the app before choosing a topic.
 - **Other work on the Mac mini skews frame timings.** Check `heavy status` before a frame-timing run, and when one run comes out much worse, look in Loki (`{job="heavy",host="macmini"}`) for a build that overlapped it. The load average does not tell.
 
 ### Real WebKit, in the dev app
 
-Run the A/B in one session: launch `pnpm dev:app` from the `up/` worktree as `fork-verify` describes, swap only the changed file between `git show origin/main:<path>` and the PR version, and let hot reload pick it up. Commit your edits first: swapping back with `git checkout HEAD -- <files>` drops uncommitted ones. Alternate main/PR at least twice. Drive the workload through `window.__openideaPerf` with `.agents/skills/fork-verify/scripts/bridge-js.mjs <port> <window> '<js>'`. Example scripts: `.agent-work/ui-perf-fixes/upstream/U8v2/webkit/` (`ab.sh`, `measure.js`, `notes.md`).
+Run the A/B in one session: launch `pnpm dev:app` from the `up/` worktree as `fork-verify` describes, swap only the changed file between `git show origin/main:<path>` and the PR version, and let hot reload pick it up. Never swap files in a worktree a worker is still writing to; wait for its final report or use a second worktree. Commit your edits first: swapping back with `git checkout HEAD -- <files>` drops uncommitted ones. Alternate main/PR at least twice. Drive the workload through `window.__openideaPerf` with `.agents/skills/fork-verify/scripts/bridge-js.mjs <port> <window> '<js>'`. Example scripts: `.agent-work/ui-perf-fixes/upstream/U8v2/webkit/` (`ab.sh`, `measure.js`, `notes.md`).
 
 - **Drive the copy the app uses.** A hot-reloaded module is imported as `<path>?t=<timestamp>`, so a bare `import("/src/…")` from the bridge gets a second instance with its own zustand store, and `main` and the branch look the same. Get the URL from an importer's transformed source, e.g. `(await (await fetch('/src/features/vcs/branchOps.ts')).text()).match(/"([^"]*logStore\.ts[^"]*)"/)[1]`.
 - **Check which version is served before each arm**: `fetch` that URL and look for the changed line. After `git checkout` swaps a file back, Vite can keep serving the old source until the file is touched. If it still does, stop the app and launch `pnpm dev:app` again: file watching on the Mac mini can lag minutes, and with only frontend files changed the relaunch builds no Rust.
@@ -47,6 +48,8 @@ Run cargo and criterion through `rust-remote` (machine rule), one at a time per 
 - **mbx reuses one bench binary path per crate**, so read symbols (`nm -S -C`) right after each variant's build. `perf stat` is not available there (paranoid 4, no sudo).
 - **Run each micro-benchmark in its own process**: a timing that ran after another one in the same test binary came out 10% slower, and alone it matched `main`.
 - **Peak allocations**: copy the counting allocator of `ide-search`'s `bounded_memory` test into a temporary test file and leave it out of the commit. `Vec::new()` gives each kept one-item result 4 slots, which that test catches.
+- **Memory of two binaries on Linux**: RSS includes the program's own mapped pages, and one binary differed by 10 MB between runs (14241). Compare `RssAnon` from `/proc/<pid>/status` after `malloc_trim(0)`, and run the same binary twice to know the noise (4 MB there).
+- **After a change made to save memory, time an ordinary project again.** One lock around the ignore rules for a whole search fixed the memory and made ordinary searches 40% slower (38 to 53–55 ms). Sharing only the compiled matchers and cloning them per thread kept both.
 - **A rewrite that claims identical output**: put the differential test (old vs new, with adjacency and boundary cases in the generator) in the crate's tests.
 - **Durable writes**: check the filesystem backing both the fixture and the actual data directory, and keep a disk-backed measurement on each platform. A tmpfs control isolates other work but can hide the cost of `fsync` itself. Measure an `fsync` both right after the write and past the OS writeback expiry (30 s by default on Linux), since it is much cheaper once writeback has written the file, and say which side each number is.
 
@@ -56,6 +59,7 @@ glibc hides it: rebuilds that level off on Linux kept growing `phys_footprint` o
 
 - Measure on the Mac. Build the crate's test binary in release, locally under `heavy`; no crate sets a global allocator, so it uses the system allocator like the app.
 - Run the workload N times per process, alternating `main` and the branch over at least 5 runs.
+- Count only processes that belong to the app, and list each pid with its name and MB: "started after the app" also picked up the user's shell and Safari's WebKit processes.
 - Read `footprint <pid>` and `vmmap --summary <pid>` before and after.
 
 ### Running tests on ubuntu
@@ -74,6 +78,7 @@ Build with `rust-remote test -p <crate> --no-run`, then run `cargo test` over `s
 Write an `#[ignore]` probe on `ide-host`'s `language_smoke` harness and keep it out of the commit (example: `.agent-work/upstream-steward/up-archive-jdtls-route/real-jdtls-probe.diff`). Build with `rust-remote test -p ide-host --test language_smoke --no-run`, then run the binary over `ssh ubuntu` with `CARGO_MANIFEST_DIR` set to the crate (ttnas has no jdtls).
 
 - jdtls is a `fallback` server, so it serves a file only once java-analyzer is missing or disabled. Set `languageServers.java-analyzer.enabled` to `false` as `Smoke::open` does, since taking it out of `PATH` is not enough, and say in the evidence that it was disabled, not missing.
+- A worktree's dev app starts with an empty data directory, so java-analyzer is missing and a Java run or debug check silently goes through the machine's own jdtls. Before taking evidence, install it (`commands.toolsInstall("java-analyzer", …)`), restart the servers (`lspRestart`) and check that `commands.javaDebugAdapter(<module>)` returns `java-analyzer`. To see what someone without jdtls gets, also set `languageServers.jdtls` to `{"enabled": false}`.
 - Under load (about 20 and up on ubuntu), `workspace/symbol` hits `ide-lsp`'s 10 s `DEFAULT_TIMEOUT` and the class comes back `NotFound` on both sides: a step taking about 10000 ms is a timeout, not a result, so drop that run.
 - Take timings on the Mac mini under `heavy` at a 1-minute load below 8, alternating the base and branch binaries. Built locally, `cargo test --no-run` leaves `language_smoke` in `target/debug/build/ide-host/<hash>/out/`, not `deps/`: copy it from the `Executable` line.
 
