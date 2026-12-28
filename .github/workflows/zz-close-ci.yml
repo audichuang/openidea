@@ -1,0 +1,124 @@
+name: zz close ci
+'on':
+  push:
+    branches:
+    - exp/close-base
+  pull_request:
+    branches:
+    - exp/close-base
+    types:
+    - opened
+    - synchronize
+    - reopened
+  workflow_dispatch: null
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      rust: ${{ steps.o.outputs.rust }}
+      server: ${{ steps.o.outputs.server }}
+      plugins: ${{ steps.o.outputs.plugins }}
+      deny: ${{ steps.o.outputs.deny }}
+      frontend: ${{ steps.o.outputs.frontend }}
+      e2e: ${{ steps.o.outputs.e2e }}
+      catalog: ${{ steps.o.outputs.catalog }}
+    steps:
+    - id: o
+      run: 'echo ''rust=true'' >> "$GITHUB_OUTPUT"
+
+        echo ''server=false'' >> "$GITHUB_OUTPUT"
+
+        echo ''plugins=false'' >> "$GITHUB_OUTPUT"
+
+        echo ''deny=false'' >> "$GITHUB_OUTPUT"
+
+        echo ''frontend=true'' >> "$GITHUB_OUTPUT"
+
+        echo ''e2e=false'' >> "$GITHUB_OUTPUT"
+
+        echo ''catalog=false'' >> "$GITHUB_OUTPUT"'
+  rust:
+    name: Rust (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    strategy:
+      matrix:
+        os:
+        - ubuntu-latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - run: sleep 600
+  rust-checks:
+    name: Rust checks
+    needs:
+    - changes
+    - rust
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - run: echo rust-checks
+  server:
+    name: Remote server (linux musl)
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - run: sleep 600
+  plugins:
+    name: Plugins (SDK, fixtures)
+    needs: changes
+    if: needs.changes.outputs.plugins == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - run: sleep 600
+  deny:
+    name: Cargo deny
+    needs: changes
+    if: needs.changes.outputs.deny == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - run: sleep 600
+  frontend:
+    name: Frontend
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - run: sleep 600
+  catalog:
+    name: Text catalog
+    needs: changes
+    if: needs.changes.outputs.catalog == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - run: sleep 600
+  e2e:
+    name: E2E (${{ matrix.shard }}/4)
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+        - '1'
+        - '2'
+        - '3'
+        - '4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - run: sleep 600
