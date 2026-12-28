@@ -295,22 +295,24 @@ export function CommitList(p: CommitListProps) {
       {hoverColor !== null ? (
         <style>{`[data-graph-list="${listId}"] [data-lane-color]:not([data-lane-color="${hoverColor}"]){opacity:0.25}`}</style>
       ) : null}
-      <div className={styles.header} role="row">
-        <span className={styles.colGraph} style={{ width: graphWidth }} role="columnheader">
-          <T>Graph</T>
-        </span>
-        <span className={styles.colDescription} role="columnheader">
-          <T>Description</T>
-        </span>
-        <span className={styles.colDate} role="columnheader">
-          <T>Date</T>
-        </span>
-        <span className={styles.colAuthor} role="columnheader">
-          <T>Author</T>
-        </span>
-        <span className={styles.colHash} role="columnheader">
-          <T>Commit</T>
-        </span>
+      <div className={styles.headerBar}>
+        <div className={styles.header} role="row">
+          <span className={styles.colGraph} style={{ width: graphWidth }} role="columnheader">
+            <T>Graph</T>
+          </span>
+          <span className={styles.colDescription} role="columnheader">
+            <T>Description</T>
+          </span>
+          <span className={styles.colDate} role="columnheader">
+            <T>Date</T>
+          </span>
+          <span className={styles.colAuthor} role="columnheader">
+            <T>Author</T>
+          </span>
+          <span className={styles.colHash} role="columnheader">
+            <T>Commit</T>
+          </span>
+        </div>
       </div>
       <div
         ref={scrollRef}
@@ -331,7 +333,12 @@ export function CommitList(p: CommitListProps) {
             const entry = p.entries[v.index];
             if (!entry)
               return (
-                <div key="more" className={styles.row} style={{ transform: `translateY(${v.start}px)` }}>
+                <div
+                  key="more"
+                  className={styles.row}
+                  // No full-height cell here to centre the spinner in the row.
+                  style={{ transform: `translateY(${v.start}px)`, alignContent: "center" }}
+                >
                   <Spinner size={12} />
                 </div>
               );
