@@ -59,7 +59,7 @@ jobs:
     steps:
     - run: sleep 600
   rust-checks:
-    name: Rust checks
+    name: ${{ github.event.action == 'closed' && 'Rust checks (closed)' || 'Rust checks' }}
     needs:
     - changes
     - rust
