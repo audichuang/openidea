@@ -1,0 +1,46 @@
+name: zz close mobile
+'on':
+  push:
+    tags:
+    - mobile-v*
+  pull_request:
+    branches:
+    - exp/close-base
+    types:
+    - opened
+    - synchronize
+    - reopened
+    - closed
+    paths:
+    - mobile/**
+    - crates/ide-pair/**
+    - vite.phone.config.ts
+    - .github/workflows/mobile.yml
+  workflow_dispatch: null
+permissions:
+  contents: read
+concurrency:
+  group: mobile-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  version:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.o.outputs.version }}
+    steps:
+    - id: o
+      run: echo 'version=0.0.0' >> "$GITHUB_OUTPUT"
+  android:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - run: sleep 600
+  ios:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - run: sleep 600

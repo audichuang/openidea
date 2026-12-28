@@ -1,0 +1,15 @@
+name: zz close ref probe
+'on':
+  pull_request:
+    branches:
+    - exp/close-base
+    types:
+    - closed
+permissions:
+  contents: read
+jobs:
+  ref:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - run: echo "ref=$GITHUB_REF merged=${{ github.event.pull_request.merged }} number=${{ github.event.pull_request.number }}"
