@@ -1,0 +1,18 @@
+name: zz close cancel
+'on':
+  pull_request:
+    branches:
+    - exp/close-base
+    types:
+    - closed
+permissions: {}
+concurrency:
+  group: ci-refs/pull/${{ github.event.pull_request.number }}/merge
+  cancel-in-progress: true
+jobs:
+  cancel:
+    name: Cancel CI
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+    - run: 'true'
