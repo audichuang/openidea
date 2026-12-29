@@ -56,39 +56,13 @@ git fetch fork --tags && git fetch origin --no-tags '+refs/tags/v*:refs/tags/v*'
   - 其他結束碼不是 0 的（別人的 `in flight`、`waiting for the user`、`release held`、查詢失敗的 `… skipped`、`precheck failed`）：停，不動鎖，回報那一行。`waiting for the user` 與 `release held` 沒有例外，鎖是自己上的也要等核可。查詢失敗而鎖是這個 session 的（定義同第一點）：隔 5 分鐘重跑 precheck，連續 3 次都失敗才停。
   - 其他結束碼是 0 的：照下面的清單往下做。
 
-### 有 `rebase/vX`：由上往下，做第一個符合的
+### 有 `rebase/vX`
 
-1. **hold**：先查鎖最新 PR 的 `hold-release`。
-   - 已關閉的 PR 只認 `headRefOid` 和 hold 的 sha 都等於鎖 tip 的那次暫停，否則當作沒有 PR。
-   - 只認最後一次 hold；approved 要排在最後一次 hold 與最後一則 needs-human 兩者之後，取最後一則，sha 須等於 hold 和鎖 tip，不要求有 develop-moved。
-   - 未核可（`release held`）就停，不收鎖、不過期。PR 開著時 hold 格式錯或 tip 變了也擋，須補正確的 hold 再核可。
-   - 已核可（`release approved`）：重開已關的 PR。核可的 tip 已在 `fork/develop` 歷史上就重留同 sha 的 develop-moved，接下一項；還沒移動則走 approved 那項的閘門與第 4 步，沿用 hold 記的 lease，不重留同一個 hold。
-2. **develop-moved**：PR 開著、有 `<!-- auto-rebase:develop-moved <sha> -->` 留言（前一次 run 移動 develop 後、發版途中死了，或發版失敗）→ vNEW=vX、PR=那個 PR，直接做第 6 步，發的是最後一則 develop-moved 留言裡的 sha；vOLD 與 OLD_DEVELOP 取 PR 說明。
-   - **發版失敗的例外**，下面全部成立時改發 `fork/develop`：
-     - 那個 sha 已有 `vX-fork.N` tag，但這個 tag 沒有已發布的 Release（`gh release view <tag> -R audichuang/openidea` 失敗）。
-     - 它最近一次 fork-release run 是 completed failure，或是 completed cancelled 而且有個被取消的 job 帶 `The job has exceeded the maximum execution time` annotation。人手取消或被新 run 取代的 cancelled 沒有這行，不算，留給使用者。
-     - `fork/develop` 已經越過它（`git merge-base --is-ancestor <sha> fork/develop` 成功、兩者不同）。
-     - `fork/develop` 的 develop push Fork CI `Fork CI passed` 成功。
-   - 原因：tag 的 run 永遠用 tag 那個 commit 的 workflow，workflow 本身的問題重跑修不好，只能發新的 commit。
-   - 做法：先在 PR 留一則第一行是 `<!-- auto-rebase:develop-moved <fork/develop 完整 sha> -->` 的留言，寫明舊 tag 為什麼失敗、`<舊 sha>..fork/develop` 帶進哪些 commit，再做第 6 步，它會照常算下一個 N。舊 tag 不刪也不移。precheck 看到這個狀態就起 run，不等鎖過期。
-3. **approved**：PR 開著、沒有 develop-moved、**最後一則** `<!-- auto-rebase:approved <sha> -->` 留言排在最後一則 needs-human 之後、sha 等於 `git rev-parse fork/rebase/vX`（和 precheck 同一個定義）。sha 不等代表核可後又推過，排在 needs-human 之前代表之前的 run 已拒絕它：兩者都是核可作廢，照下一項處理。符合就 vNEW=vX、PR=那個 PR，vOLD 與 OLD_DEVELOP 取 PR 說明，依序：
-   1. 確認這個 sha 過了第 3 步的發版閘門（那裡的腳本結束碼 0）。核可只解除需要人決定的事（保留路徑、自審沒過的取捨），不取代發版閘門；上游也紅的檢查在交人前就照第 3b 步第 1 點處理。沒過就 PR 留言 `<!-- auto-rebase:needs-human -->` 說明 CI 哪裡不綠、核可不能放行，跳第 7 步。
-   2. 確認上游沒撤回這個基底：
-      - 鎖名是 `vX.Y.Z-main-<9 碼>`（使用者指定的上游 main 基底，FORK.md Terms 的「A `main` base」）：`git merge-base --is-ancestor fork/ci-base/vX origin/main`，不成立才算撤回。`ci-base/vX` 指向新基底；PR 說明的 `upstream-base` 是舊基底，不能用。
-      - 其他鎖：`gh api repos/l0ng-ai/openidea/releases/tags/vX --jq .draft`，錯誤訊息含 `HTTP 404`（撤下或改回草稿的 Release 對外都是 404）或印出 `true` 就是撤回。其他失敗（403、額度用完、網路）都不算撤回：不留言，跳第 7 步，下一次排程再查（核可之後的 needs-human 會讓核可作廢）。
-      - 撤回了就不移動、不發版，PR 留 needs-human 寫明撤回與鎖上不會被 rerere 重放的修正 commit（下一輪從頭 rebase 時要搬），跳第 7 步；precheck 等上游發下一版再收鎖。
-   3. 都符合就 `git checkout --detach <sha>`，從第 4 步的「同一個 SHA」做起（不重跑 rebase 與閘門），接著第 5、6 步。
-4. **收鎖**：PR 開著、有 `<!-- auto-rebase:needs-human -->` 留言、沒有符合上一項的 approved（precheck 只在它過時才讓你跑到這：上游出了更新的 release，或 develop 已經在 vX）：
-   - `rebase/vX` 的 tip 不在 `fork/develop` 或 `fork/backup/*` 上就先 `git push fork "fork/rebase/vX:refs/heads/backup/rebase-vX-$RUN"`。
-   - PR 留言說明原因後 `gh pr close`，刪 fork 的 `rebase/vX` 與 `ci-base/vX`。
-   - 重新判斷：vNEW == vOLD 就結束、不推通知；否則 NEW。
-5. **鎖過期**：其他（precheck 印 `stale lock`，或使用者確認前一次 run 死了）→ 同樣先備份不在 develop／backup 上的 tip、關 PR（有的話）、刪兩條分支，再照下面「沒有 `rebase/*`」重新判斷是結束、RELEASE 還是 NEW（develop 可能已經移動過）。main 基底的鎖收掉後就停，寫進第 7 步通知，要不要重來由使用者決定。不續跑半途的 rebase：從頭重來比較可靠。
-
-main 基底的鎖（`vX.Y.Z-main-<9 碼>`）走 develop-moved 或 approved 時：第 6 步只有 tag 名與 N 用 `vX.Y.Z`（去掉 `-main-…`），其他用到 vNEW 當 git ref 的地方（第 3d 步盤點的 `git log vNEW..HEAD` 等）都用 `fork/ci-base/vX`，否則上游 commit 會被列成 fork 的改動。notes 第一行寫「基於上游 main `<9 碼>`（版本 vX.Y.Z）」。
+讀 `resume-lock.md` 全文（`git show fork/develop:.claude/skills/openidea-fork-auto-rebase/resume-lock.md` 讀），由上往下做第一個符合的：hold → develop-moved（含「發版失敗的例外」）→ approved → 收鎖 → 鎖過期。main 基底的鎖（`vX.Y.Z-main-<9 碼>`）在第 6 步與盤點用哪個 ref，也寫在那份檔的最後一段。
 
 ### 沒有 `rebase/*`
 
-- vNEW == vOLD，而 `git ls-remote --tags fork "refs/tags/vNEW-fork.*"` 有東西 → 結束，不推通知。例外是上面「發版失敗的例外」的狀態（最新的 `vNEW-fork.N` tag 符合那四條，precheck 印 `release failed: …`；發版失敗的 run 自己收了鎖時就是這樣）：照下面的 RELEASE 發 `fork/develop`，N 加一，舊 tag 不刪也不移。
+- vNEW == vOLD，而 `git ls-remote --tags fork "refs/tags/vNEW-fork.*"` 有東西 → 結束，不推通知。例外是 `resume-lock.md`「發版失敗的例外」的狀態（最新的 `vNEW-fork.N` tag 符合那四條，precheck 印 `release failed: …`；發版失敗的 run 自己收了鎖時就是這樣）：照下面的 RELEASE 發 `fork/develop`，N 加一，舊 tag 不刪也不移。
 - vNEW == vOLD，而沒有那種 tag → **RELEASE**：develop 已在 vNEW 卻從沒發過 vNEW 的版（有人手動 rebase 後沒發，或前一次 run 移動 develop 後、打 tag 前死了）。
   - 發的 sha＝`git rev-parse fork/develop`。先確認它的 develop push Fork CI（`gh run list -R audichuang/openidea --workflow fork-ci.yml --branch develop --commit <sha>`）`Fork CI passed` 成功；precheck 只在綠的時候放行，跑到這步又變了就跳第 7 步通知原因。
   - 沒有 PR、不做第 1～5 步，直接第 6 步；第 6 步第 5 點沒有 PR 可留言。
@@ -486,15 +460,9 @@ git push --force-with-lease=develop:OLD_DEVELOP fork HEAD:develop
    - 確認是真紅就在追蹤 issue 寫原因與修法，再推一則 Bark（標題「OpenIDEA fork vNEW-fork.N 發版後 CI 有 N 個紅」，一行原因、一行 issue 連結），不撤版；都綠就不再推，結果補進 PR 留言。
 6. 再跑 `"$SKILL_DIR/scripts/mark-releases-done.sh" vNEW`（main 基底傳去掉 `-main-…` 的 `vX.Y.Z`，腳本不收別的格式）：把使用者 GitHub 收件匣裡 vNEW（含）以前的 l0ng-ai/openidea release 通知標成 Done，使用者看收件匣沒有上游 release 就知道 fork 已跟上。失敗（結束碼非 0）不擋收尾，寫進第 7 步通知。
 
-## 7. Bark 通知（有做事就推）
+## 7. 收尾與 Bark 通知（有做事就推）
 
-**先收 issue**：對照 fork 的 open issue（含前輪等上游修正的票）、自審紀錄與實際 `fork/develop`（隔離測試查原平台結果）。
-
-- 整張已解決才留一句中文證據（commit、PR 或 run ID）關票；第 3d 步移除的防護等發版成功才關追蹤票。部分解決的寫明剩餘項目。
-- 發版收鎖後，本輪負責人從最新 `fork/develop` 開一般 PR 移除第 3 步列出的 CI 排除，原平台通過、合併後才算解決。
-- 疑似安全問題只記私下報告（第 3b 步第 5 點），細節只附它的路徑與項數；有上游的安全問題時，Bark 第 2 行寫「安全類 N 項，要不要送上游 advisory 等你決定」，不寫內容。
-
-任何結局都先把第 3d 步的候選表寫完（放棄 rebase、交人也一樣）。
+任何結局都先把第 3d 步的候選表寫完（放棄 rebase、交人也一樣），再讀 `wrap-up.md` 全文照做（`git show fork/develop:.claude/skills/openidea-fork-auto-rebase/wrap-up.md` 讀）：收已解決的 issue、送出前核對、「Actions 快取預算」、Bark 的內容與指令、對話裡要列的細節。下面是交人與保留鎖的規則。
 
 **保留鎖給人的結局**（第 1 步放棄、第 2、3 步修不過、第 4 步不移動）：還沒有 PR 就照第 1 步第 6 點開（交人用的 PR 不要求快速檢查通過，PR 說明寫哪一項沒過、輸出尾段；放棄 rebase 的不要把 HEAD 推上去蓋掉鎖，PR 說明寫卡在哪個檔），再留言 `<!-- auto-rebase:needs-human -->`。沒有這個留言，precheck 六小時後會判定鎖過期，把分支刪掉重跑，使用者接手的東西就沒了。
 
@@ -511,62 +479,6 @@ git push --force-with-lease=develop:OLD_DEVELOP fork HEAD:develop
 - 留完之後要補充或更正，先重讀 PR 留言，用 `gh api -X PATCH repos/audichuang/openidea/issues/comments/<id> -F body=@<檔>` 改那一則，或另留一則第一行不是標記的留言。
 - 更正改變了要使用者決定的事、而他已經核可時，在補充留言裡寫明，撤回由他自己留 needs-human。
 - 排程只在這些情況於核可之後留 needs-human：第 0 步拒絕核可（sha 的發版閘門沒過，或上游撤回了 vX）、第 4 步持有 hold 時 lease 失敗，以及第 6 步第 3 點推 tag 前重查沒過。
-
-**送 Bark 前核對**：已解決的 fork issue 已關、遇到技能缺口已開票、notes.md 首行符合基底（main 用第 0 步、Release 用第 6 步）、提早交回的檔案已複製。
-
-**Actions 快取預算**也在這時查：job 照樣是綠的，不查不會發現。只有 develop 的 run 會存快取，所以讀 develop 最近一次已完成的 Fork CI 與 Fork Release 各 job 的 annotation。印出 `reached your configured budget`（actions/cache 的原文；target-cache 自己的 `target cache not saved` 也可能是別的原因）就在 Bark 第 2 行寫「Actions 快取預算用完，快取存不進去，請調高預算」，細節附 run id：
-
-```sh
-for wf in fork-ci.yml fork-release.yml; do
-  id=$(gh run list -R audichuang/openidea --workflow "$wf" --branch develop --status completed --limit 1 --json databaseId --jq '.[0].databaseId')
-  gh api "repos/audichuang/openidea/actions/runs/$id/jobs?per_page=100" --jq '.jobs[].id' |
-    while read -r j; do gh api --paginate "repos/audichuang/openidea/check-runs/$j/annotations" --jq '.[].message'; done | grep -m1 'reached your configured budget' && echo "run $id"
-done
-```
-
-組內容與送出在同一個 Bash 指令裡：
-
-```
-doppler run -p shioaji -c dev -- uv run --no-project python - <<'PY'
-import json, os, sys, urllib.request
-title = "OpenIDEA fork <已發 vNEW-fork.N｜vNEW 等你看 PR #N｜vNEW 卡在第 X 步>"
-body = """（最多 4 行）"""
-if not title.strip() or not body.strip():
-    sys.exit("推播內容是空的，不送")
-payload = json.dumps({"title": title, "body": body, "group": "openidea"}, ensure_ascii=False).encode("utf-8")
-req = urllib.request.Request(os.environ["BARK_URL"], data=payload, headers={"Content-Type": "application/json; charset=utf-8"})
-resp = json.load(urllib.request.urlopen(req, timeout=15))
-print("bark:", resp)
-sys.exit(0 if resp.get("code") == 200 else 1)
-PY
-```
-
-使用者在手機上看推播，嫌逐項列出太複雜。body 最多 4 行、每行一件事，不寫 sha、run id、衝突細節：
-
-1. 結果一句：跟上哪一版上游、模式（自審放行的寫「MANUAL，自審通過」，再接「視窗 chrome 已實測」或「未實機測試」）；沒發版就寫為什麼（必交人路徑、自審 finding、chrome 實測沒過、哪一步紅、lease 失敗）
-2. 只有使用者能做的事（有才寫，例如看 PR、處理第 0 步沒刪的 worktree）。對 develop 開著的 PR 已在 PR 上留言，不寫
-3. 一個連結：發版成功給 release，否則給 PR
-4. 發版成功時固定寫：`app 下次啟動會提示更新，按更新即可`
-
-例：
-
-```
-跟上上游 v0.1.41（MANUAL，已核可）
-https://github.com/audichuang/openidea/releases/tag/v0.1.41-fork.1
-app 下次啟動會提示更新，按更新即可
-```
-
-閘門與 CI 的狀態照實寫：有「上游也紅」或排除不擋的項目時，不寫「都綠」「全過」，寫「N 個和上游一樣紅」。
-
-細節寫在 PR 留言與對話裡，前面各步說「列進通知」「寫進通知」的也寫在這裡，只有要使用者動手的才進 Bark：
-
-- 整輪耗時、等最久的三步與各等多久。
-- 衝突、閘門與 CI、重跑過或上游也紅的 job、develop 有沒有移動。
-- 這次列進已知問題總表的每個上游問題與影響。
-- 對 develop 開著的 PR、沒刪的 worktree。
-- 第 3d 步盤點檔的路徑與候選數量、第 3c 步證據的路徑。
-
-最後在對話裡印出 Bark 的內容，再列這些細節。
 
 ## 限制
 
