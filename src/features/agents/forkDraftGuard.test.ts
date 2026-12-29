@@ -12,17 +12,20 @@ it("lets an empty composer hibernate", () => {
   expect(draftLostOnReload({ composers: new Map([["home", draft("  ")]]), queuedEdits: none })).toBe(false);
 });
 
-it("counts a short draft another window's save overwrites", () => {
+it("counts a short draft storage drops for 50 newer ones", () => {
   const mine = new Map([["taskA", draft("mine")]]);
-  saveComposerDraftsImmediate(mine);
-  saveComposerDraftsImmediate(new Map([["taskB", draft("theirs")]]));
+  saveComposerDraftsImmediate(mine, ["taskA"]);
+  expect(loadSavedComposerDrafts().has("taskA")).toBe(true);
+  const newer = new Map(Array.from({ length: 50 }, (_, i) => [`newer${i}`, draft("newer")] as const));
+  saveComposerDraftsImmediate(newer, [...newer.keys()]);
   expect(loadSavedComposerDrafts().has("taskA")).toBe(false);
   expect(draftLostOnReload({ composers: mine, queuedEdits: none })).toBe(true);
 });
 
 it("counts an inline message edit, which storage skips", () => {
   const composers = new Map([["edit:task:3", draft("edited")]]);
-  saveComposerDraftsImmediate(composers);
+  localStorage.clear();
+  saveComposerDraftsImmediate(composers, ["edit:task:3"]);
   expect(loadSavedComposerDrafts().size).toBe(0);
   expect(draftLostOnReload({ composers, queuedEdits: none })).toBe(true);
 });

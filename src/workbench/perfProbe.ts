@@ -16,7 +16,7 @@ import { editorService } from "./contributions";
 import { featuresReady } from "@/platform/startupReadiness";
 import { installForkPerfProbe, setFakeLog, type ForkPerfProbe } from "@/features/fork-perf/forkPerfProbe";
 
-interface PerfProbe extends ForkPerfProbe {
+export interface PerfProbe extends ForkPerfProbe {
   /** Seeds file contents for the in-memory document backend (plain-browser mode). */
   seed(path: string, text: string): void;
   openFile(path: string): Promise<void>;
