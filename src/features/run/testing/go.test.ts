@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { GoTestOutput, goJsonEvent, goParser, sharedPackagePath } from "./go";
 import { TestResults } from "./results";

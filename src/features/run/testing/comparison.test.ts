@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { nodeComparison, parseComparison } from "./comparison";
 import { TestResults } from "./results";
