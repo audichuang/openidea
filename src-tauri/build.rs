@@ -38,17 +38,28 @@ fn build_dock_tile(manifest_dir: &std::path::Path) {
     println!("cargo:rerun-if-changed={}", source.display());
     let framework = manifest_dir.join("gen/dock-tile/OpenIDEADockTile.framework");
     let version = framework.join("Versions/A");
+    let source_file = source.join("OpenIDEADockTile.m");
+    let binary = version.join("OpenIDEADockTile");
+    // The framework is outside `target/`, so a cached `target/` on a new checkout lacks it: rerun when it is missing.
+    println!("cargo:rerun-if-changed={}", binary.display());
     let _ = std::fs::remove_dir_all(&framework);
     std::fs::create_dir_all(version.join("Resources")).expect("dock tile framework directory");
     std::fs::copy(source.join("Info.plist"), version.join("Resources/Info.plist")).expect("dock tile Info.plist");
     let status = std::process::Command::new("xcrun")
         .args(["clang", "-fobjc-arc", "-bundle", "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=11.0"])
         .args(["-framework", "AppKit", "-o"])
-        .arg(version.join("OpenIDEADockTile"))
-        .arg(source.join("OpenIDEADockTile.m"))
+        .arg(&binary)
+        .arg(&source_file)
         .status()
         .expect("run xcrun clang");
     assert!(status.success(), "building the Dock tile plug-in failed");
+    // Cargo reruns a script whose watched file is newer than its last start, so the binary takes its source's time.
+    let modified = source_file.metadata().and_then(|meta| meta.modified()).expect("dock tile source time");
+    std::fs::File::options()
+        .write(true)
+        .open(&binary)
+        .and_then(|file| file.set_modified(modified))
+        .expect("dock tile binary time");
     for (link, target) in [
         ("Versions/Current", "A"),
         ("OpenIDEADockTile", "Versions/Current/OpenIDEADockTile"),
