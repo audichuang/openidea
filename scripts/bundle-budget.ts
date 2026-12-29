@@ -112,7 +112,9 @@ async function main() {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const budgets = JSON.parse(readFileSync(resolve(root, "perf/bundle-budgets.json"), "utf8")) as BundleBudgets;
   const graph = await buildGraph(root);
-  const features = featureEntries(readFileSync(resolve(root, "src/features/index.ts"), "utf8"), graph);
+  // fork: `fork.ts` holds the fork's own features, which `index.ts` appends.
+  const lists = ["src/features/index.ts", "src/features/fork.ts"];
+  const features = featureEntries(lists.map((file) => readFileSync(resolve(root, file), "utf8")).join("\n"), graph);
   const reports = checkBudgets(graph, budgets, features);
   for (const { name, kb: size, maxKb, errors } of reports) {
     console.log(`${errors.length ? "✗" : "✓"} ${name.padEnd(12)} ${String(size).padStart(6)} / ${maxKb} KB`);

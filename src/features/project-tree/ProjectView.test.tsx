@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { emitLocalIdeEvent } from "@/platform/ipc";
@@ -124,8 +124,10 @@ function dispatchViaKeymap() {
   uninstallDispatcher = installKeyboardDispatcher(window);
 }
 
-// Delete loads it on first use; under load that import can outlast a waitFor.
-beforeAll(async () => {
+// Deleting a file loads this for its usage search. On a slow machine the first load outlasts waitFor's second,
+// and the search's "Delete" progress dialog stays open into the next tests.
+// Before each test, because one of them resets the loaded modules.
+beforeEach(async () => {
   await import("@/editor/refactor");
 });
 

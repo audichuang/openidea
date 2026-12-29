@@ -2420,3 +2420,366 @@ async fn agent_review_queue_has_a_total_size() {
     assert_eq!(hunks(&last).unwrap().hunks[0].old_text, "again\n");
     project.agents.unsubscribe("limit");
 }
+
+/// fork: ClipCode's Paste and Restore writes for the user, also while an agent's command runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_clipcode_restored_files_are_not_the_agents() {
+    use ide_host::ops::clip::{ClipPasteApply, clip_paste_apply, clip_paste_preview};
+    let f = Fixture::new();
+    let (open, closed) = (f.write("open.txt", "old\n"), f.write("closed.txt", "old\n"));
+    let agents = f.write("agents.txt", "old\n");
+    f.commit();
+    let id = f.start().await;
+    let project = f.host.project("main").unwrap();
+    // An unsaved edit in it: the restore replaces that too.
+    let doc = project.documents.open(&open).unwrap();
+    let typed = ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: "typed ".into() }] };
+    project.documents.edit(doc.id, doc.version, typed).unwrap();
+    f.write("agents.txt", "agent\n");
+    let text = ["open.txt", "closed.txt", "made.txt"].map(|name| format!("// file: {name}\nrestored\n")).join("\n");
+    let preview = clip_paste_preview(&f.host, "main", text, None, None, false, vec![], vec![]).await.unwrap();
+    let apply = ClipPasteApply { id: preview.id, overwrite: vec![0, 1, 2], ..Default::default() };
+    let result = clip_paste_apply(&f.host, "main", apply).await.unwrap();
+    assert_eq!((result.created, result.overwritten), (1, 2), "{:?}", result.errors);
+    f.notify(&[open, closed.clone(), f.root.join("made.txt"), agents.clone()]);
+    until(|| project.agents.review_files().iter().any(|x| x.path.0 == agents)).await;
+    project.documents.close(doc.id);
+    assert_eq!(project.agents.review_files().iter().map(|x| &x.path.0).collect::<Vec<_>>(), [&agents]);
+    // What the agent then changes in a restored file is its own, and Undo gives back the restore.
+    let restored = read(&closed);
+    fs::write(&closed, format!("{restored}\nagent\n")).unwrap();
+    f.notify(std::slice::from_ref(&closed));
+    let files = f.finish(&id).await;
+    assert_eq!(files.iter().map(|x| &x.path.0).collect::<Vec<_>>(), [&agents, &closed]);
+    agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap();
+    assert_eq!((read(&agents), read(&closed)), ("old\n".into(), restored));
+}
+
+async fn clip_restore(f: &Fixture, text: String, overwrite: Vec<u32>) -> ide_host::ops::clip::ClipPasteResult {
+    use ide_host::ops::clip::{ClipPasteApply, clip_paste_apply, clip_paste_preview};
+    let preview = clip_paste_preview(&f.host, "main", text, None, None, false, vec![], vec![]).await.unwrap();
+    let apply = ClipPasteApply { id: preview.id, overwrite, ..Default::default() };
+    clip_paste_apply(&f.host, "main", apply).await.unwrap()
+}
+
+/// fork: a restore takes a file the agent had changed out of the queue, with the user's unsaved
+/// edit in it. One of the same paste the user did not overwrite can still be undone.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_clipcode_restore_takes_a_queued_file_out() {
+    let f = Fixture::new();
+    let (queued, skipped) = (f.write("queued.txt", "old\nsame\n"), f.write("skipped.txt", "old\n"));
+    f.commit();
+    let id = f.start().await;
+    let project = f.host.project("main").unwrap();
+    f.write("queued.txt", "agent\nsame\n");
+    f.write("skipped.txt", "agent\n");
+    f.notify(&[queued.clone(), skipped.clone()]);
+    until(|| project.agents.review_files().len() == 2).await;
+    let doc = project.documents.open(&queued).unwrap();
+    let mine = ChangeSet { changes: vec![TextChange { from: 6, to: 10, insert: "mine".into() }] };
+    project.documents.edit(doc.id, doc.version, mine).unwrap();
+    let text = "// file: queued.txt\nold\nsame\n\n// file: skipped.txt\nrestored\n".to_string();
+    let result = clip_restore(&f, text, vec![0]).await;
+    assert_eq!((result.overwritten, read(&skipped)), (1, "agent\n".into()), "{:?}", result.errors);
+    let restored = read(&queued);
+    f.notify(&[queued.clone(), skipped.clone()]);
+    project.documents.close(doc.id);
+    let files = f.finish(&id).await;
+    assert_eq!(files.iter().map(|x| &x.path.0).collect::<Vec<_>>(), [&skipped]);
+    agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap();
+    assert_eq!((read(&queued), read(&skipped)), (restored, "old\n".into()));
+}
+
+/// fork: the agent writes to an open file already restored while the rest of the paste is still
+/// being written: Undo gives back the restore, not what the editor showed before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_clipcode_restore_is_the_base_of_a_write_during_the_paste() {
+    const FILES: usize = 2000;
+    let f = Fixture::new();
+    let first = f.write("first.txt", "old\n");
+    f.commit();
+    let id = f.start().await;
+    let project = f.host.project("main").unwrap();
+    let doc = project.documents.open(&first).unwrap();
+    let mut text = "// file: first.txt\nrestored\n".to_string();
+    for i in 0..FILES {
+        text += &format!("\n// file: made/{i}.txt\nx\n");
+    }
+    let (late, last) = (f.root.join("made/5.txt"), f.root.join(format!("made/{}.txt", FILES - 1)));
+    let agent = std::thread::spawn({
+        let (project, first) = (project.clone(), first.clone());
+        move || {
+            // Once the editor shows the restore. A sixth file on disk means it was left for later: write
+            // before the watcher reloads the editor.
+            while !late.exists() && !project.documents.snapshot(doc.id).unwrap().text.starts_with("restored") {
+                std::thread::yield_now();
+            }
+            let restored = read(&first);
+            fs::write(&first, format!("{}\nagent\n", restored.trim_end())).unwrap();
+            (restored, last.exists())
+        }
+    });
+    let result = clip_restore(&f, text, vec![0]).await;
+    assert_eq!((result.overwritten, result.created), (1, FILES as u32), "{:?}", result.errors);
+    let (restored, over) = agent.join().unwrap();
+    assert!(!over, "the paste ended before the agent wrote");
+    f.notify(std::slice::from_ref(&first));
+    let files = f.finish(&id).await;
+    let (its, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|x| x.path.0 == first);
+    agent_review_undo_files(&f.host, "main", targets(&its)).await.unwrap();
+    assert_eq!(read(&first), restored);
+    assert!(others.is_empty(), "restored files listed as the agent's: {}", others.len());
+}
+
+/// fork: `files` as another project's ClipCode copy carries them, bytes that are not text included.
+fn clip_payload(files: &[(&str, &[u8])]) -> String {
+    use ide_host::ops::clip::{ClipCopySource, ClipNonTextMode, copy_with};
+    let from = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(from.path()).unwrap();
+    let paths = files.iter().map(|(name, bytes)| {
+        fs::write(root.join(name), bytes).unwrap();
+        root.join(name)
+    });
+    let source = ClipCopySource::Files { paths: paths.collect() };
+    copy_with(&root, source, &Default::default(), ClipNonTextMode::Include).unwrap().text
+}
+
+/// fork: restored bytes that cannot all be read as text are the user's too: Undo neither deletes
+/// them with the file the agent had made there nor writes them back garbled.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_clipcode_restore_of_bytes_that_are_not_all_text() {
+    const RESTORED: &[u8] = b"\xef\xbb\xbfone\xff\ntwo\n";
+    let f = Fixture::new();
+    f.write("other", "x\n");
+    f.commit();
+    let id = f.start().await;
+    let project = f.host.project("main").unwrap();
+    let made = f.write("made.txt", "agent\n");
+    f.notify(std::slice::from_ref(&made));
+    until(|| project.agents.review_files().len() == 1).await;
+    let result = clip_restore(&f, clip_payload(&[("made.txt", RESTORED)]), vec![0]).await;
+    assert_eq!((result.overwritten, fs::read(&made).unwrap().as_slice()), (1, RESTORED), "{:?}", result.errors);
+    f.notify(std::slice::from_ref(&made));
+    assert!(project.agents.review_files().is_empty());
+    fs::write(&made, "one\nagent\n").unwrap();
+    f.notify(std::slice::from_ref(&made));
+    let files = f.finish(&id).await;
+    assert_eq!(files.len(), 1);
+    assert!(!files[0].new_file);
+    assert!(agent_review_undo_files(&f.host, "main", targets(&files)).await.is_err());
+    assert_eq!(read(&made), "one\nagent\n");
+}
+
+/// fork: a change of the agent's undone before the restore is a new change when the agent makes it
+/// again after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_clipcode_restore_forgets_what_was_undone_before_it() {
+    let f = Fixture::new();
+    let path = f.write("a.txt", "a\nsame\nb\n");
+    f.commit();
+    let id = f.start().await;
+    let project = f.host.project("main").unwrap();
+    f.write("a.txt", "A\nsame\nB\n");
+    f.notify(std::slice::from_ref(&path));
+    until(|| project.agents.review_files().len() == 1).await;
+    let doc = project.documents.open(&path).unwrap();
+    project.documents.replace_all(doc.id, "a\nsame\nB\n").unwrap();
+    project.documents.save(doc.id).unwrap();
+    project.documents.close(doc.id);
+    assert_eq!(project.agents.review_files()[0].hunks, 1);
+    clip_restore(&f, "// file: a.txt\na\nsame\nb\n".into(), vec![0]).await;
+    let restored = read(&path);
+    assert!(project.agents.review_files().is_empty());
+    for again in ["A\nsame\nb", "a\nsame\nB"] {
+        fs::write(&path, restored.replacen("a\nsame\nb", again, 1)).unwrap();
+        f.notify(std::slice::from_ref(&path));
+        until(|| project.agents.review_files().len() == 1).await;
+    }
+    let files = f.finish(&id).await;
+    agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap();
+    assert_eq!(read(&path), restored);
+}
+
+/// fork: restored as a binary file and then written as text by the agent, a file has no earlier text
+/// Undo could write back, least of all the unsaved buffer the user gave up.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_clipcode_restore_to_binary_leaves_no_text_to_undo_to() {
+    for open in [false, true] {
+        let f = Fixture::new();
+        let path = f.write("a.dat", "old\n");
+        f.commit();
+        let id = f.start().await;
+        let project = f.host.project("main").unwrap();
+        f.write("a.dat", "agent\n");
+        f.notify(std::slice::from_ref(&path));
+        until(|| project.agents.review_files().len() == 1).await;
+        let doc = open.then(|| project.documents.open(&path).unwrap());
+        let result = clip_restore(&f, clip_payload(&[("a.dat", b"\0\x01\x02")]), vec![0]).await;
+        assert_eq!(result.overwritten, 1, "{:?}", result.errors);
+        assert!(project.agents.review_files().is_empty(), "open: {open}");
+        fs::write(&path, "again\n").unwrap();
+        project.documents.on_disk_changed(std::slice::from_ref(&path));
+        f.notify(std::slice::from_ref(&path));
+        if let Some(doc) = doc {
+            project.documents.close(doc.id);
+        }
+        let files = f.finish(&id).await;
+        let undone = agent_review_undo_files(&f.host, "main", targets(&files)).await;
+        assert!(files.is_empty() || undone.is_err(), "open: {open}");
+        assert_eq!(read(&path), "again\n", "open: {open}");
+    }
+}
+
+/// fork: the editor's reload of a restored file can reach the queue naming what the editor held before,
+/// and the editor can close right after: Undo still gives back the restore.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_clipcode_restore_is_the_base_of_a_late_reload() {
+    use ide_agent::review::Origin;
+    let f = Fixture::new();
+    let path = f.write("a.txt", "old\n");
+    f.commit();
+    let id = f.start().await;
+    let project = f.host.project("main").unwrap();
+    fs::write(&path, "agent\n").unwrap();
+    project.agents.review_replaced(&path, Some(b"restored\n"), None);
+    project.agents.review_edit(&path, Origin::Disk, "old\n", "agent\n");
+    project.agents.review_edit(&path, Origin::Closed, "", "");
+    let files = f.finish(&id).await;
+    assert_eq!(files.len(), 1);
+    agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap();
+    assert_eq!(read(&path), "restored\n");
+}
+
+/// fork: a file the restore deleted and the agent made again is the agent's new file: Undo deletes
+/// it and does not bring back what the user had deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_clipcode_deleted_file_made_again_is_new() {
+    for queued in [false, true] {
+        let f = Fixture::new();
+        let path = f.write("a.txt", "old\n");
+        f.commit();
+        let id = f.start().await;
+        let project = f.host.project("main").unwrap();
+        if queued {
+            f.write("a.txt", "agent\n");
+            f.notify(std::slice::from_ref(&path));
+            until(|| project.agents.review_files().len() == 1).await;
+        }
+        let text = "// file: [DELETED] a.txt\n// This file has been deleted in this change\n".to_owned();
+        let result = clip_restore(&f, text, vec![]).await;
+        assert!(!path.exists(), "queued: {queued}, {:?}", result.errors);
+        f.write("a.txt", "again\n");
+        f.notify(std::slice::from_ref(&path));
+        let files = f.finish(&id).await;
+        assert_eq!(files.iter().map(|x| x.new_file).collect::<Vec<_>>(), [true], "queued: {queued}");
+        agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap();
+        assert!(!path.exists(), "queued: {queued}");
+    }
+}
+
+/// fork: a restored file the agent puts back to what Git has looks unchanged to Git, but not to the
+/// user who had just restored it.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_clipcode_restored_file_back_at_the_commit_is_listed() {
+    let f = Fixture::new();
+    let path = f.write("a.txt", "old\n");
+    f.commit();
+    let id = f.start().await;
+    clip_restore(&f, "// file: a.txt\nrestored\n".into(), vec![0]).await;
+    let restored = read(&path);
+    fs::write(&path, "old\n").unwrap();
+    let files = f.finish(&id).await;
+    assert_eq!(files.len(), 1);
+    agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap();
+    assert_eq!(read(&path), restored);
+}
+
+/// fork: `.properties` escapes show as characters: a restore of them is no change of the agent's, and
+/// Undo of a later one never writes them back as the characters.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_clipcode_restore_of_properties_escapes() {
+    let f = Fixture::new();
+    let path = f.write("a.properties", "k=a\n");
+    f.commit();
+    let id = f.start().await;
+    let project = f.host.project("main").unwrap();
+    let mut defaults = (*project.documents.file_defaults()).clone();
+    defaults.native_to_ascii = true;
+    project.documents.set_file_defaults(defaults);
+    let doc = project.documents.open(&path).unwrap();
+    clip_restore(&f, "// file: a.properties\nk=\\u0061\n".into(), vec![0]).await;
+    project.documents.close(doc.id);
+    f.notify(std::slice::from_ref(&path));
+    assert!(project.agents.review_files().is_empty());
+    fs::write(&path, "k=b\n").unwrap();
+    f.notify(std::slice::from_ref(&path));
+    let files = f.finish(&id).await;
+    assert_eq!(files.len(), 1);
+    let undone = agent_review_undo_files(&f.host, "main", targets(&files)).await;
+    assert!(undone.is_err() && read(&path) == "k=b\n", "{}", read(&path));
+}
+
+/// fork: a turn that began after the restore and outlives the one it ran under still knows that the
+/// file was there: Undo gives back the restore instead of deleting it.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_clipcode_restore_outlives_its_turn() {
+    let f = Fixture::new();
+    let path = f.write("a.txt", "old\n");
+    f.commit();
+    let first = f.start().await;
+    clip_restore(&f, "// file: a.txt\nrestored\n".into(), vec![0]).await;
+    let restored = read(&path);
+    let second = f.start().await;
+    let project = f.host.project("main").unwrap();
+    agent_delete(&f.host, "main", first.clone(), false, None).await.unwrap();
+    until(|| project.agents.task_snapshot(&first).is_none()).await;
+    fs::write(&path, "agent\n").unwrap();
+    f.notify(std::slice::from_ref(&path));
+    let files = f.finish(&second).await;
+    assert_eq!(files.iter().map(|x| x.new_file).collect::<Vec<_>>(), [false]);
+    agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap();
+    assert_eq!(read(&path), restored);
+}
+
+/// fork: the agent moves a file it had changed to where the restore deleted one: that is no reason for
+/// Undo to write the moved file's old text there.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_clipcode_deleted_file_takes_no_other_files_past() {
+    let f = Fixture::new();
+    let (gone, moved) = (f.write("gone.txt", "gone\n"), f.write("moved.txt", "one\ntwo\nthree\n"));
+    f.commit();
+    let id = f.start().await;
+    let project = f.host.project("main").unwrap();
+    f.write("moved.txt", "one\nagent\nthree\n");
+    f.notify(std::slice::from_ref(&moved));
+    until(|| project.agents.review_files().len() == 1).await;
+    clip_restore(&f, "// file: [DELETED] gone.txt\n// This file has been deleted in this change\n".into(), vec![])
+        .await;
+    fs::rename(&moved, &gone).unwrap();
+    f.notify(&[moved, gone.clone()]);
+    let mut files = f.finish(&id).await;
+    files.retain(|x| x.path.0 == gone);
+    assert_eq!(files.iter().map(|x| x.new_file).collect::<Vec<_>>(), [true]);
+    agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap();
+    assert!(!gone.exists());
+}
+
+/// fork: the user's own file where the restore deleted one is not the agent's to delete.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_clipcode_deleted_file_made_again_by_the_user() {
+    let f = Fixture::new();
+    let (gone, draft) = (f.write("gone.txt", "gone\n"), f.write("draft.txt", "mine\n"));
+    f.commit();
+    let id = f.start().await;
+    clip_restore(&f, "// file: [DELETED] gone.txt\n// This file has been deleted in this change\n".into(), vec![])
+        .await;
+    fs::rename(&draft, &gone).unwrap();
+    f.host.project("main").unwrap().agents.review_move(&draft, &gone);
+    fs::write(&gone, "mine\nagent\n").unwrap();
+    f.notify(std::slice::from_ref(&gone));
+    let mut files = f.finish(&id).await;
+    files.retain(|x| x.path.0 == gone);
+    assert_eq!(files.iter().map(|x| x.new_file).collect::<Vec<_>>(), [false]);
+    let _ = agent_review_undo_files(&f.host, "main", targets(&files)).await;
+    assert!(read(&gone).starts_with("mine\n"));
+}
