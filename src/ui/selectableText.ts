@@ -6,7 +6,6 @@
  */
 import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
 import { noteCopySource, type CopySource } from "@/platform/clipboardSource";
-import { isTauri } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import type { KeyboardEvent } from "react";
 import { hasPrimaryModifier, formatBinding, isMacHost } from "@/platform/keymap";
@@ -175,22 +174,15 @@ export function textFieldMenuFor(target: EventTarget | null): MenuItem[] | null 
   ];
 }
 
-/** Writes `text` to the clipboard; falls back to copying the live selection. */
-export async function copyText(
-  text: string,
-  doc: Document = document,
-  renderedSource: CopySource | null = null,
-): Promise<void> {
-  try {
-    if (isTauri() || typeof navigator.clipboard?.writeText === "function") {
-      await writeClipboardText(text);
-      noteCopySource(text, renderedSource, true);
-      return;
-    }
-  } catch {
-    // Clipboard API refused (permissions): the selection is still there.
-  }
-  doc.execCommand("copy");
+/**
+ * Writes `text` to the clipboard, rejecting when it could not. It never falls back to copying the
+ * live selection: callers such as ClipCode copy text that is not the selection, and would then
+ * report a copy that put something else on the clipboard.
+ */
+// The second argument is upstream's fallback document, which the fork never uses.
+export async function copyText(text: string, _doc?: Document, renderedSource: CopySource | null = null): Promise<void> {
+  await writeClipboardText(text);
+  noteCopySource(text, renderedSource, true);
 }
 
 /** Copy a DOM output selection locally, leaving editable children and other views alone. */
