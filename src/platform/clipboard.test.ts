@@ -11,7 +11,12 @@ import {
   writeClipboardText,
 } from "./clipboard";
 
-beforeEach(() => vi.stubGlobal("__TAURI_INTERNALS__", {}));
+beforeEach(() => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  // The backend refuses the read, so the webview reads the text (on macOS a native `null` now
+  // means "no text", upstream #6061); `readClipboardPlainText` covers the native read.
+  vi.spyOn(commands, "clipboardText").mockRejectedValue(new Error("unavailable"));
+});
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -197,5 +202,48 @@ describe("clipboard image", () => {
     const image = vi.spyOn(commands, "clipboardImage");
     expect(await readClipboardPng()).toBeNull();
     expect(image).not.toHaveBeenCalled();
+  });
+});
+
+describe("plain text", () => {
+  const webview = (text: string) => {
+    const readText = vi.fn(async () => text);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText } });
+    return readText;
+  };
+
+  it("reads natively in the app, without asking the webview", async () => {
+    vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: "// file: a.ts\na\n" });
+    const readText = webview("webview");
+    expect(await readClipboardPlainText()).toBe("// file: a.ts\na\n");
+    expect(await readClipboardText()).toBe("// file: a.ts\na\n");
+    expect(readText).not.toHaveBeenCalled();
+  });
+
+  it("falls through to the file list when the native read hides a file's name", async () => {
+    vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: "" });
+    vi.spyOn(commands, "clipboardFileList").mockResolvedValue({ status: "ok", data: ["/p/a b.txt"] });
+    const readText = webview("a b.txt");
+    expect(await readClipboardText()).toBe("/p/a b.txt");
+    expect(readText).not.toHaveBeenCalled();
+  });
+
+  it("uses the webview where the backend cannot read text, or outside the app", async () => {
+    webview("webview");
+    expect(await readClipboardPlainText()).toBe("webview");
+    vi.unstubAllGlobals();
+    const native = vi.spyOn(commands, "clipboardText");
+    native.mockClear();
+    expect(await readClipboardPlainText()).toBe("webview");
+    expect(native).not.toHaveBeenCalled();
+  });
+  it("formats the file list when the text is the copied files' names (Windows project tree copy)", async () => {
+    // Windows puts the names on the clipboard as text beside the file list (crates/ide-clipboard `set_files`).
+    vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: "a b.txt\r\nc.txt" });
+    vi.spyOn(commands, "clipboardFileList").mockResolvedValue({ status: "ok", data: ["C:/p/a b.txt", "C:/p/c.txt"] });
+    const quoted = (paths: string[]) => paths.map((path) => `"${path}"`).join(" ");
+    expect(await readClipboardText(undefined, quoted)).toBe('"C:/p/a b.txt" "C:/p/c.txt"');
+    vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: "unrelated" });
+    expect(await readClipboardText(undefined, quoted)).toBe("unrelated");
   });
 });
