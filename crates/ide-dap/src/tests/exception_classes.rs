@@ -152,3 +152,18 @@ async fn nothing_is_sent_before_the_jvm_is_known() {
     start(&h, java_config("launch"), &armer).await;
     assert!(armer.lists().is_empty());
 }
+
+#[tokio::test]
+async fn enabled_exception_class_count_ignores_disabled_and_unnotifying() {
+    let h = harness(Script::default());
+    assert_eq!(h.manager.enabled_exception_class_count(), 0);
+    let caught_only = ExceptionClassBreakpoint { uncaught: false, ..class_bp("b", "com.acme.CaughtOnly") };
+    let disabled = ExceptionClassBreakpoint { enabled: false, ..class_bp("c", "com.acme.Disabled") };
+    let silent = ExceptionClassBreakpoint { caught: false, uncaught: false, ..class_bp("d", "com.acme.Silent") };
+    h.manager
+        .set_exception_class_breakpoints(vec![class_bp("a", "com.acme.Boom"), caught_only, disabled, silent])
+        .await;
+    assert_eq!(h.manager.enabled_exception_class_count(), 2);
+    h.manager.set_exception_class_breakpoints(vec![]).await;
+    assert_eq!(h.manager.enabled_exception_class_count(), 0);
+}

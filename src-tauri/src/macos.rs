@@ -21,6 +21,10 @@ use std::{
 };
 use tauri::{AppHandle, Manager, WebviewWindow};
 
+mod fork;
+pub use fork::*;
+use fork::{in_fullscreen_space, tab_join_blocked};
+
 fn tabbing_preference(app: &AppHandle) -> IdeResult<TabbingPreference> {
     fn read(mtm: MainThreadMarker) -> TabbingPreference {
         match NSWindow::userTabbingPreference(mtm) {
@@ -283,6 +287,19 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
         );
         return false;
     };
+    // A tab joining a fullscreen group makes AppKit size every hidden tab to the screen. tao takes
+    // a tab that enters full screen at that size for a zoomed window and zooms it once the group
+    // leaves full screen, so the group came back filling the screen: keep their windowed frames.
+    let windowed: Vec<_> = if in_fullscreen_space(anchor_window) {
+        members
+            .iter()
+            .filter_map(native)
+            .filter(|w| !w.styleMask().contains(NSWindowStyleMask::FullScreen))
+            .map(|w| (w, w.frame()))
+            .collect()
+    } else {
+        Vec::new()
+    };
     without_animation(|| {
         // Joining into a new tab's desktop window would take the existing group out of full screen.
         for member in members.iter().filter(|m| m.label() != anchor.label()) {
@@ -307,6 +324,9 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
                 }
                 anchor_window.addTabbedWindow_ordered(window, NSWindowOrderingMode::Above);
             }
+        }
+        for (window, frame) in windowed {
+            window.setFrame_display(frame, false);
         }
         if let Some(group) = shown.tabGroup()
             && group
@@ -386,23 +406,23 @@ fn complete_pending_tab_switch(
     pending.finish(|webview| set_window_occlusion_detection_enabled(webview, true));
 }
 
-/// Adds `members` to the existing anchor's native tab group and shows `selected`.
+/// Adds `members` to the existing anchor's native tab group and shows `selected`; refused while a
+/// member cannot join it ([`tab_join_blocked`]).
 ///
 /// Background project tabs keep their web views attached. Before showing an occluded tab,
 /// give WebKit a bounded wait to present its next frame at the incoming window size.
-pub fn sync_tab_group(
-    members: Vec<WebviewWindow>,
-    anchor: &WebviewWindow,
-    selected: &WebviewWindow,
-) -> tauri::Result<()> {
+pub fn sync_tab_group(members: Vec<WebviewWindow>, anchor: &WebviewWindow, selected: &WebviewWindow) -> IdeResult<()> {
     let anchor = anchor.clone();
     let target = selected.clone();
     if MainThreadMarker::new().is_some() {
         cancel_pending_tab_switch();
+        if let Some(why) = tab_join_blocked(&members, &anchor) {
+            return Err(IdeError::invalid(why));
+        }
         if switch_tab_group_now(&members, &anchor, &target) {
             return Ok(());
         }
-        return Err(tauri::Error::WindowNotFound);
+        return Err(IdeError::not_found("Window closed"));
     }
 
     let members_for_setup = members.clone();
@@ -410,12 +430,15 @@ pub fn sync_tab_group(
     let target_for_setup = target.clone();
     let outcome = on_main(selected, move || {
         cancel_pending_tab_switch();
+        if let Some(why) = tab_join_blocked(&members_for_setup, &anchor_for_setup) {
+            return Err(IdeError::invalid(why));
+        }
         let Some(shown) = native(&target_for_setup) else {
             tracing::debug!(
                 target = target_for_setup.label(),
                 "cannot sync native tab group without the target window"
             );
-            return PrewarmOutcome::MissingNative;
+            return Ok(PrewarmOutcome::MissingNative);
         };
         let Some(anchor_window) = native(&anchor_for_setup) else {
             tracing::debug!(
@@ -423,7 +446,7 @@ pub fn sync_tab_group(
                 target = target_for_setup.label(),
                 "cannot sync native tab group without the anchor window"
             );
-            return PrewarmOutcome::MissingNative;
+            return Ok(PrewarmOutcome::MissingNative);
         };
         let all_grouped = members_for_setup.iter().all(|m| native(m).is_some_and(|w| same_group(anchor_window, w)));
         let occluded = !shown.occlusionState().contains(NSWindowOcclusionState::Visible);
@@ -459,26 +482,28 @@ pub fn sync_tab_group(
                 unsafe {
                     let _: () = msg_send![&*webview, _doAfterNextPresentationUpdate: &*block];
                 }
-                return PrewarmOutcome::Waiting { generation, rx: done_rx };
+                return Ok(PrewarmOutcome::Waiting { generation, rx: done_rx });
             }
         }
 
         if switch_tab_group_now(&members_for_setup, &anchor_for_setup, &target_for_setup) {
-            PrewarmOutcome::Switched
+            Ok(PrewarmOutcome::Switched)
         } else {
-            PrewarmOutcome::MissingNative
+            Ok(PrewarmOutcome::MissingNative)
         }
-    })?;
+    })
+    .map_err(|e| IdeError::internal(e.to_string()))??;
 
     if matches!(&outcome, PrewarmOutcome::MissingNative) {
-        return Err(tauri::Error::WindowNotFound);
+        return Err(IdeError::not_found("Window closed"));
     }
     if let PrewarmOutcome::Waiting { generation, rx } = outcome
         && rx.recv_timeout(TAB_PREWARM_TIMEOUT).is_err()
     {
         on_main(selected, move || {
             complete_pending_tab_switch(generation, &members, &anchor, &target);
-        })?;
+        })
+        .map_err(|e| IdeError::internal(e.to_string()))?;
     }
     Ok(())
 }

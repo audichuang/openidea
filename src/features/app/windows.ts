@@ -557,7 +557,13 @@ export function windowActions(): Action[] {
       category: t("app.category.window"),
       when: "projectOpen",
       run: async () => {
-        if (!desktopOnly()) await call(commands.windowGroupMerge());
+        if (desktopOnly()) return;
+        try {
+          await call(commands.windowGroupMerge());
+        } catch (e) {
+          // E.g. macOS refuses while a project window is entering or leaving full screen.
+          notifications().notify({ level: "warning", title: "Merge All Project Windows", body: errorText(e) });
+        }
       },
     },
     {
