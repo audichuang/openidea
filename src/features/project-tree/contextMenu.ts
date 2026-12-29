@@ -332,6 +332,13 @@ export function contextMenuItems(
       disabled: !canPaste(),
       run: () => void paste(folder),
     },
+    // ClipCode (IntelliJ's ClipCode plugin puts these in the same group).
+    nodes.length > 0 &&
+      act(
+        "clip.copyFiles",
+        nodes.map((n) => n.path),
+      ),
+    !!folder && act("clip.paste", folder),
     jump.length > 0 && {
       id: "jumpToSource",
       label: "Jump to Source",

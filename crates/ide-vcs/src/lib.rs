@@ -1097,6 +1097,9 @@ mod submodules;
 pub use index_writes::is_own_index_write;
 pub use lfs::LfsStatus;
 pub use submodules::SubmoduleRollbackSource;
+/// Fork-owned: the Git Graph view's extra queries and operations.
+pub mod fork_graph;
+pub mod fork_show;
 mod text_encoding;
 mod write;
 

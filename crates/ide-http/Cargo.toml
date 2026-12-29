@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 ide-core.workspace = true
 ide-vfs.workspace = true
+dunce.workspace = true
 encoding_rs.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -54,6 +55,9 @@ objc2-cf-network = { version = "0.3", default-features = false, features = ["std
 # SOCKS5 for the forwarder of child processes (`pac_proxy.rs`), as reqwest does it.
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "tokio"] }
 tower-service = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net"] }
