@@ -62,5 +62,6 @@
 | — | 未追蹤檔超過 50,000 個時，Agent 那一輪把大資料夾加進 `.gitignore` 後，Last Turn 的 Rollback 會刪掉使用者原有的未追蹤檔 | 上游 `crates/ide-vcs/src/status.rs` 的 `UNTRACKED_LIMIT` 折疊，與 `crates/ide-agent/src/worktree.rs` 的 `snapshot_repo_rows` | 純上游 `679730a3e` 上用測試重現；上游 PR 候選 | PR #1334 |
 | — | ClipCode：提交訊息結尾沒有換行時（`git commit --cleanup=verbatim`、`git commit-tree`），複製分支再還原會多一個換行；檔案、作者、日期不變 | `crates/ide-clip/src/branch_mail.rs` 的 `normal()`（`git am` 一定補行尾） | 實測；文字裡沒有地方記「結尾沒有換行」，要保留得改 IntelliJ、VS Code、Orca 共用的格式 | fork 已知限制（2026-12-27 驗收） |
 | — | ClipCode：`git clone --depth=1` 的分支頂端剛好是合併提交時，複製完整歷史不會提示合併會變成直線（還原結果不受影響） | `crates/ide-clip/src/branch_series.rs` 的 `copy()`：Git 不列出淺層邊界提交的父提交 | 讀碼與 `git log` 輸出（Codex）；修法：對邊界提交另讀原始標頭 | fork 已知限制（2026-12-27） |
+| — | Agent 開始前就有的未追蹤檔，被 Agent 改過並加進 `.gitignore`，下一輪期間使用者存檔或用 ClipCode 還原後，「全部回滾」會換回 Agent 開始前的內容。Agent 沒把它加進 `.gitignore` 時不會發生 | 上游 `crates/ide-agent/src/lib.rs:8448`（只對這一輪 Git 看得到的變更記 `ide_saves`）與 `crates/ide-agent/src/worktree.rs:1296` `lost_changes`（upstream PR 14309） | 純上游 v0.1.64 用測試重現；上游 PR 候選。修法方向（未測）：`attribute_recorded_turn_changes` 收 `ide_saves` 時也收這個任務 `before` 裡的路徑 | PR #1366 |
 
 <!-- prettier-ignore-end -->
