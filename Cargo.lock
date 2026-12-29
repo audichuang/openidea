@@ -4775,7 +4775,7 @@ dependencies = [
 
 [[package]]
 name = "ide-clip"
-version = "0.1.63"
+version = "0.1.64"
 dependencies = [
  "base64 0.22.1",
  "dunce",
