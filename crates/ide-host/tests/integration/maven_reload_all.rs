@@ -449,8 +449,12 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ app ---' "[INFO]
         fs::create_dir_all(&parent).unwrap();
         let pom = "<project><groupId>x</groupId><artifactId>parent</artifactId><version>1</version></project>";
         fs::write(parent.join("parent-1.pom"), pom).unwrap();
-        fs::create_dir_all(base.join("repository/x/lib/1")).unwrap();
-        fs::write(base.join("repository/x/lib/1/lib-1.jar"), "").unwrap();
+        // fork: a sync downloads the jars the repository lacks, so every version is there.
+        for version in ["1", "1-SNAPSHOT"] {
+            let lib = base.join("repository/x/lib").join(version);
+            fs::create_dir_all(&lib).unwrap();
+            fs::write(lib.join(format!("lib-{version}.jar")), "").unwrap();
+        }
         ide_workspace::SettingsStore::load(&base.join("config"), None)
             .set(
                 ide_workspace::SettingsScope::Global,

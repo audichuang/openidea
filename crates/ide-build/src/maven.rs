@@ -20,6 +20,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 mod activation;
 pub mod completion;
+pub(crate) mod missing_jars;
 mod schema;
 pub mod sources;
 pub mod wrapper;
