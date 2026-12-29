@@ -26,6 +26,8 @@ Personal fork of OpenIDEA (`audichuang/openidea`, remote `fork`; upstream `l0ng-
 - Open PRs that edit the same skill or doc section are stacked: cut each from the previous one's branch and read its diff, so they merge in order without restating the same rule. Point the upper PR at `develop` before deleting the lower branch: a PR closed by its base's deletion can't be retargeted, and its content is lost.
 - Nobody pushes `develop` directly except a rebase (the auto-rebase's lease push, or the user's own verified rebase) or a regroup whose tree equals `develop`'s (`scripts/fork/regroup.py`, after pushing a `backup/` branch, with `--force-with-lease`). `develop` and `main` have no branch protection on purpose, since rebases force-push them.
 - A branch cut from `develop` before a rebase moved it: `git rebase --onto fork/develop <its old merge-base>`. A plain rebase replays the old upstream range along with it. Push the rewritten branch with `--force-with-lease=<branch>:<sha from git ls-remote fork>`: most fork branches have no tracking ref here, so a bare lease is rejected as `stale info`.
+- After a PR merges, check its branch tip reached `develop` (`git merge-base --is-ancestor` fails after a squash, so compare the PR's `headRefOid` with the branch tip); a commit pushed after the merge goes in a follow-up PR cherry-picked onto `fork/develop`.
+- Once per clone, run `node scripts/fork/install-hooks.mjs` from a fork worktree with dependencies installed, and again after changing the fork's `simple-git-hooks` command. All worktrees then use `.git/fork-hooks`, outside the directory upstream installs rewrite.
 
 ## Fork bug follow-ups
 
@@ -132,7 +134,7 @@ A local `cargo check -p openidea` at every macOS stop of a rebase needs the user
 
 ### Mechanical kinds
 
-`scripts/fork/resolve-conflicts.py` is the fork's own file, absent until its commit replays: run it from `fork/develop` (`git show fork/develop:scripts/fork/resolve-conflicts.py > /tmp/resolve-conflicts.py`).
+`scripts/fork/resolve-conflicts.py` is the fork's own file, absent until its commit replays: run it from `fork/develop` (`mkdir -p .rebase-review; git show fork/develop:scripts/fork/resolve-conflicts.py > .rebase-review/resolve-conflicts.py`; `/tmp` can be cleaned during a long rebase).
 
 - **Locale JSON** (`src/platform/locales/**`): `python3 scripts/fork/resolve-conflicts.py locale <file>` keeps upstream's side and adds the keys the fork adds, dropping keys upstream removed. A key upstream also added with the identical string, anywhere in the file, keeps only upstream's copy. It refuses when the fork changes or removes an upstream key, upstream has a key the fork adds with a different string, or the merge adds a duplicate key (a key upstream's own file already repeats is left alone). A merge without a conflict can still duplicate a locale key, because the resolver never runs: the i18n and `textCatalog` tests catch it.
 - **Appended tests**: both sides added tests at the end of the same file. `python3 scripts/fork/resolve-conflicts.py append <file>` keeps both, upstream first; it refuses when any hunk edits existing lines.
