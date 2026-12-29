@@ -14,8 +14,9 @@ import { isTauri } from "@/platform/ipc";
 import { setInvokeRoute } from "@/platform/tauriCore";
 import { editorService } from "./contributions";
 import { featuresReady } from "@/platform/startupReadiness";
+import { installForkPerfProbe, setFakeLog, type ForkPerfProbe } from "@/features/fork-perf/forkPerfProbe";
 
-interface PerfProbe {
+interface PerfProbe extends ForkPerfProbe {
   /** Seeds file contents for the in-memory document backend (plain-browser mode). */
   seed(path: string, text: string): void;
   openFile(path: string): Promise<void>;
@@ -51,7 +52,7 @@ interface PerfProbe {
    * feature branches merging into it), paged like the backend, each page after
    * `latencyMs` (a `git log` call). `0` commits removes it.
    */
-  fakeGitLog(commits: number, latencyMs?: number): void;
+  fakeGitLog(commits: number, latencyMs?: number, longBranches?: number): void;
   /**
    * Answers `settings_set` in-process, as the backend does: the dotted key lands in a copy of the
    * current settings (`null` removes it) and the full updated settings are returned.
@@ -184,7 +185,9 @@ export function installPerfProbe(): () => void {
   const closeRoute = !isTauri();
   if (closeRoute)
     setRoute("perfCloseProject", (cmd) => (cmd === "close_project" && !isTauri() ? Promise.resolve(undefined) : null));
+  const fork = installForkPerfProbe({ setRoute, commit });
   const probe: PerfProbe = {
+    ...fork.methods,
     seed(path, text) {
       const backend = docBackend() as Partial<MemoryBackend>;
       if (!backend.files) throw new Error("seed() needs the in-memory backend");
@@ -218,8 +221,9 @@ export function installPerfProbe(): () => void {
           : null,
       );
     },
-    fakeGitLog(count, latencyMs = 0) {
+    fakeGitLog(count, latencyMs = 0, longBranches = 0) {
       const commits = Array.from({ length: count }, (_, i) => commit(i, count));
+      setFakeLog(commits, longBranches);
       setRoute(
         "gitLog",
         count
@@ -325,6 +329,7 @@ export function installPerfProbe(): () => void {
   w.__openideaPerf = probe;
   return () => {
     if (closeRoute) setRoute("perfCloseProject", null);
+    fork.dispose();
     delete w.__openideaPerf;
   };
 }
