@@ -25,7 +25,7 @@ Personal fork of OpenIDEA (`audichuang/openidea`, remote `fork`; upstream `l0ng-
 - A red the agent cannot fix, or a call it cannot make, leaves the PR open for the user.
 - Open PRs that edit the same skill or doc section are stacked: cut each from the previous one's branch and read its diff, so they merge in order without restating the same rule. Point the upper PR at `develop` before deleting the lower branch: a PR closed by its base's deletion can't be retargeted, and its content is lost.
 - Nobody pushes `develop` directly except a rebase (the auto-rebase's lease push, or the user's own verified rebase) or a regroup whose tree equals `develop`'s (`scripts/fork/regroup.py`, after pushing a `backup/` branch, with `--force-with-lease`). `develop` and `main` have no branch protection on purpose, since rebases force-push them.
-- A branch cut from `develop` before a rebase moved it: `git rebase --onto fork/develop <its old merge-base>`. A plain rebase replays the old upstream range along with it.
+- A branch cut from `develop` before a rebase moved it: `git rebase --onto fork/develop <its old merge-base>`. A plain rebase replays the old upstream range along with it. Push the rewritten branch with `--force-with-lease=<branch>:<sha from git ls-remote fork>`: most fork branches have no tracking ref here, so a bare lease is rejected as `stale info`.
 
 ## Fork bug follow-ups
 

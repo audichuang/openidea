@@ -115,7 +115,7 @@ Run what Fork CI runs for the parts you touched before opening a PR:
   rewrites files and `rust-remote` brings back only `Cargo.lock` and `--pull` paths, so run it locally
   (`PATH="$HOME/.cargo/bin:$PATH" cargo fmt --all`). Run clippy once before committing, not while iterating.
 - After changing IPC types, or a `///` comment on a command or one of its types (it is copied into the bindings),
-  regenerate and commit `src/bindings.ts`; CI fails if it differs.
+  regenerate and commit `src/bindings.ts` and `src-tauri/tests/commands.snap` (command in `FORK.md`); CI fails if either differs.
 - macOS-only code (`cfg(target_os = "macos")`) is invisible to a plain remote check. Crates without Objective-C
   build scripts check remotely with `--target aarch64-apple-darwin` (`ide-clip` does); `openidea` does not, so
   `src-tauri`'s macOS code first compiles in Fork CI's macOS job or `pnpm dev:app`.

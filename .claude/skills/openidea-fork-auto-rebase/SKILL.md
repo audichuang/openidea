@@ -147,6 +147,7 @@ main 基底的鎖（`vX.Y.Z-main-<9 碼>`）走 develop-moved 或 approved 時�
      4. 解法表逐項寫結果：搬了、上游已涵蓋（附 `檔案:行` 或測試名）、重現不出。搬過來的列為上游 PR 候選。
      5. FORK.md 寫「基底含上游 PR N 就拿掉」的，也要在新基底重跑防護自己的每個情境（第 3d 步）。不追溯重組前瘦身 PR 已刪的防護，不補回使用者已接受的上游行為。
    - **上游新增的 agent 檔**：rebase 完跑 `git diff --diff-filter=A --name-only "$UPSTREAM_BASE" vNEW -- AGENTS.md CLAUDE.md .agents .claude`，其中 rebase 前 fork 沒有的（`git cat-file -e "$FOLDED:<路徑>"` 失敗）用一個只刪這些路徑的 commit 拿掉（`chore(fork): 不收上游新增的 agent 檔`，FORK.md 開頭那條）；fork 也有的保留 fork 版本、不刪。PR 說明列出刪了哪些檔；使用者另行要了某個 skill 的才留。
+   - **上游在 `src-tauri/Cargo.toml` 的 `tauri` features 加回 `unstable`**（瀏覽器面板用）→ MANUAL：發版前先重測點連結開 app 與點 Dock 圖示會不會卡死主執行緒（fork PR 508 遇過；舊修法在 fork 分支 `backup/rebase-v0.1.52-20261126T043759Z`，重現步驟在主 checkout 的 `.agent-work/v0152-chrome/TODO.md`）。
 
    繼續 rebase：
    - 腳本已經 `git checkout --conflict=diff3`（rerere 重放過的也會被重建後重解）；解完 `git add <檔>`、`GIT_EDITOR=true git rebase --continue`。

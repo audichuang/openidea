@@ -209,6 +209,7 @@ jobs:
       # off builds much faster (test build, two runs each: 306/330 s → 192/297 s).
       - name: Disable Defender real-time scanning (Windows)
         if: runner.os == 'Windows'
+        continue-on-error: true # only a speed-up; it failed two shards on 2026-12-21
         shell: pwsh
         run: Set-MpPreference -DisableRealtimeMonitoring $true
       - name: Dev Drive (Windows)
@@ -285,6 +286,7 @@ jobs:
       # off builds much faster (test build, two runs each: 306/330 s → 192/297 s).
       - name: Disable Defender real-time scanning (Windows)
         if: runner.os == 'Windows'
+        continue-on-error: true # only a speed-up; it failed two shards on 2026-12-21
         shell: pwsh
         run: Set-MpPreference -DisableRealtimeMonitoring $true
       - name: Dev Drive (Windows)

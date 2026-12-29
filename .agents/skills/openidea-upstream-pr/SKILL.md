@@ -131,7 +131,7 @@ Almost every follow-up commit the maintainer pushed onto our branches fixed a pl
 
 ### Screenshots
 
-- Before/after screenshots for visible UI, and a recording for multi-step flows. Take the after shots once the review rounds are done, on the final head; retake them only when a later fix changes what they show.
+- Before/after screenshots for visible UI, and a recording for multi-step flows. Take the after shots once the review rounds are done, on the final head, and rerun there every item the body lists as tested in the app; retake them only when a later fix changes what they show.
 - A before/after pair shows the line where the compared states differ, and `cmp` the files before uploading: a crop that leaves that line out gives two identical images.
 - Crop to the editor island: the Project tree shows the checkout's local path and the title bar the fork branch.
 - English UI: `commands.settingsSet("global", "appearance.locale", JSON.stringify("en"))` in the dev app (its settings are in the worktree's own dev data dir, not the user's). Real drags: `.agents/skills/fork-verify/scripts/drag.swift`.
@@ -178,7 +178,7 @@ The user's pace since 2026-11-27: two PRs in flight at a time, and when both are
 
 - An `up/*` worktree is cut from `origin/main`, so it has neither this skill nor the fork's `AGENTS.md`. Give each worker absolute paths into the main checkout, starting from the shared brief `.agent-work/upstream-prs/common-brief.md` (machine rules, no push or GitHub actions, repro on `main` first, report files in `.agent-work/upstream-prs/<name>/`).
 - Workers never launch the app; the main line runs the one in-app check per PR, reviews, pushes and opens it.
-- Brief each independent reviewer with `.agent-work/upstream-prs/review-brief.md` and the PR's facts only (worktree, commit, issue, body path), never your own hypotheses or a list of things to check: a reviewer stays inside the framing it is handed.
+- Brief each independent reviewer with `.agent-work/upstream-prs/review-brief.md` and the PR's facts only (worktree, commit, issue, body path), never your own hypotheses or a list of things to check: a reviewer stays inside the framing it is handed. Before sending it, commit so the worktree is clean, check that `git diff origin/main...HEAD` holds the whole change, and name that head SHA in the prompt. Don't commit or edit in that worktree until the verdict is in: a reviewer that reads a moving tree reports on code nobody will push.
 
 ## After a merge
 
