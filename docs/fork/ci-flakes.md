@@ -39,5 +39,6 @@
 | — | `src/editor/core/cm/pythonEnter.test.ts`「parenthesizes an async loop」 | 本機整套 frontend 測試；Fork CI 還沒記到 | 12-28 PR #1353 的整套重跑紅 1 次，單獨跑 3 次都過 | 原因未查。再出現時查 |
 | — | `emptyTag.test.ts`「collapses a Svelte component」、`tagAttributes.test.ts`「splits and joins in …」（讀 `run` 時 intention 是 `undefined`） | 本機高負載；上游 main run 52221023946 紅過同類 | 基底 b07d9eeb45 高負載跑 30 次紅 6 次 | 機器忙時才出現，原因未查。再出現時查 |
 | — | `ide-host ops::library_files::tests::finds_files_of_library_folders`（`library_files.rs:257`，找新裝的套件得到 0 筆） | Windows（上游） | 上游 PR 14478 job 161645389856 紅 1 次；同基底的 main、14469、14470 都過 | 推測是資料夾修改時間落在同一刻度而沒重掃，未證實；只在 Windows 出現，不派工 |
+| — | `ide-sdk go::command_tests` 的 `debug_targets_resolve_imports_and_reject_multiple_packages`、`file_tests_debug_the_real_package_and_keep_sibling_test_helpers`（`Go package discovery timed out`） | Windows | 12-29 run 52554003585 的 2/3 連紅兩次；下一個 SHA 的 run 52565452870 和純 v0.1.64 的 run 52563312764 都過（後者約 0.8 秒） | 推論：`go list` 有 10 秒上限，那台 runner 很慢（同一段時間十幾個 Gradle／Java 測試超過 60 秒）。再出現時先看同一個 job 的其他測試是不是也慢 |
 
 <!-- prettier-ignore-end -->
