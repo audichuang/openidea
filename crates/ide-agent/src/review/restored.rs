@@ -63,6 +63,11 @@ impl Memory {
         self.files.keys()
     }
 
+    /// fork: the file was replaced as a whole; nothing undone in it can come back.
+    pub fn forget(&mut self, path: &Path) {
+        self.files.remove(path);
+    }
+
     pub fn text(&self, path: &Path) -> Option<&str> {
         self.files.get(path).map(|f| f.text.as_str())
     }

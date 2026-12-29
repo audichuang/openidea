@@ -53,7 +53,7 @@ import {
   updateSpecialStatus,
   useSpecialBreakpoints,
 } from "./breakpoints/special";
-import { refreshExceptionFilters } from "./breakpoints/exceptions";
+import { clearUnsupportedExceptionClassAdapters, refreshExceptionFilters } from "./breakpoints/exceptions";
 import { flashTaskbarForBreakpoint, stopTaskbarFlash } from "./taskbarFlash";
 import { useProject } from "@/platform/project";
 import { modulesRunFrom } from "@/platform/buildModel";
@@ -1194,7 +1194,7 @@ export async function startSession(
     if (options.process != null) followProcessOutput(id, options.process);
     selectBrowserPage(id);
     publishContext();
-    void refreshExceptionFilters();
+    void refreshExceptionFilters(isLiveSession);
     void loadCapabilities(id);
     // Method breakpoints / watchpoints went out during configuration: pull their states.
     void syncSpecial();
@@ -1467,10 +1467,13 @@ function markTerminated(id: DebugSessionId) {
     if (parent && isLive(parent)) useDebug.setState({ active: parent.id });
   }
   const live = Object.values(useDebug.getState().sessions).filter(isLive);
-  if (live.length) sessionEnded(live.map((s) => s.caps));
-  else {
+  if (live.length) {
+    sessionEnded(live.map((s) => s.caps));
+    void refreshExceptionFilters(isLiveSession);
+  } else {
     resetStatuses();
     resetSpecialStatuses();
+    clearUnsupportedExceptionClassAdapters();
     if (workflowSettings().debugger.hideOnTermination) {
       try {
         toolWindowService().hide("debug");
@@ -2090,6 +2093,7 @@ export function resetSessions() {
   clearObjectMarks();
   useDebug.setState({ sessions: {}, active: null, console: {}, consoleDropped: {}, stopSeq: 0, variablesEpoch: 0 });
   useExecutionPoint.setState({ sessionId: null, path: null, line: 0, top: true, values: {}, variables: {} });
+  clearUnsupportedExceptionClassAdapters();
   publishContext();
 }
 
