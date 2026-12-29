@@ -48,7 +48,7 @@ describe("dateFormat", () => {
   it("formats like the locale methods it replaces", () => {
     expect(formatDay(d, system)).toBe(d.toLocaleDateString(undefined, long));
     expect(formatDay(d, system, true)).toBe(
-      d.toLocaleDateString(undefined, { year: "2-digit", month: "2-digit", day: "2-digit" }),
+      d.toLocaleDateString(undefined, { year: "numeric", month: "numeric", day: "numeric" }),
     );
     expect(formatClock(d, system)).toBe(d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }));
     expect(formatPattern(d, "MMMM MMM dd.MM.yyyy")).toBe("November Nov 05.11.2026");
@@ -69,7 +69,7 @@ describe("dateFormat", () => {
     const now = new Date(2026, 10, 13, 12, 0).getTime();
     const pretty = { ...system, pretty: true };
     const older = new Date(2026, 10, 5, 9, 7);
-    const short = { year: "2-digit", month: "2-digit", day: "2-digit" } as const;
+    const short = { year: "numeric", month: "numeric", day: "numeric" } as const;
     expect(formatPrettyDay(new Date(2026, 10, 13, 9, 7).getTime(), now, pretty)).toBe("Today");
     expect(formatPrettyDay(new Date(2026, 10, 12, 23, 30).getTime(), now, pretty)).toBe("Yesterday");
     expect(formatPrettyDay(older.getTime(), now, pretty)).toBe(older.toLocaleDateString(undefined, short));
