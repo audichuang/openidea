@@ -2,7 +2,8 @@
 
 ## Rules for every A/B
 
-- **A/A control**: build every bundle or binary from one pinned upstream sha before the loop, with `main` built twice. Never read the moving `origin/main` inside the loop. Rotate the order each round and note any other load on the machine.
+- **A/A control**: build every bundle or binary from one pinned upstream sha before the loop, with `main` built twice. Never read the moving `origin/main` inside the loop. Rotate the order each round and note any other load on the machine. Copy a binary out only after its build exited 0, and log its sha256 with each result: two arms with one hash measured the same build.
+- **Prove the fixture reaches the changed path** before timing it, with a counter, a log line or a mutation that makes the run fail. A flat result from a fixture that never gets there looks like "no gain".
 - **Judging noisy numbers**: count, per metric, the rounds where the PR is strictly the worst of the three. With two identical arms that is about 2 of 6 by chance, and only 5–6 of 6 means worse. For a whole-workload A/B, a row counts as unchanged when the branch sits within the two `main` copies. A third arm, `main` with one behaviour-free line in the changed function, shows how much a different build alone moves the timings.
 - **A cell where the branch looks worse than `main`**: before writing it, measure both in one script under the same load and sample count, alternating `main` and the branch, and give both side by side.
 - **A gap near 1%** needs more than a cross-binary A/B: copy `main`'s path into a temporary test in the branch, alternate it with the new path for at least 30 pairs, and report the paired difference ± 95% CI. Fix the stop rule (load gate, which runs count) before running; rerunning until a run looks fine does not count.
@@ -35,6 +36,10 @@ Pause your own app with `kill -STOP <pid>` while the files are written and `kill
 - **An E2E perf spec with a ratio threshold** (`paneHighlightDrag.spec.ts`, compared in the `webkit` project only) depends on what runs beside it on the other Playwright worker, and a spec added to the same project sorts by file name, which changes that. Measure `main` and the branch interleaved on GitHub-hosted runners in three setups: the spec alone with one worker; `--workers 2` beside the tests the failing shard ran next to it; and that plus the branch's new specs. Only the third shows the scheduling effect. Read who overlapped which phase from each result's `startTime` and `duration` in the JSON reporter before blaming the patch.
 - **When only the scheduling moved it**, offer renaming the new spec to sort after the perf one as the maintainer's call rather than pushing it, since sorting around a perf guard reads as dodging it.
 - **Its frame times snap to the 60 Hz vsync**: every frame of a healthy drag reads 16.7 ms, so a median near 33 ms means half its frames missed a vsync, which is runner load rather than a slowdown in the code. Read the medians and samples from the `drag-frame-medians.json` attachment in the shard's `playwright-report-<n>` artifact, and repeat the spec with one worker in the Playwright container that `.github/workflows/fork-ci.yml` on `fork/develop` names, with `--cpus 2`, before suspecting the code.
+
+### Vitest A/B
+
+Pass `--no-fsModuleCache` when comparing two versions of a source file. Vitest 5 keeps transformed modules on disk by default, and `--no-cache` turns off only the test-order cache.
 
 ## Rust and the backend
 
@@ -71,13 +76,15 @@ glibc hides it: rebuilds that level off on Linux kept growing `phys_footprint` o
 
 `ide-build`'s Gradle tests and `ide-host`'s `java_build` need `JAVA_HOME` and `OPENIDEA_TEST_GRADLE` (or `gradle` on `PATH`) and pass silently without them; GitHub's runners have both, so CI runs them. The ubuntu host has no `gradle` on `PATH`.
 
-Build with `rust-remote test -p <crate> --no-run`, then run `cargo test` over `ssh ubuntu` in `~/build/<worktree>` with the `PATH` `rust-remote` sets and `OPENIDEA_TEST_GRADLE=$(ls -d ~/.gradle/wrapper/dists/gradle-<v>-bin/*/gradle-<v>)/bin/gradle` (8.5, 9.4.1 and 9.8.2 are unpacked there; 8.8 is in `~/gradle-dl/gradle-8.8`). After reverting a mutation the test binary there can stay stale: check the build log says `Compiling <crate>`, else `touch` the reverted files on the host.
+Build with `rust-remote test -p <crate> --no-run`, then run `cargo test` over `ssh ubuntu` in `~/build/<worktree>` with the `PATH` `rust-remote` sets and `OPENIDEA_TEST_GRADLE=$(ls -d ~/.gradle/wrapper/dists/gradle-<v>-bin/*/gradle-<v>)/bin/gradle` (8.5, 9.4.1 and 9.8.2 are unpacked there; 8.8 is in `~/gradle-dl/gradle-8.8`). After reverting a mutation the test binary there can stay stale: check the build log says `Compiling <crate>`, else `touch` the reverted files on the host. The same happens to files swapped in with `git archive` or `cp -p`, which keep old timestamps.
 
 ### Real jdtls in Rust tests
 
 Write an `#[ignore]` probe on `ide-host`'s `language_smoke` harness and keep it out of the commit (example: `.agent-work/upstream-steward/up-archive-jdtls-route/real-jdtls-probe.diff`). Build with `rust-remote test -p ide-host --test language_smoke --no-run`, then run the binary over `ssh ubuntu` with `CARGO_MANIFEST_DIR` set to the crate (ttnas has no jdtls).
 
 - jdtls is a `fallback` server, so it serves a file only once java-analyzer is missing or disabled. Set `languageServers.java-analyzer.enabled` to `false` as `Smoke::open` does, since taking it out of `PATH` is not enough, and say in the evidence that it was disabled, not missing.
+- To run a smoke test on ubuntu with a java-analyzer you built, give it its own `HOME` whose `.local/bin` links to that build; with only `PATH` changed the installed one still runs. A patch applied on the host is overwritten by the next `rust-remote` sync, so apply it again, and judge by the `passed` count, not the exit code.
+- Before timing java-analyzer, compare `java-analyzer --version` with `gh release view -R l0ng-ai/java-analyzer`: an old install measures work already fixed.
 - A worktree's dev app starts with an empty data directory, so java-analyzer is missing and a Java run or debug check silently goes through the machine's own jdtls. Before taking evidence, install it (`commands.toolsInstall("java-analyzer", …)`), restart the servers (`lspRestart`) and check that `commands.javaDebugAdapter(<module>)` returns `java-analyzer`. To see what someone without jdtls gets, also set `languageServers.jdtls` to `{"enabled": false}`.
 - Under load (about 20 and up on ubuntu), `workspace/symbol` hits `ide-lsp`'s 10 s `DEFAULT_TIMEOUT` and the class comes back `NotFound` on both sides: a step taking about 10000 ms is a timeout, not a result, so drop that run.
 - Take timings on the Mac mini under `heavy` at a 1-minute load below 8, alternating the base and branch binaries. Built locally, `cargo test --no-run` leaves `language_smoke` in `target/debug/build/ide-host/<hash>/out/`, not `deps/`: copy it from the `Executable` line.

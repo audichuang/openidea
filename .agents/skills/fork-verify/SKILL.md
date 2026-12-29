@@ -49,7 +49,7 @@ lcu (Claude Code) and Computer Use (Codex app) attach only to a bundled app; on 
 export PATH="$HOME/.cargo/bin:$PATH"
 env CARGO_PROFILE_DEV_DEBUG=0 \
   "CARGO_TARGET_$(rustc -vV | sed -n 's/^host: //p' | tr a-z- A-Z_)_RUNNER=$PWD/.agents/skills/fork-verify/scripts/app-bundle-runner.sh" \
-  pnpm dev:app > "$S/dev.log" 2>&1   # run_in_background
+  heavy --slots 1 --name openidea-ui -- pnpm dev:app > "$S/dev.log" 2>&1   # run_in_background
 ```
 
 Then `getApp("<identifier from pnpm dev:status>")`, never `"OpenIDEA"` (the installed release). Element indices change after every action: read the AX state again before the next click.
@@ -77,7 +77,7 @@ guard_input && swift .agents/skills/fork-verify/scripts/drag.swift X1 Y1 X2 Y2  
 guard_input && cliclick m:X,Y          # hover
 ```
 
-- **Look at the real screen (`screencapture -x`) before OS input, and run the guard in the same call, immediately before each input**, native menu clicks and wheel bursts included. The guard knows only the system prompt owners listed in its script. System Events can report the expected frontmost window while a system permission dialog covers it; the guard also checks WindowServer for on-screen prompts. For a visible prompt, see the last item of this list; when it has to stay, continue through the webview.
+- **Look at the real screen (`screencapture -x`) before OS input, and run the guard in the same call, immediately before each input**, native menu clicks and wheel bursts included. The guard knows only the system prompt owners listed in its script. System Events can report the expected frontmost window while a system permission dialog covers it; the guard also checks WindowServer for on-screen prompts. For a visible prompt, see the last item of this list; when it has to stay, continue through the webview. Read `P` again after every restart or relaunch, and stop the whole input sequence at the first guard or osascript failure (-1719 included): the next key would go to whatever window is in front.
 - **Bring the target window forward first**: `manage_window action=focus windowId=project-N`. A window in a tab group, or on another Space (fullscreen), is invisible to System Events until then; only the selected tab of a group is an AX window.
 - **Coordinates**: screen point = window origin (from `osascript ... position`) + the element's CSS rect center (from `webview_find_element` or `getBoundingClientRect`). The webview fills the window, so there is no title-bar offset; recheck it once in windowed mode.
 - In fullscreen keep the pointer off the top edge: the menu bar slides down over the page toolbar and tab row, and a click or capture lands on it. `src-tauri/src/titlebar.rs` hides the native toolbar for the whole fullscreen stay and makes the `NSToolbarFullScreenWindow` strip transparent, so a native toolbar covering the page is a regression.
@@ -148,7 +148,7 @@ Dev build only, since Vite serves `/src/...`. Internal imports are for setup: dr
 
 - **Open a fixture project + file**:
   `webview_execute_js windowId=main script=import("/src/features/app/windows.ts").then(m => m.openProjectInWindow("<S>/repo", true, ["<S>/repo/app.txt"])).then(() => "ok")`.
-  A path not trusted before shows **"Trust and Open Project?"** in the window that made the call, and the call does not return until it is answered, so don't await it through `bridge-js.mjs`: snapshot `[role=dialog]`, click the `Trust Project` ref. A path trusted in an earlier run opens without it (the dev data dir persists).
+  A path not trusted before shows **"Trust and Open Project?"** in the window that made the call, and the call does not return until it is answered, so don't await it through `bridge-js.mjs`: snapshot `[role=dialog]`, click the `Trust Project` ref. A path trusted in an earlier run opens without it (the dev data dir persists). When the calling window already has a project, a new window opens: find its label by title in `pnpm dev:status` and drive and probe that window, not `main`.
 - **A window with several projects**: open the first one, then `commands.projectTrustSet("<path>", true, false)` and `commands.workspaceAttach("<path>")` from `/src/platform/ipc.ts`, and reload the webview.
 - **Completion**: set the caret through the view and dispatch a Ctrl+Space `keydown` on its `contentDOM`. `startCompletion` imported from Vite's `deps` returns `false` and shows nothing, which looks like missing completion. Try it first where completion is known to work.
 - **Settings** through the same call the Settings page makes:
@@ -172,7 +172,7 @@ From the repo (or worktree) root. `S` is this worktree's scratch directory for l
 
 ```bash
 S=/private/tmp/oi-verify/$(basename "$(git rev-parse --show-toplevel)"); mkdir -p "$S"
-PATH="$HOME/.cargo/bin:$PATH" CARGO_PROFILE_DEV_DEBUG=0 pnpm dev:app > "$S/dev.log" 2>&1   # run_in_background
+PATH="$HOME/.cargo/bin:$PATH" CARGO_PROFILE_DEV_DEBUG=0 heavy --slots 1 --name openidea-ui -- pnpm dev:app > "$S/dev.log" 2>&1   # run_in_background
 ```
 
 Shell state does not carry over between Bash calls: start every call that uses `$S` (fixture scripts in `features/` included) with the same `S=…` line. `S` is under `/private/tmp`, not `/tmp`: the app resolves the project root to the real path and compares paths literally, so a file opened through `/tmp/…` keeps a stale tab after a rename.
@@ -185,10 +185,11 @@ Fixtures:
 Starting:
 
 - The agent shell lacks `~/.cargo/bin`; without it the build dies at `cargo metadata`.
+- To open a file at a line from the command line pass `--line N <file>`; `<file>:N` raises a system error box that stays over every window.
 - The first build takes ~5–10 min. Wait in the background with `until pnpm -s dev:status >/dev/null 2>&1 || grep -q "^error" "$S/dev.log"; do sleep 5; done` (the log's `Running` line carries color codes, so a plain grep for it can miss).
 - Each worktree has its own identity `ai.l0ng.openidea.dev.w<hash>` and data dir `~/Library/Application Support/<identifier>/`; the installed OpenIDEA and its settings are untouched.
 - The Mac mini is short on disk: build locally only to touch the UI; Rust tests/clippy go through `rust-remote`.
-- **One real-input session per Mac.** Before launching, and again before real OS input or opening new windows, run `pgrep -fl "target/debug/openidea"` and read the listed paths (an agent whose prompt quotes the string matches too). Another worktree's dev app may be running real-input tests or a perf A/B, and focus stealing breaks both: wait for it to exit. Before each osascript/cliclick also check that the frontmost window belongs to your pid.
+- **One real-input session per Mac.** Before launching, and again before real OS input or opening new windows, run `pgrep -fl "target/debug/openidea"` and read the listed paths (an agent whose prompt quotes the string matches too). Another worktree's dev app may be running real-input tests or a perf A/B, and focus stealing breaks both: wait for it to exit. Before each osascript/cliclick also check that the frontmost window belongs to your pid. The `heavy` lock in the launch command queues sessions for you; `heavy status` shows who holds it. An app launched without it is seen only by the `pgrep`.
 
 While it runs:
 
@@ -218,6 +219,7 @@ While it runs:
 Measure in the dev app, with the window frontmost (background windows throttle `requestAnimationFrame`), on a fixture as big as the user's case (a clone of this repo with PR `develop` → the fork base has hundreds of files):
 
 - **Frames**: a `requestAnimationFrame` loop that records gaps over 40 ms, then real clicks with cliclick; report the gaps and their sum. Before/after on the same clicks is the evidence.
+- **An async result list** (Search Everywhere waiting on a language server) has loaded when its spinner or `aria-busy` is gone, not when it stopped changing for a few seconds.
 - **Where the time goes**: time React with a temporary `<Profiler>`, the code under suspicion with `performance.now()`, and `requestAnimationFrame` callbacks by wrapping it; most of a gap that none of them owns is forced layout.
 - **Layout cost**: toggle a 1 px `padding` on an element near the area, read `offsetHeight`, take the median of 6–8 runs. Find the expensive subtree by hiding candidates with `display: none` and timing again; save each element's previous inline `display` first, or the restore leaves it hidden and every later number is wrong.
 - **Try a fix before editing**: append a `<style>` with the candidate rule, time it, remove it.
