@@ -26,6 +26,7 @@ import { confirmDialog, openDialog } from "./dialogs";
 import { fileCount, stripSlash } from "./model";
 import { refreshNow, useVcs } from "./store";
 import formStyles from "./ChangelistForm.module.css";
+import { stagingAreaOn } from "./staging";
 import styles from "./common.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -280,20 +281,25 @@ export function setActiveChangelist(id: string) {
 
 /**
  * Commit… on a change list: include exactly its changes and focus the message — under
- * the modal interface it is in the Commit dialog, which this opens.
+ * the modal interface it is in the Commit dialog, which this opens. Returns false with
+ * the staging area, where a commit takes the whole index and inclusion cannot narrow it.
  */
-export function commitChangelist(id: string) {
+export function commitChangelist(id: string): boolean {
+  if (stagingAreaOn()) return false;
   const { status, root } = useVcs.getState();
   const checks = checksForList(status, root ?? "", useChangelists.getState().state, id);
   useCommit.setState((s) => ({ checks, tab: "changes", focusTick: s.focusTick + 1 }));
   openCommit(id);
+  return true;
 }
 
 /**
  * Commit File…: include exactly these changes (absolute paths) and focus the message —
- * under the modal interface it is in the Commit dialog, which this opens.
+ * under the modal interface it is in the Commit dialog, which this opens. False with the
+ * staging area.
  */
-export function commitFiles(paths: readonly string[]) {
+export function commitFiles(paths: readonly string[]): boolean {
+  if (stagingAreaOn()) return false;
   const chosen = new Set(paths.map(stripSlash));
   const checks = new Map<string, "all" | "none">();
   const lists = new Set<string>();
@@ -307,6 +313,7 @@ export function commitFiles(paths: readonly string[]) {
   // As in IntelliJ, files of several lists open the active one.
   const [list] = lists;
   if (isModalCommit()) openCommit(lists.size === 1 ? list : null);
+  return true;
 }
 
 /** Moves files (absolute paths) to a list. */

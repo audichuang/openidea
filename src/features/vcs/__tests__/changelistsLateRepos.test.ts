@@ -88,3 +88,19 @@ it("keeps the lists of a repository that is away", async () => {
   await refreshNow();
   expect(files()).toEqual({ "sub/b.ts": "own" });
 });
+
+it("keeps the lists of a found repository while the status cannot be read", async () => {
+  answer([root("/p", { searching: true })], ["/p/a.ts"]);
+  await refreshNow();
+  answer([root("/p"), root("/p/sub")], []);
+  vcsStatus.mockResolvedValue({ status: "error", error: { kind: "internal", message: "git: index.lock" } });
+  await refreshNow();
+  await refreshNow();
+  // Another change to the store reads the kept status, which has no file of the new repository.
+  useVcs.setState((s) => ({ status: [...s.status] }));
+  expect(files()).toEqual(saved.files);
+
+  answer([root("/p"), root("/p/sub")], ["/p/a.ts"]);
+  await refreshNow();
+  expect(files()).toEqual({ "a.ts": "own" });
+});
