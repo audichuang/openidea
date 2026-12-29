@@ -18967,6 +18967,36 @@ async fn local_command_does_not_claim_ide_saves_for_rollback() {
     }
 }
 
+/// fork: what ClipCode's Paste and Restore replaced or deleted is the user's, as a save is.
+#[tokio::test(flavor = "multi_thread")]
+async fn local_command_does_not_claim_replaced_files_for_rollback() {
+    let repo = Checkout::new(Eol::Lf);
+    for name in ["restored.txt", "gone.txt", "built.txt"] {
+        repo.write(name, "base\n");
+    }
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    mgr.set_review_setting_hook(|| false);
+    let id = start_local_task(&mgr, None, "build").await;
+    mgr.task(&id).unwrap().on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"build", "kind":"execute", "status":"in_progress"}),
+    );
+    repo.write("restored.txt", "restored\n");
+    mgr.review_replaced(&repo.dir.join("restored.txt"), Some(b"restored\n"), None);
+    std::fs::remove_file(repo.dir.join("gone.txt")).unwrap();
+    mgr.review_replaced(&repo.dir.join("gone.txt"), None, None);
+    repo.write("built.txt", "generated\n");
+    mgr.cancel(&id, None).unwrap();
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+    assert_eq!(changed(&mgr, &id).await, ["built.txt"]);
+    mgr.rollback_changes(&id, None, AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(repo.read("restored.txt"), "restored\n");
+    assert!(!repo.dir.join("gone.txt").exists());
+    assert_eq!(repo.read("built.txt"), "base\n");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rollback_keeps_a_user_save_after_an_explicit_edit_in_the_same_turn() {
     let repo = Checkout::new(Eol::Lf);

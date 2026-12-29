@@ -129,7 +129,8 @@ impl AgentManager {
     /// shows for them, when one is open.
     pub fn review_replaced(&self, path: &Path, bytes: Option<&[u8]>, text: Option<String>) {
         // As a save: rolling back a command that runs meanwhile must not take the replacement back.
-        self.record_ide_writes(&[bytes.and_then(|_| ide_core::canonicalize(path).ok()).unwrap_or_else(|| known_as(path))]);
+        let real = if bytes.is_some() { ide_core::canonicalize(path).ok() } else { None };
+        self.record_ide_writes(&[real.unwrap_or_else(|| known_as(path))]);
         if !self.watches_review(path) {
             return;
         }
