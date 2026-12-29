@@ -27,6 +27,7 @@ import {
   type Virtualizer,
 } from "@tanstack/react-virtual";
 import clsx from "clsx";
+import { editorsFor } from "@/editor/api";
 import { nearestMark, scrollbarThumb } from "@/editor/core/cm/lanes";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
@@ -46,7 +47,7 @@ import {
 } from "@/ui";
 import { lockScrollbarCursor } from "@/ui/dragCursor";
 import { scrollNow } from "@/ui/Scrollbar";
-import { editorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
+import { editorService, maybeEditorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import { combinedDiffDocumentOwner, setAllInOneDiff, type CombinedDiffData } from "./allInOneDiff";
 import type { DiffKind } from "./cm";
 import {
@@ -758,6 +759,8 @@ export function CombinedDiffView({
   });
   // Each diff's own key, hashing its texts: worked out once, not on every scroll frame.
   const diffKeys = useMemo(() => items.map((item) => diffInput(item).key), [items]);
+  /** Keys of the blocks mounted at the last render (fork: see `pinned`); keys survive list updates. */
+  const mountedRef = useRef<readonly string[]>([]);
 
   // Blocks that stay mounted when scrolled away: the one holding the keyboard focus, so typing still
   // reaches it, and with autosave off those with unsaved staged edits, which unmounting would save.
@@ -1136,6 +1139,44 @@ export function CombinedDiffView({
     }
   }, []);
 
+  // fork: a block this view has mounted stays mounted while it holds unsaved working-tree edits (its
+  // editor carries their undo history) or what `rangeExtractor` keeps: unmounting would save staged
+  // edits to the index.
+  const virtualItems = virtualizer.getVirtualItems();
+  const inView = new Set(virtualItems.map((row) => row.index));
+  const dirtyDocs = new Set(maybeEditorService()?.dirtyDocumentIds?.() ?? []);
+  const autoSaveOff = useProject.getState().settings?.files?.autoSave === false;
+  const active = document.activeElement;
+  const focusedSlot = scrollRef.current?.contains(active) ? active?.closest<HTMLElement>("[data-index]") : null;
+  const indexOf = new Map(keys.map((key, index) => [key, index]));
+  const pinned = mountedRef.current
+    .flatMap((key) => {
+      const index = indexOf.get(key);
+      return index === undefined ? [] : [index];
+    })
+    .filter((index) => {
+      const item = items[index]!;
+      if (inView.has(index)) return false;
+      if (focusedSlot && Number(focusedSlot.dataset.index) === index) return true;
+      if (autoSaveOff && ownedStagedDocument(combinedDiffDocumentOwner(tabKey, keys[index]!))?.dirty) return true;
+      return [sideFile(item.left, item.path), sideFile(item.right, item.path)].some(
+        (file) => !!file && editorsFor(file).some((e) => dirtyDocs.has(e.ctx.doc)),
+      );
+    });
+  const rows = pinned.length
+    ? [
+        ...virtualItems,
+        ...pinned.map((index) => ({
+          index,
+          key: keys[index]!,
+          start: virtualizer.measurementsCache[index]?.start ?? index * ESTIMATE,
+        })),
+      ].sort((a, b) => a.index - b.index)
+    : virtualItems;
+  useLayoutEffect(() => {
+    mountedRef.current = rows.map((row) => keys[row.index]!);
+  });
+
   const scroller = (
     <div
       ref={scrollWrapRef}
@@ -1167,7 +1208,7 @@ export function CombinedDiffView({
       >
         {items.length ? (
           <div ref={blocksRef} className={styles.blocks} style={{ height: virtualizer.getTotalSize() }}>
-            {virtualizer.getVirtualItems().map(({ index, key, start }) => (
+            {rows.map(({ index, key, start }) => (
               <div
                 // Keyed by diff alone: switching the layout keeps each block's diff and its documents.
                 key={key}
