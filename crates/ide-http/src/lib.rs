@@ -28,6 +28,7 @@ pub use pac::system_route;
 pub use pac_proxy::child_proxy_url;
 pub mod parse;
 mod script;
+pub mod system_proxy;
 pub mod tunnel;
 
 pub use body::RequestBody;
