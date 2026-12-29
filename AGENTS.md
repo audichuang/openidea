@@ -17,6 +17,8 @@ goes to the user), and before rebasing, merging into `develop`, or releasing.
 
 ## Rules
 
+- When instructions conflict, follow the user's instruction first, then this file, then a skill, and fix the one that
+  is wrong in the same change or report it.
 - IPC coordinates: 0-based lines, **UTF-16** columns/offsets everywhere (`ide-core::text`).
 - Every command returns `IdeResult<T>`; convert internal errors at the crate edge.
 - Declare a command once, on its implementation: `#[command(trust = …)]` in `ide-host::ops`
