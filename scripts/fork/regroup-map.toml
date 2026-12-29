@@ -60,7 +60,7 @@ globs = [".agents/*", ".claude/*", "AGENTS.md", "FORK.md", "GLOSSARY.md", ".oxli
 [[topic]]
 name = "CI 與發版"
 about = "Fork CI, release workflow, nextest/deny config, rebase helper scripts."
-globs = [ ".oxfmtrc.json", "knip.ts",".github/*", ".config/*", "deny.toml", ".gitignore", "scripts/fork/*", "src-tauri/build.rs"]
+globs = [ ".oxfmtrc.json", "knip.ts",".github/*", ".config/*", "deny.toml", ".gitignore", "scripts/fork/*", "scripts/bundle-budget.ts", "src-tauri/build.rs"]
 
 [[topic]]
 name = "更新器與版本顯示"
@@ -140,6 +140,7 @@ globs = [
 name = "文件別名與存檔修正"
 about = "What is left after the #291 save guard was dropped (2026-12-09): a released document's autosave waiting for typing still in flight, and Open in New Window keeping a file changed on disk. Other fork changes in these files: CombinedDiff, status items."
 globs = [ "crates/ide-host/tests/integration/shared_project.rs", "crates/ide-workspace/src/documents/fork_overwritten.rs",
+  "crates/ide-workspace/src/history/fork_overwritten.rs",
   "src/editor/core/backend*",
   "src/editor/core/controller*",
   "src/editor/core/EditorWindow.tsx",
@@ -269,4 +270,6 @@ globs = [
   "src/features/project-tree/packages.ts",
   "src/features/project-tree/paths.test.ts",
   "src/features/project-tree/store.test.ts",
+  "src/features/project-tree/ProjectView.test.tsx",
+  "crates/ide-host/tests/integration/agent_review.rs",
 ]
