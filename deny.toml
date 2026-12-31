@@ -6,8 +6,6 @@ ignore = [
     # SQLx MySQL uses RSA public-key encryption; russh/ssh-key use signatures.
     # No RSA private-key decryption is exposed to attacker-controlled ciphertext.
     { id = "RUSTSEC-2023-0071", reason = "RSA is used for MySQL password encryption and SSH signatures, not RSA decryption" },
-    # fork: remove once zbus 5.x is out of Cargo.lock (issue 1336). zbus 6.x is on the patched 6.9.0.
-    { id = "RUSTSEC-2026-0724", reason = "zbus 5.x has no patched release; ashpd, secret-service, zbus-secret-service-keyring-store and tauri-plugin-{notification,opener,single-instance} require ^5" },
 ]
 
 [licenses]
