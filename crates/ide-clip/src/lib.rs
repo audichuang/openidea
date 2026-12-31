@@ -3,6 +3,7 @@
 //! restore planning.
 
 pub mod blob;
+pub mod branch_bundle;
 mod branch_mail;
 pub mod branch_series;
 pub mod browser;

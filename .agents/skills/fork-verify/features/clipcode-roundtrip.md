@@ -35,4 +35,5 @@ Compare the state, never the message or its counts alone:
 
 - Test another tool's ClipCode in the version the user has installed (`ls ~/.vscode/extensions`), not a source folder that happens to be on the machine: an old copy produced two false bugs.
 - After copying about 100 MB repeatedly, RSS stays near 2 GiB although the text was freed (`vmmap` lists it as `Malloc Large (empty)`). Judge a leak by `footprint` as in `../SKILL.md` (Measuring jank), next to a run that leaves the app idle.
+- Copy Exact Branch: paste into a repository that lacks the commits (`git clone --single-branch --no-tags` over `file://`). A plain local clone already holds them, so a broken restore still looks right.
 - Not bugs: a file paste drops the final newline (the shared format), a replay runs no hooks, and pasting the same commits twice creates them twice.

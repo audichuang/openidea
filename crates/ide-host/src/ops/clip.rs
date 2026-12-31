@@ -1663,6 +1663,45 @@ pub fn paste_branch_series(repo: &Path, text: &str, name: &str, on_head: bool) -
     })
 }
 
+/// A branch with its commits exactly as they are, for another OpenIDEA.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipBranchBundle {
+    /// Empty when `held`.
+    pub text: String,
+    /// See [`ClipText::held`].
+    pub held: Option<u32>,
+    pub commits: u32,
+    /// The commit the other repository must have; `None`: the entire history.
+    pub base: Option<String>,
+}
+
+pub fn copy_branch_bundle(repo: &Path, branch: &str, full: bool) -> IdeResult<ClipBranchBundle> {
+    let git = Git::open(repo).map_err(err)?;
+    let copied = ide_clip::branch_bundle::copy(&git, branch, full).map_err(IdeError::invalid)?;
+    let ide_clip::branch_bundle::Copied { text, commits, base } = copied;
+    Ok(ClipBranchBundle { text, held: None, commits, base })
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipBranchBundleRestore {
+    pub branch: String,
+    pub commits: u32,
+    /// The branch is checked out: the repository had no commit yet.
+    pub switched: bool,
+}
+
+pub fn paste_branch_bundle(repo: &Path, text: &str, name: &str) -> IdeResult<ClipBranchBundleRestore> {
+    if !ide_clip::branch_bundle::is_bundle(text) {
+        return Err(IdeError::invalid("The clipboard holds no copied branch"));
+    }
+    let git = Git::open(repo).map_err(err)?;
+    let restored = ide_clip::branch_bundle::restore(&git, text, name).map_err(err)?;
+    let ide_clip::branch_bundle::Restored { commits, switched } = restored;
+    Ok(ClipBranchBundleRestore { branch: name.to_string(), commits, switched })
+}
+
 // ---------------------------------------------------------------------------
 // Copy picker
 
@@ -2345,6 +2384,23 @@ pub async fn clip_copy_branch_series(
     Ok(series)
 }
 
+/// Copy Exact Branch: `branch` since its fork point (or `full` history) as a Git bundle in Base64.
+#[command(trust = trusted)]
+pub async fn clip_copy_branch_bundle(
+    host: &Host,
+    window: &str,
+    repo: PathBuf,
+    branch: String,
+    full: bool,
+    hold_over: Option<u32>,
+) -> IdeResult<ClipBranchBundle> {
+    host.project(window)?;
+    host.ensure_git_enabled(window)?;
+    let mut bundle = blocking(move || copy_branch_bundle(&repo, &branch, full)).await?;
+    bundle.held = hold(host, window, &mut bundle.text, hold_over)?;
+    Ok(bundle)
+}
+
 /// Copy Log and Diff: `revs` (in the order to print) as `git show` text.
 #[command(trust = trusted)]
 pub async fn clip_copy_commits_log(
@@ -2404,16 +2460,36 @@ pub async fn clip_paste_branch_series(
     Ok(result)
 }
 
+/// Paste Exact Branch: restores a copied Git bundle as the new branch `name`.
+#[command(trust = trusted)]
+pub async fn clip_paste_branch_bundle(
+    host: &Host,
+    window: &str,
+    repo: PathBuf,
+    text: String,
+    name: String,
+) -> IdeResult<ClipBranchBundleRestore> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    host.ensure_git_enabled(window)?;
+    let root = repo.clone();
+    let result = blocking(move || paste_branch_bundle(&repo, &text, &name)).await?;
+    project.sink.emit(ide_core::IdeEvent::VcsChanged { root: root.into() });
+    Ok(result)
+}
+
 ide_command::domain!(
     clip:
     clip_copy,
     clip_copy_discard,
     clip_copy_scan,
     clip_copy_scan_commits,
+    clip_copy_branch_bundle,
     clip_copy_branch_series,
     clip_copy_commits_log,
     clip_copy_range_log,
     clip_paste_apply,
+    clip_paste_branch_bundle,
     clip_paste_branch_series,
     clip_paste_discard,
     clip_paste_preview,

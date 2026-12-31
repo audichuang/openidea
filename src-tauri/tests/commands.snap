@@ -226,6 +226,7 @@ cancel_request                               always             project_host bin
 cancel_task                                  always             project_host bindings sync
 clear_caches                                 always             desktop      bindings async
 clip_copy                                    trusted            project_host bindings async
+clip_copy_branch_bundle                      trusted            project_host bindings async
 clip_copy_branch_series                      trusted            project_host bindings async
 clip_copy_commits_log                        trusted            project_host bindings async
 clip_copy_discard                            always             project_host bindings sync
@@ -233,6 +234,7 @@ clip_copy_range_log                          trusted            project_host bin
 clip_copy_scan                               trusted            project_host bindings async
 clip_copy_scan_commits                       trusted            project_host bindings async
 clip_paste_apply                             trusted            project_host bindings async
+clip_paste_branch_bundle                     trusted            project_host bindings async
 clip_paste_branch_series                     trusted            project_host bindings async
 clip_paste_discard                           trusted            project_host bindings async
 clip_paste_preview                           trusted            project_host bindings async

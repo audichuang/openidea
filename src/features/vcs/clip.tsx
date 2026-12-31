@@ -31,6 +31,7 @@ import { Button, Checkbox, Dialog, Icon, ProgressBar, T, Tree } from "@/ui";
 import { copyText } from "@/ui/selectableText";
 import { notifications } from "@/workbench/contributions";
 import type { GraphLogRange } from "@/workbench/gitGraphBridge";
+import { checkoutBranch } from "./branchOps";
 import { confirmDialog, openDialog, promptText } from "./dialogs";
 import type { LogChange } from "./logChanges";
 import { logOptions } from "./logOptions";
@@ -451,6 +452,9 @@ export const pasteTarget = (): PasteTarget => ({
 /** The first line of `git format-patch` text: a commit id and a date that is always the same. */
 export const isBranchSeries = (text: string) => /^From [0-9a-f]{40,64} Mon Sep 17 00:00:00 2001\r?(\n|$)/.test(text);
 
+/** The first line of a branch copied exactly; the branch's name is its last part. */
+const BRANCH_BUNDLE = /^OpenIDEA branch bundle v1 \d+ [0-9a-f]{64} (\S+)\r?(\n|$)/;
+
 /** The folder a paste starts in, relative to the destination root, and the remaps that put it there. */
 interface PasteStart {
   folder: string;
@@ -472,6 +476,8 @@ export async function pasteClip(
     return;
   }
   if (isBranchSeries(text)) return pasteBranchSeries(text);
+  const bundled = BRANCH_BUNDLE.exec(text)?.[1];
+  if (bundled) return pasteBranchBundle(text, bundled);
   // Save dirty editors first: the preview snapshots the targets' freshness, and the blur autosave
   // when the dialog takes focus would otherwise change them and fail Restore's revalidation.
   await saveAll();
@@ -1128,6 +1134,67 @@ async function pasteBranchSeries(text: string) {
     }
   };
   await restore(false);
+}
+
+// ---------------------------------------------------------------------------
+// Exact branch (OpenIDEA only)
+
+/** Copy Exact Branch: `branch` since its fork point (or its entire history), merges and commit ids included. */
+export async function copyBranchBundle(branch: string, full: boolean) {
+  try {
+    const { commits, base } = await withHeld(async (keep) => {
+      const over = holdOver(HOLD_LOG_OVER);
+      const bundle = await keep(call(commands.clipCopyBranchBundle(currentRepoPath(), branch, full, over)));
+      await writeClip([bundle]);
+      return bundle;
+    });
+    const short = base?.slice(0, 8);
+    notifications().notify({
+      group: "clipcode",
+      level: "info",
+      title: short
+        ? tx`Copied ${commits} commits from ${branch}. Restoring needs commit ${short} on the other side.`
+        : tx`Copied ${commits} commits from ${branch}, self-contained: restores into any repository.`,
+      body: tx("Only OpenIDEA can paste it. Git LFS files and the contents of submodules are not included."),
+    });
+  } catch (e) {
+    notifications().notify({
+      group: "clipcode",
+      level: "warning",
+      title: "Nothing copied",
+      body: String(e),
+      actions: full ? undefined : [{ label: "Copy Entire History", run: () => void copyBranchBundle(branch, true) }],
+    });
+  }
+}
+
+/** Paste Exact Branch: the same commits as a new branch; the current one and the files stay as they are. */
+async function pasteBranchBundle(text: string, copiedFrom: string) {
+  const repo = currentRepoPath();
+  const name = (
+    await promptText({
+      title: "Paste Exact Branch",
+      label: "New branch name",
+      initial: copiedFrom,
+      okLabel: "Restore",
+    })
+  )?.value.trim();
+  if (!name) return;
+  try {
+    const { branch, commits, switched } = await call(commands.clipPasteBranchBundle(repo, text, name));
+    notifications().notify({
+      group: "clipcode",
+      level: "info",
+      title: tx`Restored ${commits} commits as the branch ${branch}.`,
+      actions: switched
+        ? undefined
+        : [{ label: "Checkout", run: () => void checkoutBranch({ name: branch, remote: false }, repo) }],
+    });
+    void refreshNow();
+  } catch (e) {
+    if (reportLostAnswer(e, true)) return;
+    notifications().notify({ group: "clipcode", level: "error", title: "Paste Exact Branch failed", body: String(e) });
+  }
 }
 
 // ---------------------------------------------------------------------------

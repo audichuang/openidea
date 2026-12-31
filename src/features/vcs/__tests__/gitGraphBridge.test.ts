@@ -469,6 +469,8 @@ describe("git graph bridge", () => {
     const off = registerActions([
       { id: "clip.copyBranchSeries", title: "ClipCode: Copy Branch Commits", run: () => {} },
       { id: "clip.copyBranchSeriesFull", title: "ClipCode: Copy Branch Commits (Entire History)", run: () => {} },
+      { id: "clip.copyBranchBundle", title: "ClipCode: Copy Exact Branch", run: () => {} },
+      { id: "clip.copyBranchBundleFull", title: "ClipCode: Copy Exact Branch (Entire History)", run: () => {} },
     ]);
     const items = await bridge().branchMenu(branch("feature"), REPO);
     const text = labels(items);
