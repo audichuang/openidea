@@ -62,6 +62,15 @@ it("restores a copied branch under the name asked for and offers to check it out
   expect(checkoutBranch).toHaveBeenCalledWith({ name: "feature/y", remote: false }, "/r");
 });
 
+it("knows a copied branch whose name has a wide space", async () => {
+  render(<VcsDialogHost />);
+  const pasted = pasteClip({ dest: "/r", repo: "/r" }, null, Promise.resolve(text.replace("feature/x", "a\u3000b")));
+  expect((await screen.findByRole<HTMLInputElement>("textbox")).value).toBe("a\u3000b");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await pasted;
+  expect(call).not.toHaveBeenCalled();
+});
+
 it("says why a copied branch was not restored", async () => {
   call.mockRejectedValueOnce(new Error("A branch named 'main' already exists"));
   await paste("main");

@@ -453,7 +453,7 @@ export const pasteTarget = (): PasteTarget => ({
 export const isBranchSeries = (text: string) => /^From [0-9a-f]{40,64} Mon Sep 17 00:00:00 2001\r?(\n|$)/.test(text);
 
 /** The first line of a branch copied exactly; the branch's name is its last part. */
-const BRANCH_BUNDLE = /^OpenIDEA branch bundle v1 \d+ [0-9a-f]{64} (\S+)\r?(\n|$)/;
+const BRANCH_BUNDLE = /^OpenIDEA branch bundle v1 \d+ [0-9a-f]{64} ([^\r\n]+)\r?(\n|$)/;
 
 /** The folder a paste starts in, relative to the destination root, and the remaps that put it there. */
 interface PasteStart {

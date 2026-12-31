@@ -171,3 +171,72 @@ fn what_cannot_be_restored_is_not_copied() {
     let e = copy_branch_bundle(&tmp.path().join("shallow"), "topic", true).unwrap_err().message;
     assert!(e.contains("shallow"), "{e}");
 }
+
+#[test]
+fn a_shallow_clone_that_would_lack_commits_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, _) = source(tmp.path());
+    let full = copy_branch_bundle(&from, "topic", true).unwrap().text;
+    let since = copy_branch_bundle(&from, "topic", false).unwrap().text;
+    let url = format!("file://{}", from.to_str().unwrap().replace('\\', "/"));
+    // Git skips the whole bundle when it already has the last commit, without the ones before it.
+    git(tmp.path(), &["clone", "-q", "--depth=1", "--no-single-branch", "--branch=topic", &url, "tip"]);
+    let tip = tmp.path().join("tip");
+    let before = state(&tip);
+    for text in [&full, &since] {
+        let e = paste_branch_bundle(&tip, text, "restored").unwrap_err().message;
+        assert!(e.contains("shallow"), "{e}");
+    }
+    assert_eq!(state(&tip), before);
+    // The missing part is before what is restored.
+    git(&from, &["checkout", "-q", "main"]);
+    commit(&from, "later.txt", b"later\n", "later");
+    git(&from, &["checkout", "-q", "-b", "next"]);
+    commit(&from, "next.txt", b"next\n", "next");
+    git(tmp.path(), &["clone", "-q", "--depth=1", "--branch=main", &url, "base"]);
+    let next = copy_branch_bundle(&from, "next", false).unwrap().text;
+    assert_eq!(paste_branch_bundle(&tmp.path().join("base"), &next, "restored").unwrap().commits, 1);
+}
+
+#[test]
+fn an_unborn_branch_beside_others_is_not_left() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = source(tmp.path());
+    let text = copy_branch_bundle(&from, "topic", false).unwrap().text;
+    git(&to, &["checkout", "-q", "--orphan", "fresh"]);
+    git(&to, &["rm", "-rfq", "."]);
+    fs::write(to.join("staged.txt"), "staged\n").unwrap();
+    git(&to, &["add", "staged.txt"]);
+    let before = state(&to);
+    assert!(paste_branch_bundle(&to, &text, "fresh").unwrap_err().message.contains("already exists"));
+    assert!(!paste_branch_bundle(&to, &text, "restored").unwrap().switched);
+    git(&to, &["branch", "-D", "restored"]);
+    assert_eq!(state(&to), before);
+}
+
+#[test]
+fn a_name_that_differs_only_in_case_is_taken_where_files_ignore_case() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = source(tmp.path());
+    let text = copy_branch_bundle(&from, "topic", false).unwrap().text;
+    git(&to, &["config", "core.ignoreCase", "true"]);
+    git(&to, &["pack-refs", "--all"]);
+    let before = state(&to);
+    assert!(paste_branch_bundle(&to, &text, "Main").unwrap_err().message.contains("already exists"));
+    assert_eq!(state(&to), before);
+}
+
+#[test]
+fn replaced_commits_and_a_bundle_uri_change_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = source(tmp.path());
+    git(&from, &["bundle", "create", "-q", "../other.bundle", "side"]);
+    git(&to, &["config", "fetch.bundleURI", tmp.path().join("other.bundle").to_str().unwrap()]);
+    git(&from, &["replace", "--graft", "topic"]);
+    let copied = copy_branch_bundle(&from, "topic", true).unwrap();
+    assert_eq!(copied.commits, 9);
+    let refs = git(&to, &["for-each-ref"]);
+    assert_eq!(paste_branch_bundle(&to, &copied.text, "restored").unwrap().commits, 9);
+    git(&to, &["branch", "-D", "restored"]);
+    assert_eq!(git(&to, &["for-each-ref"]), refs);
+}

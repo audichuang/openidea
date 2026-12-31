@@ -1,6 +1,7 @@
 //! A branch with its commits exactly as they are (merges, commit ids, committers, modes and links), as a Git
 //! bundle in Base64. Only OpenIDEA reads this text; `branch_series` writes what other tools read.
 
+use std::collections::HashSet;
 use std::fs;
 
 use crate::branch_series::{
@@ -35,18 +36,10 @@ pub fn copy(git: &Git, branch: &str, full: bool) -> Result<Copied, String> {
     let name = branch.strip_prefix("refs/heads/").unwrap_or(branch);
     let branch = format!("refs/heads/{name}");
     let (tip, base) = tip_and_fork(git, &branch, None, full).map_err(|e| e.replace(&branch, name))?;
+    count(git, name, &tip, base.as_slice())?;
+
     let not_base = base.as_ref().map(|id| format!("^{id}"));
-
-    let mut list = vec!["rev-list", &tip];
-    list.extend(not_base.as_deref());
-    let commits = out(git, &list)?;
-    // A shallow clone lacks the parents of the commits at its edge, and the other side could not restore them.
-    let edge = fs::read_to_string(git_dirs(git)?.1.join("shallow")).unwrap_or_default();
-    if commits.lines().any(|id| edge.lines().any(|e| e == id)) {
-        return Err(format!("This clone lacks a part of the history of {name}{SHALLOW}"));
-    }
-
-    let mut create = vec!["bundle", "create", "--quiet", "-", &branch];
+    let mut create = vec!["--no-replace-objects", "bundle", "create", "--quiet", "-", &branch];
     create.extend(not_base.as_deref());
     let mut cmd = git.command();
     cmd.args(&create);
@@ -58,13 +51,42 @@ pub fn copy(git: &Git, branch: &str, full: bool) -> Result<Copied, String> {
         }
         Err(e) => return Err(message(e)),
     };
+    // Git read the branch again, and it may have moved.
+    let head = Head::parse(&bundle).ok_or("unexpected git output: a bundle without a branch")?;
+    let commits = count(git, name, &head.tip, base.as_slice())?;
     let text = format!(
         "{MARK}{} {} {name}\n{}\n",
         bundle.len(),
         nontext::sha256_hex(&bundle),
         nontext::encode_wrapped(&bundle)
     );
-    Ok(Copied { text, commits: commits.lines().count() as u32, base })
+    Ok(Copied { text, commits, base })
+}
+
+/// How many commits `tip` has that `not` do not. An error when a shallow clone lacks some of them.
+fn count(git: &Git, name: &str, tip: &str, not: &[String]) -> Result<u32, String> {
+    let not: Vec<String> = not.iter().map(|id| format!("^{id}")).collect();
+    let mut list = vec!["--no-replace-objects", "rev-list", tip];
+    list.extend(not.iter().map(String::as_str));
+    let commits = out(git, &list)?;
+    // Its edge: the commits whose parents it lacks.
+    let edge = fs::read_to_string(git_dirs(git)?.1.join("shallow")).unwrap_or_default();
+    let edge: HashSet<&str> = edge.lines().collect();
+    if commits.lines().any(|id| edge.contains(id)) {
+        return Err(format!("This clone lacks a part of the history of {name}{SHALLOW}"));
+    }
+    Ok(commits.lines().count() as u32)
+}
+
+/// Whether the branch `name` exists, or creating it would change another one or the user's own unborn one.
+fn taken(git: &Git, name: &str) -> Result<bool, String> {
+    let branch = format!("refs/heads/{name}");
+    // On such a disk `Main` would be the file that Git reads for a packed `main`.
+    let ignore_case = out(git, &["config", "--type=bool", "core.ignoreCase"]).is_ok_and(|v| v == "true");
+    let fold = |s: &str| if ignore_case { s.to_lowercase() } else { s.to_string() };
+    let refs = out(git, &["for-each-ref", "--format=%(refname)", "refs/heads"])?;
+    let current = out(git, &["symbolic-ref", "--quiet", "HEAD"]).unwrap_or_default();
+    Ok(refs.lines().chain((!refs.is_empty()).then_some(current.as_str())).any(|r| fold(r) == fold(&branch)))
 }
 
 /// Whether `text` is a copied branch.
@@ -127,7 +149,7 @@ pub fn restore(git: &Git, text: &str, name: &str) -> Result<Restored, String> {
     let head = Head::parse(&bundle).ok_or("The clipboard holds no copied branch")?;
     let branch = format!("refs/heads/{name}");
     out(git, &["check-ref-format", "--branch", name])?;
-    if out(git, &["rev-parse", "--verify", "--quiet", &branch]).is_ok() {
+    if taken(git, name)? {
         return Err(format!("A branch named '{name}' already exists"));
     }
     for id in &head.needs {
@@ -138,7 +160,9 @@ pub fn restore(git: &Git, text: &str, name: &str) -> Result<Restored, String> {
             ));
         }
     }
-    let unborn = out(git, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err();
+    // An orphan branch beside others has no commit either, but there the user is at work.
+    let unborn = out(git, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err()
+        && out(git, &["for-each-ref", "--count=1", "refs/heads"])?.is_empty();
     let git_dir = git_dirs(git)?.0;
     if unborn {
         ready(git, &git_dir)?;
@@ -157,6 +181,8 @@ pub fn restore(git: &Git, text: &str, name: &str) -> Result<Restored, String> {
         "maintenance.auto=false",
         "-c",
         "protocol.file.allow=always",
+        "-c",
+        "fetch.bundleURI=",
         "fetch",
         "--quiet",
         "--no-tags",
@@ -168,10 +194,8 @@ pub fn restore(git: &Git, text: &str, name: &str) -> Result<Restored, String> {
     ];
     run(git, &fetch, None).map_err(|e| format!("Nothing was restored: {}", message(e)))?;
 
-    let mut count = vec!["rev-list".to_string(), "--count".to_string(), head.tip.clone()];
-    count.extend(head.needs.iter().map(|id| format!("^{id}")));
-    let count: Vec<&str> = count.iter().map(String::as_str).collect();
-    let commits = out(git, &count)?.parse().map_err(|_| "unexpected git output: no commit count")?;
+    // Git skips the bundle when it has the last commit, which in a shallow clone can be there without the others.
+    let commits = count(git, name, &head.tip, &head.needs).map_err(|e| format!("Nothing was restored: {e}"))?;
     if unborn {
         ready(git, &git_dir)?;
         switch(git, name, &head.tip)?;
