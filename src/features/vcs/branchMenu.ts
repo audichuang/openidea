@@ -325,6 +325,8 @@ export function branchMenu(
         { kind: "separator" },
         { kind: "action", action: "clip.copyBranchSeries", arg: { branch: b.name } },
         { kind: "action", action: "clip.copyBranchSeriesFull", arg: { branch: b.name } },
+        { kind: "action", action: "clip.copyBranchBundle", arg: { branch: b.name } },
+        { kind: "action", action: "clip.copyBranchBundleFull", arg: { branch: b.name } },
       ];
   if (b.current) {
     return [

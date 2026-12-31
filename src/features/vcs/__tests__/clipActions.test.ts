@@ -81,6 +81,8 @@ it("keeps file actions available when Git is disabled, even with a repository st
       "clip.copyCommitsLog",
       "clip.copyBranchSeries",
       "clip.copyBranchSeriesFull",
+      "clip.copyBranchBundle",
+      "clip.copyBranchBundleFull",
     ]) {
       expect(isActionEnabled(getAction(id)!, ctx), id).toBe(false);
     }

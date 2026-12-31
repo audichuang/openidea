@@ -11,6 +11,7 @@ import { useVcs } from "./store";
 const clip = () => import("./clip");
 const copyClip = lazyFunction(clip, "copyClip");
 const copyCommitsLog = lazyFunction(clip, "copyCommitsLog");
+const copyBranchBundle = lazyFunction(clip, "copyBranchBundle");
 const copyBranchSeries = lazyFunction(clip, "copyBranchSeries");
 const ignorePaths = lazyFunction(clip, "ignorePaths");
 const pasteClip = lazyFunction(clip, "pasteClip");
@@ -147,6 +148,18 @@ export function registerClipActions(): () => void {
         if (branch) void copyBranchSeries(branch, true);
       },
     },
+    ...[false, true].map((full): Action => ({
+      id: full ? "clip.copyBranchBundleFull" : "clip.copyBranchBundle",
+      title: full ? "ClipCode: Copy Exact Branch (Entire History)" : "ClipCode: Copy Exact Branch",
+      category: "Git",
+      icon: "copy",
+      description: "Copy a branch with its merges and commit ids unchanged, for another OpenIDEA",
+      when: VCS,
+      run: ({ arg }) => {
+        const branch = (arg as { branch?: string } | undefined)?.branch ?? useVcs.getState().branch?.head;
+        if (branch) void copyBranchBundle(branch, full);
+      },
+    })),
     {
       id: "clip.copyOpenTabs",
       title: "ClipCode: Copy All Open Tabs",

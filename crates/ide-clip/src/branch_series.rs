@@ -113,7 +113,7 @@ const IN_PROGRESS: [(&str, &str); 7] = [
 ];
 
 /// What Git said, without its advice: that names commands for a state the user is not in.
-fn message(e: GitError) -> String {
+pub(crate) fn message(e: GitError) -> String {
     match &e {
         GitError::Failed { stderr, .. } => {
             let said: Vec<&str> = stderr.lines().filter(|l| !l.starts_with("hint:")).collect();
@@ -124,18 +124,18 @@ fn message(e: GitError) -> String {
 }
 
 /// Applying a long series can take minutes, and a killed checkout would leave half of its files.
-fn options() -> RunOptions {
+pub(crate) fn options() -> RunOptions {
     RunOptions { timeout: Duration::from_secs(3600), max_stdout: usize::MAX, ..RunOptions::default() }
 }
 
-fn run(git: &Git, args: &[&str], input: Option<&[u8]>) -> Result<RunOutput, GitError> {
+pub(crate) fn run(git: &Git, args: &[&str], input: Option<&[u8]>) -> Result<RunOutput, GitError> {
     let mut cmd = git.command();
     // Set when a Git hook or alias started the application: it names another repository's index.
     cmd.args(args).env_remove("GIT_INDEX_FILE");
     git.exec(cmd, args[0], input, &options())
 }
 
-fn out(git: &Git, args: &[&str]) -> Result<String, String> {
+pub(crate) fn out(git: &Git, args: &[&str]) -> Result<String, String> {
     let out = run(git, args, None).map_err(message)?;
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
@@ -317,7 +317,7 @@ fn branches(git: &Git, branch: &str) -> Result<HashMap<String, String>, String> 
     Ok(found.map(|(name, id)| (name.to_string(), id.to_string())).collect())
 }
 
-const SHALLOW: &str = "; this clone is shallow, so fetch more history first (git fetch --unshallow)";
+pub(crate) const SHALLOW: &str = "; this clone is shallow, so fetch more history first (git fetch --unshallow)";
 
 fn fork_point(git: &Git, branch: &str, tip: &str, base: &str, base_tip: &str) -> Result<String, String> {
     match run(git, &["merge-base", base_tip, tip], None) {
@@ -331,10 +331,14 @@ fn fork_point(git: &Git, branch: &str, tip: &str, base: &str, base_tip: &str) ->
     }
 }
 
-/// The commits of `branch` since it left `base` (default: main / master / develop / dev / trunk), or its entire
-/// history (`full`).
-pub fn copy(git: &Git, branch: &str, base: Option<&str>, full: bool) -> Result<Copied, String> {
-    let on_repo = |args: &[&str], input: Option<&[u8]>| Ok(run(git, args, input).map_err(message)?.stdout);
+/// The commit of `branch`, and the one where it left `base` (default: main / master / develop / dev / trunk);
+/// none for its entire history (`full`).
+pub(crate) fn tip_and_fork(
+    git: &Git,
+    branch: &str,
+    base: Option<&str>,
+    full: bool,
+) -> Result<(String, Option<String>), String> {
     // One process for the usual case.
     let known = branches(git, branch)?;
     let tip = |name: &str| {
@@ -344,20 +348,25 @@ pub fn copy(git: &Git, branch: &str, base: Option<&str>, full: bool) -> Result<C
     let branch_name = branch.strip_prefix("refs/heads/").unwrap_or(branch);
     let default_base = || DEFAULT_BASES.into_iter().find(|&b| b != branch_name && known.contains_key(b));
     let (tip, tip_of) = (tip(branch)?, tip);
-    let mut start = None;
-    let mut range = vec![tip.clone()];
-    if !full {
-        let base = base
-            .or_else(default_base)
-            .ok_or("No main, master, develop, dev or trunk branch to copy the commits since")?;
-        let base_tip = tip_of(base)?;
-        let fork = fork_point(git, branch, &tip, base, &base_tip)?;
-        if fork == tip {
-            return Err(format!("{branch} has no commits that {base} does not have (already merged)"));
-        }
-        range.push(format!("^{fork}"));
-        start = Some(fork);
+    if full {
+        return Ok((tip, None));
     }
+    let base =
+        base.or_else(default_base).ok_or("No main, master, develop, dev or trunk branch to copy the commits since")?;
+    let base_tip = tip_of(base)?;
+    let fork = fork_point(git, branch, &tip, base, &base_tip)?;
+    if fork == tip {
+        return Err(format!("{branch} has no commits that {base} does not have (already merged)"));
+    }
+    Ok((tip, Some(fork)))
+}
+
+/// The commits of `branch` since it left `base` (default: main / master / develop / dev / trunk), or its entire
+/// history (`full`).
+pub fn copy(git: &Git, branch: &str, base: Option<&str>, full: bool) -> Result<Copied, String> {
+    let on_repo = |args: &[&str], input: Option<&[u8]>| Ok(run(git, args, input).map_err(message)?.stdout);
+    let (tip, mut start) = tip_and_fork(git, branch, base, full)?;
+    let range: Vec<String> = std::iter::once(tip.clone()).chain(start.iter().map(|fork| format!("^{fork}"))).collect();
     let range: Vec<&str> = range.iter().map(String::as_str).chain(full.then_some("--root")).collect();
     let revs = &range[..range.len() - usize::from(full)];
 
@@ -613,10 +622,10 @@ fn without_trailer(mail: &str) -> &str {
 
 /// A Git folder and a working folder of its own on the repository's objects, where a series is applied out
 /// of the user's sight. Not `git worktree add`: that would list it in the repository, also after a crash.
-struct Scratch {
+pub(crate) struct Scratch {
     // Before `dir`: Windows cannot delete a folder holding an open file.
     _lock: File,
-    dir: tempfile::TempDir,
+    pub(crate) dir: tempfile::TempDir,
     /// The repository's own `-c` settings: those it includes for its folder do not reach the scratch folder.
     config: Vec<String>,
     /// The repository's objects, when new ones must stay in the scratch folder.
@@ -624,7 +633,7 @@ struct Scratch {
 }
 
 impl Scratch {
-    fn create_in(folder: &Path) -> std::io::Result<Self> {
+    pub(crate) fn create_in(folder: &Path) -> std::io::Result<Self> {
         let dir = tempfile::Builder::new().prefix(SCRATCH_PREFIX).tempdir_in(folder)?;
         let lock = File::create(dir.path().join("lock"))?;
         lock.lock()?;
@@ -848,7 +857,7 @@ fn replay(
 }
 
 /// The Git folder of the worktree, and the one all worktrees share.
-fn git_dirs(git: &Git) -> Result<(PathBuf, PathBuf), String> {
+pub(crate) fn git_dirs(git: &Git) -> Result<(PathBuf, PathBuf), String> {
     let dirs = run(git, &["rev-parse", "--git-dir", "--git-common-dir"], None).map_err(message)?.stdout;
     let mut dirs = dirs
         .split(|&b| b == b'\n')
@@ -857,7 +866,7 @@ fn git_dirs(git: &Git) -> Result<(PathBuf, PathBuf), String> {
 }
 
 /// Whether a branch can be switched to without cancelling an operation or carrying changes along.
-fn ready(git: &Git, git_dir: &Path) -> Result<(), String> {
+pub(crate) fn ready(git: &Git, git_dir: &Path) -> Result<(), String> {
     if let Some((_, what)) = IN_PROGRESS.iter().find(|(f, _)| git_dir.join(f).exists()) {
         return Err(format!("Finish or abort the {what} in progress before restoring branch commits"));
     }
@@ -929,7 +938,7 @@ fn on_disk(git: &Git, t: &Touched) -> Option<PathBuf> {
 }
 
 /// Creates the branch `name` at `tip` and switches to it, or changes nothing.
-fn switch(git: &Git, name: &str, tip: &str) -> Result<(), String> {
+pub(crate) fn switch(git: &Git, name: &str, tip: &str) -> Result<(), String> {
     let branch = format!("refs/heads/{name}");
     // A name below or above another branch's fails only after a switch wrote the files, so try it first.
     let ask = format!("start\ncreate {branch} {tip}\nprepare\nabort\n");

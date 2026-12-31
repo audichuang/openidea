@@ -750,6 +750,8 @@ export const commands = {
 	 *  `Exclude` still reports the non-text files found, for the dialog that asks before `Include`.
 	 */
 	clipCopy: (request: RequestId, source: ClipCopySource, nonText: ClipNonTextMode, holdOver: number | null) => typedError<ClipCopyResult, IdeError>(__TAURI_INVOKE("clip_copy", { request, source, nonText, holdOver })),
+	/**  Copy Exact Branch: `branch` since its fork point (or `full` history) as a Git bundle in Base64. */
+	clipCopyBranchBundle: (repo: string, branch: string, full: boolean, holdOver: number | null) => typedError<ClipBranchBundle, IdeError>(__TAURI_INVOKE("clip_copy_branch_bundle", { repo, branch, full, holdOver })),
 	/**  ClipCode for VS Code's Copy Branch Commits: `branch` since its fork point (or `full` history) as an mbox. */
 	clipCopyBranchSeries: (repo: string, branch: string, base: string | null, full: boolean, holdOver: number | null) => typedError<ClipBranchSeries, IdeError>(__TAURI_INVOKE("clip_copy_branch_series", { repo, branch, base, full, holdOver })),
 	/**  Copy Log and Diff: `revs` (in the order to print) as `git show` text. */
@@ -764,6 +766,8 @@ export const commands = {
 	clipCopyScanCommits: (request: RequestId, source: ClipCopySource) => typedError<ClipScanNode, IdeError>(__TAURI_INVOKE("clip_copy_scan_commits", { request, source })),
 	/**  Writes the preview `apply.id` as confirmed. */
 	clipPasteApply: (apply: ClipPasteApply) => typedError<ClipPasteResult, IdeError>(__TAURI_INVOKE("clip_paste_apply", { apply })),
+	/**  Paste Exact Branch: restores a copied Git bundle as the new branch `name`. */
+	clipPasteBranchBundle: (repo: string, text: string, name: string) => typedError<ClipBranchBundleRestore, IdeError>(__TAURI_INVOKE("clip_paste_branch_bundle", { repo, text, name })),
 	/**  Paste Branch Commits: restores an mbox as the new branch `name` (`git am --3way`). */
 	clipPasteBranchSeries: (repo: string, text: string, name: string, onHead: boolean) => typedError<ClipBranchRestore, IdeError>(__TAURI_INVOKE("clip_paste_branch_series", { repo, text, name, onHead })),
 	/**  The dialog of the preview `id` closed without applying it: its files are no longer held in memory. */
@@ -9230,6 +9234,24 @@ export type ClearCachesResult = {
 export type CliInstallation = {
 	path: IpcPath,
 	pathDirectory: IpcPath | null,
+};
+
+/**  A branch with its commits exactly as they are, for another OpenIDEA. */
+export type ClipBranchBundle = {
+	/**  Empty when `held`. */
+	text: string,
+	/**  See [`ClipText::held`]. */
+	held: number | null,
+	commits: number,
+	/**  The commit the other repository must have; `None`: the entire history. */
+	base: string | null,
+};
+
+export type ClipBranchBundleRestore = {
+	branch: string,
+	commits: number,
+	/**  The branch is checked out: the repository had no commit yet. */
+	switched: boolean,
 };
 
 export type ClipBranchRestore = {
