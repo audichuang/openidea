@@ -20,6 +20,7 @@ import {
   isTauri,
   type TerminalAttach,
   type TerminalId,
+  type TerminalScreen,
   type TerminalSessionInfo,
 } from "@/platform/ipc";
 import type { TerminalSuggestion } from "@/bindings";
@@ -34,6 +35,8 @@ import {
 import { OutputActivity } from "./activity";
 import { fitScheduler, settledResize } from "./fit";
 import { OutputGate, type TerminalMaxFps } from "./outputGate";
+import { drawScreen } from "./screen";
+import { setContext } from "@/platform/context";
 import { osc7Directory } from "./osc7";
 import { watchWindowsPty, windowsPtyOptions, withoutConsoleBlack } from "./windowsPty";
 import { installTerminalDrop } from "./drop";
@@ -85,6 +88,7 @@ import {
   MIN_CONTRAST_RATIO,
 } from "./theme";
 import { wheelZoomStep } from "@/platform/wheelZoom";
+import { actedWhileWaking, wokenTerminalOpened } from "@/platform/wokenTab";
 import { createXterm } from "./xterm";
 
 export const ACTIVE_SEARCH_DECORATION_CLASS = "xterm-find-active-result-decoration";
@@ -185,6 +189,8 @@ export interface SessionOptions {
   attachDesktopPty?: boolean;
   /** Do not spawn a fresh shell if `attachTerminalId` is no longer running (CLI editor tabs). */
   onlyAttach?: boolean;
+  /** What `attachTerminalId` showed when its tab hibernated, to be drawn again first. */
+  screen?: TerminalScreen;
 }
 
 /** Mouse-tracking DEC private modes (X10, normal, button, any-event, encodings). */
@@ -353,6 +359,17 @@ export interface TerminalFontZoomState {
   offset: number;
 }
 
+/**
+ * Sessions whose screen only this page has, wherever they are shown: those of a hibernated tab until they are
+ * drawn again, and for good when their shell ended meanwhile.
+ */
+const onlyHere = new Set<TerminalSession>();
+function noteOnlyHere(session: TerminalSession, only: boolean) {
+  if (only) onlyHere.add(session);
+  else onlyHere.delete(session);
+  setContext("endedTerminal", onlyHere.size > 0);
+}
+
 let activeTerminalZoomIndicator: { session: TerminalSession; dismiss: () => void } | null = null;
 
 export class TerminalSession {
@@ -381,6 +398,10 @@ export class TerminalSession {
   get desktopPty() {
     return this.opts.command?.desktopPty === true || this.opts.attachDesktopPty === true;
   }
+  /** The PTY is reached in this process, not through the window's host. */
+  private get local() {
+    return this.desktopPty || this.here;
+  }
   /** The tab stays when the program ends (`command.keepOpen`). */
   get keepOpen() {
     return this.opts.command?.keepOpen === true;
@@ -403,6 +424,14 @@ export class TerminalSession {
   private readonly ptyResize = settledResize((cols, rows) => this.resizePty(cols, rows));
   /** Keystrokes typed while the PTY is still starting; sent as soon as it exists. */
   private pendingInput = "";
+  /** A hibernated terminal is not drawn again yet: it has no field to type in, and nothing goes to its shell. */
+  private restoring = false;
+  /** What its shell printed since it was attached, until the output from before is drawn. */
+  private early: string[] | null = null;
+  /** Clipboard reads whose text is still to be pasted. */
+  private clipboardReads = 0;
+  /** A shell of a hibernated tab: it runs in this process, whatever host the window's commands go to since. */
+  private here = false;
   /**
    * Input typed while a write is in flight, sent as one write when it settles: concurrent
    * writes have no order (the web server runs each request as its own task), so a fast burst
@@ -411,6 +440,10 @@ export class TerminalSession {
   private queuedWrite: { pty: TerminalId; data: string } | null = null;
   private writing = false;
   private outputTail = "";
+  /** How many chunks the PTY sent this page: the backend compares them with its own count. */
+  private received = 0;
+  /** Resolves `redraw` when the session goes away first. */
+  private redrawn: (() => void) | null = null;
   private readonly outputGate = new OutputGate({
     maxFps: () => workflowSettings().terminal.maxFps as TerminalMaxFps,
     hidden: () => typeof document !== "undefined" && document.hidden,
@@ -490,6 +523,8 @@ export class TerminalSession {
       theme: readTerminalTheme(),
       linkHandler: LINK_HANDLER,
     });
+    this.restoring = !!opts.screen;
+    if (opts.screen) noteOnlyHere(this, true);
     this.term.loadAddon(this.fit);
     this.term.loadAddon(this.searchAddon);
     // Inline images (Sixel, iTerm2 and Kitty graphics), as fastfetch, chafa or imgcat print them.
@@ -654,7 +689,9 @@ export class TerminalSession {
           () => !!this.clipboardTarget() && this.host.isConnected,
         ),
       },
-      { dispose: installTerminalPaste(this.host, (text) => this.paste(text), this.clipboardTarget) },
+      {
+        dispose: installTerminalPaste(this.host, (text) => this.paste(text), this.clipboardTarget),
+      },
       { dispose: installTerminalDrop(this.host, (text) => this.paste(text), this.clipboardTarget) },
     );
     this.host.addEventListener("mousedown", this.onMiddleClick);
@@ -677,6 +714,11 @@ export class TerminalSession {
     void this.pasteClipboard();
   };
 
+  private readsClipboard = (read: Promise<unknown>) => {
+    this.clipboardReads++;
+    void read.finally(() => this.clipboardReads--);
+  };
+
   private clipboardTarget = () => {
     const remote = commandSession();
     const id = this.ptyId;
@@ -684,10 +726,11 @@ export class TerminalSession {
     const generation = this.generation;
     return {
       id,
-      desktopPty: this.desktopPty,
-      supported: this.desktopPty || !remote || remote.commands.includes("term_store_image"),
+      desktopPty: this.local,
+      supported: this.local || !remote || remote.commands.includes("term_store_image"),
       remote: !!remote,
       shell: this.snapshot.title,
+      reading: this.readsClipboard,
       current: () =>
         !this.disposed && this.ptyId === id && this.generation === generation && commandSession() === remote,
     };
@@ -695,7 +738,9 @@ export class TerminalSession {
 
   pasteClipboard() {
     if (this.clipboardTarget()) this.focus();
-    return pasteTerminalClipboard((text) => this.paste(text), this.clipboardTarget);
+    const pasted = pasteTerminalClipboard((text) => this.paste(text), this.clipboardTarget);
+    this.readsClipboard(pasted);
+    return pasted;
   }
   pasteFromHistory() {
     const target = this.clipboardTarget();
@@ -889,7 +934,7 @@ export class TerminalSession {
    * take keys for the rest of the session.
    */
   private openIfReady() {
-    if (this.opened || this.disposed) return;
+    if (this.opened || this.disposed || this.restoring) return;
     if (this.host.offsetWidth === 0 || this.host.offsetHeight === 0) return;
     // xterm's DOM renderer: the WebGL one rasterizes glyphs per background, so
     // selected text rendered at a visibly different weight than the rest.
@@ -917,7 +962,8 @@ export class TerminalSession {
     this.disposables.push({ dispose: installImeAnchor({ host: screen, term: this.term }) });
     if (this.pendingFocus) {
       this.pendingFocus = false;
-      if (this.focusStayedHere()) this.focus();
+      if (!actedWhileWaking() && this.focusStayedHere()) this.focus();
+      wokenTerminalOpened();
     }
   }
 
@@ -1006,6 +1052,8 @@ export class TerminalSession {
 
   /** xterm's data event, with one IME commit's repeated emissions collapsed. */
   private fromTerminal(data: string) {
+    // Answers to what a hibernated terminal shows again: the shell that asked has stopped waiting.
+    if (this.restoring) return;
     const text = this.ime.remaining(data);
     if (text && this.ime.accept(text)) {
       this.completion.input(text);
@@ -1057,7 +1105,7 @@ export class TerminalSession {
     if (this.disposed || this.ptyId === null) return;
     if (this.lastSize.cols === cols && this.lastSize.rows === rows) return;
     this.lastSize = { cols, rows };
-    void (this.desktopPty
+    void (this.local
       ? callDesktop("term_resize", { id: this.ptyId, cols, rows }).catch(() => {})
       : commands.termResize(this.ptyId, cols, rows));
   }
@@ -1087,54 +1135,83 @@ export class TerminalSession {
     const rows = Math.max(1, this.term.rows);
     this.lastSize = this.opened ? { cols, rows } : { cols: 0, rows: 0 };
     const channel = new Channel<string>();
+    const { screen } = this.opts;
+    this.early = screen ? [] : null;
+    this.received = 0;
     channel.onmessage = (chunk) => {
-      if (generation === this.generation && !this.disposed) this.writePtyOutput(chunk);
+      if (generation !== this.generation || this.disposed) return;
+      this.received++;
+      if (this.early) this.early.push(chunk);
+      else this.writePtyOutput(chunk);
     };
     const attachId = this.opts.attachTerminalId ?? null;
     if (attachId !== null) {
       this.opts.attachTerminalId = null;
-      try {
-        const attachCols = this.opened ? cols : 0;
-        const attachRows = this.opened ? rows : 0;
-        const attached = this.desktopPty
-          ? await callDesktop<TerminalAttach>("term_attach", {
-              id: attachId,
-              cols: attachCols,
-              rows: attachRows,
-              onOutput: channel,
-            })
-          : await call(commands.termAttach(attachId, attachCols, attachRows, channel));
-        if (this.disposed || generation !== this.generation) {
-          if (this.disposed && !this.opts.command?.onExit) endPty(attachId, this.onDispose, this.desktopPty);
-          return;
-        }
+      // The shell keeps its size until its screen is drawn again.
+      const attachCols = this.opened && !screen ? cols : 0;
+      const attachRows = this.opened && !screen ? rows : 0;
+      this.here = !!screen;
+      const attaching = this.local
+        ? callDesktop<TerminalAttach>("term_attach", {
+            id: attachId,
+            cols: attachCols,
+            rows: attachRows,
+            onOutput: channel,
+          })
+        : call(commands.termAttach(attachId, attachCols, attachRows, channel));
+      // Only a shell that is not there is one to start again: what fails later is no reason.
+      const attached = await attaching.catch(() => null);
+      if (this.disposed || generation !== this.generation) {
+        if (attached && this.disposed && !this.opts.command?.onExit) endPty(attachId, this.onDispose, this.local);
+        return;
+      }
+      if (attached) {
         this.ptyId = attached.session.id;
-        if (attached.buffered) this.writePtyOutput(attached.buffered);
-        this.update({
-          terminalId: attached.session.id,
-          status: "running",
+        const info = {
           title: attached.session.title || "Local",
           cwd: attached.session.cwd || this.snapshot.cwd,
           appTitle: attached.session.appTitle ?? this.snapshot.appTitle,
           // SSH tabs are the desktop PTYs a remote project can reattach.
           ssh: this.opts.attachDesktopPty,
           commandRunning: attached.session.commandRunning,
-        });
+        };
+        if (screen) {
+          // What came first is newer than what the answer says.
+          await this.redraw(screen, attached.buffered, () => this.update(info));
+          if (this.disposed) return;
+          if (attached.exited) await this.exited(attached.code, true);
+          // It may have ended while it was drawn.
+          const ended = this.ptyId === null;
+          if (!ended) {
+            noteOnlyHere(this, false);
+            this.update({ terminalId: attached.session.id, status: "running" });
+          }
+          this.restored();
+          if (ended) return;
+        } else {
+          if (attached.buffered) this.writePtyOutput(attached.buffered);
+          this.update({ terminalId: attached.session.id, status: "running", ...info });
+        }
         if (this.opened && (attachCols === 0 || this.term.cols !== attachCols || this.term.rows !== attachRows)) {
           this.resizePty(Math.max(2, this.term.cols), Math.max(1, this.term.rows));
         }
         this.flushPendingInput();
         return;
-      } catch {
-        if (this.disposed || generation !== this.generation) return;
-        if (this.opts.onlyAttach) {
-          this.update({ terminalId: null, status: "exited", commandRunning: false, progress: null });
-          return;
-        }
+      }
+      if (screen) {
+        await this.redraw(screen, "");
+        if (this.disposed) return;
+        this.term.writeln(`\r\n${RESTART_HINT}`);
+      }
+      if (this.opts.onlyAttach) {
+        this.update({ terminalId: null, status: "exited", commandRunning: false, progress: null });
+        this.restored();
+        return;
       }
     }
     // A fresh shell after a stale attachment or a restart belongs to the project.
     this.opts.attachDesktopPty = false;
+    this.here = false;
     try {
       const t = workflowSettings().terminal;
       const [shellPath, ...shellArgs] = parseShellCommand(t.shellPath, hostOs() === "windows");
@@ -1202,15 +1279,79 @@ export class TerminalSession {
     const custom = this.opts.command;
     if (custom && !custom.shell) return true;
     try {
-      if (this.desktopPty) return await callDesktop<boolean>("term_is_busy", { id: this.ptyId });
+      if (this.local) return await callDesktop<boolean>("term_is_busy", { id: this.ptyId });
       return await call(commands.termIsBusy(this.ptyId));
     } catch {
       return false;
     }
   }
 
-  /** Called when the backend reports the PTY exited. */
-  async exited(code: number | null) {
+  /** Draws a hibernated terminal again, then what it printed since. The shell gets no input or size until then. */
+  private async redraw(screen: TerminalScreen, printed: string, known?: () => void) {
+    if (this.disposed) return;
+    const parsed = () =>
+      new Promise<void>((resolve) => {
+        this.redrawn = resolve;
+        this.term.write("", resolve);
+      });
+    this.term.resize(screen.cols, screen.rows);
+    this.term.write(screen.content);
+    this.writePtyOutput(printed);
+    this.outputGate.flush();
+    await parsed();
+    if (this.disposed) return;
+    known?.();
+    // What came first was printed for the size the shell still has.
+    for (const chunk of this.early ?? []) this.writePtyOutput(chunk);
+    this.early = null;
+    this.outputGate.flush();
+    await parsed();
+    this.redrawn = null;
+  }
+
+  /** The hibernated terminal is ready: it opens, and its shell is told the size the window has by now. */
+  private restored() {
+    this.opts.screen = undefined;
+    this.restoring = false;
+    this.doFit();
+  }
+
+  /** The user did something else while the terminal was not ready: it opens without the focus. */
+  dropPendingFocus() {
+    this.pendingFocus = false;
+  }
+
+  /**
+   * The terminal as the next page of the project draws it, when its tab hibernates. Null when that cannot be
+   * done: it is no shell of the project, input is on its way to it, or the drawing would leave something out.
+   */
+  async drawn(): Promise<TerminalScreen | null> {
+    const { SerializeAddon } = await import("@xterm/addon-serialize");
+    const { received, ptyId } = this;
+    // Output that waits for a redraw is counted, but not drawn yet.
+    if (this.snapshot.status !== "running") return null;
+    this.outputGate.flush();
+    await new Promise<void>((resolve) => this.term.write("", resolve));
+    const custom = this.opts.command;
+    if (this.disposed || ptyId === null || this.ptyId !== ptyId || this.desktopPty) return null;
+    if (custom && (!custom.shell || custom.onExit || custom.keepOpen)) return null;
+    if (this.writing || this.queuedWrite || this.pendingInput || this.ime.hasPendingInput) return null;
+    if (this.clipboardReads) return null;
+    // The shell was told another size than the drawing has.
+    if (this.opened && (this.lastSize.cols !== this.term.cols || this.lastSize.rows !== this.term.rows)) return null;
+    if (this.received !== received || this.outputTail || this.outputGate.buffered) return null;
+    const prompt = this.promptEnd && { x: this.promptEnd.x, line: this.promptEnd.marker.line };
+    const drawing = drawScreen(this.term, SerializeAddon, prompt);
+    if (drawing === null) return null;
+    // What shell integration said at the prompt, for the next page's own handlers.
+    const said = Object.entries(this.shellEnv).map(([name, value]) => `${ENV_MARK}${name}=${value}`);
+    if (this.historySource) said.push(HISTORY_MARK + this.historySource);
+    const content = said.map((mark) => `\x1b]133;${mark}\x07`).join("") + drawing;
+    return { id: ptyId, content, cols: this.term.cols, rows: this.term.rows, chunks: received };
+  }
+
+  /** Called when the backend reports the PTY exited. `unseen`: while its tab hibernated, so the tab stays to show it. */
+  async exited(code: number | null, unseen = false) {
     if (this.disposed) return;
     // Desktop and server exit events share one untagged id space. A sibling may
     // even have been removed from the tab strip before its exit arrives.
@@ -1218,9 +1359,7 @@ export class TerminalSession {
     const remote = useRemote.getState().session;
     if (id !== null && remote?.commands.includes("term_list")) {
       try {
-        const live = this.desktopPty
-          ? await callDesktop<TerminalSessionInfo[]>("term_list", {})
-          : await commands.termList();
+        const live = this.local ? await callDesktop<TerminalSessionInfo[]>("term_list", {}) : await commands.termList();
         if (this.disposed || this.ptyId !== id || live.some((pty) => pty.id === id)) return;
       } catch {
         return;
@@ -1231,14 +1370,20 @@ export class TerminalSession {
     this.pendingInput = "";
     // The process is gone: a non-shell command tab never sees OSC 133's D, so
     // the running marker stops here rather than spinning over the dead tab.
-    this.update({ terminalId: null, status: "exited", exitCode: code, commandRunning: false, progress: null });
+    this.update({
+      terminalId: null,
+      status: "exited",
+      exitCode: code,
+      commandRunning: false,
+      progress: null,
+    });
     // Let output still in flight on the channel land first.
     setTimeout(() => {
       if (this.disposed || this.snapshot.status !== "exited") return;
       const suffix = code !== null && code !== 0 ? ` (exit code ${code})` : "";
       const hint = this.opts.command?.onExit ? "" : `${RESTART_HINT}\r\n`;
       this.term.write(`\r\n\x1b[2m[Process completed${suffix}]\x1b[0m\r\n${hint}`);
-      this.opts.onExit?.(this.key);
+      if (!unseen) this.opts.onExit?.(this.key);
     }, 60);
   }
 
@@ -1247,6 +1392,7 @@ export class TerminalSession {
     if (this.snapshot.status === "running" || this.snapshot.status === "starting") return;
     this.term.write("\r\n");
     this.pendingInput = "";
+    noteOnlyHere(this, false);
     this.update({ status: "idle" });
     void this.start();
   }
@@ -1256,7 +1402,7 @@ export class TerminalSession {
    * event per frame already, and a frame-based batch only made input wait for rendering.
    */
   input(data: string) {
-    if (!data) return;
+    if (!data || this.restoring) return;
     const status = this.snapshot.status;
     if (status === "exited" || status === "error") {
       // Shift+Enter sends Esc+Return.
@@ -1282,7 +1428,7 @@ export class TerminalSession {
       return;
     }
     this.writing = true;
-    void (this.desktopPty ? callDesktop("term_write", { id: pty, data }) : call(commands.termWrite(pty, data)))
+    void (this.local ? callDesktop("term_write", { id: pty, data }) : call(commands.termWrite(pty, data)))
       .catch((error) => {
         notifications().notify({
           // Every further keystroke fails too: replace this terminal's error instead of stacking them.
@@ -1314,7 +1460,7 @@ export class TerminalSession {
   }
 
   paste(text: string) {
-    if (this.disposed) return;
+    if (this.disposed || this.restoring) return;
     pasteIntoTerminal(this.term, text);
   }
 
@@ -1533,6 +1679,8 @@ export class TerminalSession {
   dispose(kill: Dispose = true) {
     if (this.disposed) return;
     this.disposed = true;
+    noteOnlyHere(this, false);
+    this.redrawn?.();
     // Only the server keeps its PTYs when leaving a remote project.
     if (this.desktopPty && !kill) kill = "release";
     this.onDispose = kill;
@@ -1547,7 +1695,7 @@ export class TerminalSession {
     this.host.removeEventListener("mousedown", this.onMiddleClick);
     this.host.removeEventListener("wheel", this.onWheelZoom, { capture: true });
     // A session with an owner (`onExit`) is ended by that owner.
-    if (this.ptyId !== null && !this.opts.command?.onExit) endPty(this.ptyId, kill, this.desktopPty);
+    if (this.ptyId !== null && !this.opts.command?.onExit) endPty(this.ptyId, kill, this.local);
     this.ptyId = null;
     this.emitFontZoom(null);
     this.fontZoomListeners.clear();

@@ -20,7 +20,7 @@ import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow, projectLocation, useRemote } from "@/platform/remote";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { Badge } from "@/ui";
-import { loadTerminalRuntime } from "./loader";
+import { loadTerminalRuntime, runtimeForNewTab } from "./loader";
 import type { SessionSnapshot } from "./session";
 import type { TerminalDropTarget } from "./store";
 
@@ -272,7 +272,7 @@ export async function moveEditorToTerminal(keyOrInput?: string | EditorInput, ta
         : (svc.activeInput?.() ?? null);
   const data = input ? cliData(input) : null;
   if (!input || !data) return;
-  const rt = await loadTerminalRuntime();
+  const rt = await runtimeForNewTab();
   let session = rt.detachCli(input.key);
   if (!session) {
     const root = useProject.getState().project?.root;

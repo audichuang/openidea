@@ -520,6 +520,9 @@ pub fn run() {
                 state.web_server.stop_within(&state.host.runtime, std::time::Duration::from_secs(3));
                 state.host.web.remove_html();
                 state.host.stop_processes_on_exit();
+                if let Some(windows) = app.try_state::<WindowsState>() {
+                    windows.end_parked();
+                }
                 state.host.mcp.stop(&state.host);
                 state.host.clear_workspace_edit_history_on_exit();
                 state.host.shutdown_notebooks_on_exit_with(reason);

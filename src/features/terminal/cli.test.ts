@@ -56,6 +56,7 @@ const toolWindows = vi.hoisted(() => ({ hide: vi.fn(), show: vi.fn() }));
 
 vi.mock("./loader", () => ({
   loadTerminalRuntime: async () => runtime,
+  runtimeForNewTab: async () => runtime,
   terminalRuntime: () => (runtime.loaded ? runtime : null),
 }));
 vi.mock("@/workbench/contributions", async (importOriginal) => ({

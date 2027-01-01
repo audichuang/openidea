@@ -1754,6 +1754,7 @@ async fn connect(
     let _ = window.set_title(&format!("{} [{title_tag}]", project.display_name));
     crate::mobile::remote_connected(window.app_handle(), &connection);
     state.host.close_project(&label);
+    window.state::<crate::windows::WindowsState>().leave_parked(&label, None);
     state.host.mcp_reports.set_remote(&label, std::path::PathBuf::from(&connection.root));
     if let Err(error) = crate::window_groups::ensure_merged_into_existing(window.app_handle(), &label) {
         tracing::warn!(%error, "cannot merge remote project window into existing window");

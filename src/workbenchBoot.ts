@@ -8,6 +8,7 @@ import { loadSettings, useProject } from "./platform/project";
 import { holdSplash } from "./platform/splash";
 import { logStartupAfterFirstPaint, markStartup } from "./platform/startupTiming";
 import { releaseStartupSplash, startupLaunchHandlingWasInstalled, startupSplashHold } from "./platform/startupSplash";
+import { watchForWokenTab } from "./platform/wokenTab";
 import { mountWindowRoot } from "./windowBoot";
 import { activateWorkbench } from "./workbench/activate";
 import { Workbench } from "./workbench/Workbench";
@@ -15,6 +16,7 @@ import { setDeferredFeatures } from "./workbench/mobile/deferredFeatures";
 
 export async function initializeWorkbenchWindow(options: { phone?: boolean } = {}) {
   markStartup("script");
+  if (!options.phone && isTauri()) watchForWokenTab();
   // Queue shortcuts from the moment the window starts until features are in.
   const earlyKeys = options.phone || typeof window === "undefined" ? null : queueEarlyKeys();
   if (isTauri()) {

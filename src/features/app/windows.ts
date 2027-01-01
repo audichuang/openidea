@@ -30,7 +30,8 @@ import { connectRemote, isRemoteWindow, parseRemoteLocation } from "@/platform/r
 import { holdSplash } from "@/platform/splash";
 import { featuresReady } from "@/platform/startupReadiness";
 import { releaseStartupSplash, startupLaunchHandlingInstalled } from "@/platform/startupSplash";
-import { editorService, maybeEditorService, notifications } from "@/workbench/contributions";
+import { endWokenTab, setWokenTab, wokenTerminalDue } from "@/platform/wokenTab";
+import { editorService, maybeEditorService, notifications, toolWindowService } from "@/workbench/contributions";
 import {
   chooseProjectWindow,
   openRemoteProject,
@@ -401,6 +402,8 @@ async function consumePendingLaunch(): Promise<void> {
   // Editor kinds and tool windows register with the deferred features; open the launch once they are in.
   await featuresReady();
   const launch = await commands.windowTakeLaunch().catch(() => null);
+  // Before the project opens: the terminal then shows the tab's shells instead of starting new ones.
+  setWokenTab(launch?.parked, launch?.parkedFocus && !launch.files?.length);
   if (!launch) return;
   try {
     // Session restoration may already be opening this window's project.
@@ -417,7 +420,11 @@ async function consumePendingLaunch(): Promise<void> {
     const pendingFiles = webTab()?.files.splice(0);
     const files = pendingFiles?.length ? pendingFiles : (launch.files ?? []);
     const positions = launch.positions ?? [];
-    if (launch.project && !(await openHere(launch.project))) return;
+    if (launch.project && !(await openHere(launch.project))) {
+      if (launch.parked) endWokenTab();
+      return;
+    }
+    if (launch.parked && wokenTerminalDue()) toolWindowService().show("terminal", true);
     if (launch.diff && launch.diffBeforeFiles) {
       const diff = launch.diff;
       await openCliDiff(diff).catch((e) => openFailed(diff.right, e));

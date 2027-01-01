@@ -56,6 +56,7 @@ import {
   tabTitle,
   topRightGroup,
   useTerminals,
+  isWaking,
   waitForTerminalRestore,
   type GroupLayout,
   type TerminalTab,
@@ -361,10 +362,10 @@ export function TerminalView() {
       // switch while the runtime is loaded restores from the project subscription.
       syncTerminalProject(root, scope);
       if (useTerminals.getState().tabs.length === 0) {
-        if (isRemoteWindow()) {
+        if (isRemoteWindow() || isWaking()) {
           void waitForTerminalRestore().then(() => {
             if (!alive || el.clientHeight <= 0 || useProject.getState().project?.root !== root) return;
-            if (useTerminals.getState().tabs.length === 0) newTab(startDirectory(root));
+            if (useTerminals.getState().tabs.length === 0 && !isWaking()) newTab(startDirectory(root));
             refitSessions();
           });
           return;

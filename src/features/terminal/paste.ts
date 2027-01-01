@@ -13,6 +13,8 @@ export interface TerminalPasteTarget {
   desktopPty?: boolean;
   remote: boolean;
   shell: string;
+  /** Told of a read whose text is pasted later. */
+  reading?: (read: Promise<void>) => void;
   current: () => boolean;
 }
 
@@ -98,7 +100,7 @@ export function installTerminalPaste(host: HTMLElement, paste: (text: string) =>
         event.preventDefault();
         event.stopImmediatePropagation();
         const captured = { ...target, current: () => alive && target.current() };
-        void (async () => {
+        const read = (async () => {
           if (!captured.remote) {
             const paths = filePaths(transfer);
             const text = paths.length
@@ -112,6 +114,7 @@ export function installTerminalPaste(host: HTMLElement, paste: (text: string) =>
           }
           if (media) await pasteMedia(media, captured, paste);
         })().catch((error) => pasteError(error, captured));
+        captured.reading?.(read);
         return;
       }
     }

@@ -247,6 +247,20 @@ pub(crate) fn unique(projects: impl Iterator<Item = Arc<Project>>) -> Vec<Arc<Pr
     out
 }
 
+/// What tells the folder at `path` from another one put there later; `None` when it cannot be read.
+pub fn folder_id(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 fn roots_overlap(a: &std::path::Path, b: &std::path::Path) -> bool {
     a == b || a.starts_with(b) || b.starts_with(a)
 }
@@ -567,6 +581,40 @@ impl Host {
             Ok(p) => p.views.key().to_owned(),
             Err(_) => self.owner_window(window).to_owned(),
         }
+    }
+
+    /// [`ide_terminal::TerminalManager::park`] for the terminals of `project`, which `window` shows. They end with
+    /// one that closes meanwhile.
+    pub fn park_terminals(
+        &self,
+        project: &Project,
+        window: &str,
+        writes: &HashMap<ide_core::TerminalId, u32>,
+        screens: &[ide_terminal::TerminalScreen],
+    ) -> Option<ide_terminal::ParkedTerminals> {
+        let shells = self.terminals.park(&[project.views.key()], window, writes, screens)?;
+        // As in `unpark_terminals`: either `begin_close` finds them, or this does.
+        (!project.closed.is_cancelled()).then_some(shells)
+    }
+
+    /// Files a hibernated tab's shells under the project in `folder`, which `window` shows now. They come back
+    /// when it does not.
+    pub fn unpark_terminals(
+        &self,
+        window: &str,
+        folder: (u64, u64),
+        shells: ide_terminal::ParkedTerminals,
+    ) -> Result<(), ide_terminal::ParkedTerminals> {
+        let Some(project) = self.project(window).ok().filter(|project| project.folder == Some(folder)) else {
+            return Err(shells);
+        };
+        let key = project.views.key();
+        self.terminals.unpark(shells, key, self.owner_window(window), &project.sink);
+        // `begin_close` cancels before it takes the terminals: either it finds them, or this does.
+        if project.closed.is_cancelled() {
+            self.terminals.kill_key(key);
+        }
+        Ok(())
     }
 
     /// Event sink for things `window` starts (debug sessions, runs, terminals): its
@@ -1263,6 +1311,34 @@ mod tests {
         let _host = Host::new(config);
         assert!(tools.join("gopls/.openidea-tool.json").is_file());
         assert!(!tools.join(".previous-gopls").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hibernated_tab_gives_its_terminals_to_its_project_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (root, link, other) = (base.join("project"), base.join("link"), base.join("other"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let parked = || host.terminals.park(&["none"], "main", &HashMap::new(), &[]).unwrap();
+        let (own, others) = (folder_id(&root).unwrap(), folder_id(&other).unwrap());
+        assert!(host.unpark_terminals("main", own, parked()).is_err(), "no project is open");
+        host.open_project("main", &link).unwrap();
+        assert!(host.unpark_terminals("main", others, parked()).is_err());
+        assert!(host.unpark_terminals("main", own, parked()).is_ok(), "the folder moved behind a link");
+        // The project stays that of the folder it was opened in.
+        std::fs::rename(&root, base.join("moved")).unwrap();
+        std::fs::rename(&other, &root).unwrap();
+        assert!(host.unpark_terminals("main", others, parked()).is_err());
+        assert!(host.unpark_terminals("main", own, parked()).is_ok());
+        let project = host.project("main").unwrap();
+        let park = || host.park_terminals(&project, "main", &HashMap::new(), &[]);
+        assert!(park().is_some());
+        host.close_project("main");
+        assert!(park().is_none(), "what was parked as the project closed ends with it");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -474,6 +474,11 @@ pub enum IdeEvent {
     UrlApiConfirmDone {
         id: u64,
     },
+    /// The tab of this window is about to hibernate: its page hands over its terminals with
+    /// `window_group_hibernate_ready`.
+    HibernateAsk {
+        id: u64,
+    },
     /// An external `/api/file` request asks the target project window to confirm opening a file;
     /// answered with `web_file_api_confirm`.
     FileApiConfirm {

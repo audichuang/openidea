@@ -526,6 +526,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::UrlApiProbe { .. }
         | IdeEvent::UrlApiConfirm { .. }
         | IdeEvent::UrlApiConfirmDone { .. }
+        | IdeEvent::HibernateAsk { .. }
         | IdeEvent::Askpass { .. }
         | IdeEvent::AskpassDone { .. } => false,
         IdeEvent::McpRequest { .. }

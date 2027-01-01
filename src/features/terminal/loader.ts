@@ -16,6 +16,12 @@ export function terminalRuntime(): TerminalRuntime | null {
   return loaded;
 }
 
+/** The runtime for opening a tab: a hibernated tab's terminals come back first. */
+export function runtimeForNewTab(): Promise<TerminalRuntime> {
+  if (loaded && !loaded.isWaking()) return loadTerminalRuntime();
+  return loadTerminalRuntime().then((rt) => rt.waitForTerminalRestore().then(() => rt));
+}
+
 export function loadTerminalRuntime(): Promise<TerminalRuntime> {
   return (pending ??= import("./runtime").then((m) => {
     m.syncTerminalProject(useProject.getState().project?.root ?? null);

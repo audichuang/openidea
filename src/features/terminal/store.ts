@@ -6,16 +6,18 @@
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { t } from "@/platform/i18n";
-import { commands, isTauri, type TerminalSessionInfo } from "@/platform/ipc";
+import { call, commands, isTauri, type HibernatedTerminals, type TerminalSessionInfo } from "@/platform/ipc";
+import { commandSession } from "@/platform/hostCommands";
 import { basename } from "@/platform/project";
 import { isRemoteWindow, parseRemoteLocation, projectLocation } from "@/platform/remote";
+import { endWokenTab, takeWokenTab, wokenTabDrawn, wokenTerminalDue, wokenTerminalOpened } from "@/platform/wokenTab";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { maybeEditorService, toolWindowService } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { APP_TITLE_MAX, CLI_KIND, cliData, defaultTabBase, programTitle, trimMiddle } from "./cli";
-import { cliEntryBySessionKey, cliSession, disposeCli, onCliDisposed } from "./cliSessions";
+import { allCliSessions, cliEntryBySessionKey, cliSession, disposeCli, onCliDisposed } from "./cliSessions";
 import { completionAlert, completionPrefs, raiseCompletionNotification, type CompletionInfo } from "./completion";
-import { readStored, writeStored, type StoredTerminals } from "./persist";
+import { decode, readStored, writeStored, type StoredTerminals } from "./persist";
 import { TerminalSession, type Dispose, type SessionOptions, type SessionSnapshot } from "./session";
 
 export type SplitOrientation = "horizontal" | "vertical";
@@ -147,7 +149,7 @@ function createSession(
   command?: SessionOptions["command"],
   fallbackRoot?: string,
   attachTerminalId?: number | null,
-  attachDesktopPty = false,
+  attach: Pick<SessionOptions, "attachDesktopPty" | "onlyAttach" | "screen"> = {},
 ): TerminalSession {
   const key = `s${++seq}`;
   const session = new TerminalSession({
@@ -156,7 +158,7 @@ function createSession(
     command,
     fallbackRoot,
     attachTerminalId,
-    attachDesktopPty,
+    ...attach,
     ...sessionOwner(),
   });
   sessions.set(key, session);
@@ -736,6 +738,8 @@ let boundScope: string | null = null;
 let boundRemote = false;
 /** Set while swapping projects, so closing the old tabs is not saved as the new project's layout. */
 let restoring = false;
+/** Set until a hibernated tab's terminals are back: the saved layout is still the one to keep. */
+let waking = false;
 
 function sessionCwd(key: string): string {
   return sessions.get(key)?.state.cwd ?? "";
@@ -771,8 +775,22 @@ function capture(): StoredTerminals {
 }
 
 export function rememberTerminals() {
-  if (restoring || !boundScope) return;
+  if (restoring || waking || !boundScope) return;
   writeStored(boundScope, capture());
+}
+
+/** This page's terminals for the next page of the project, when its tab hibernates; null when one must stay. */
+export async function terminalsForHibernate(): Promise<HibernatedTerminals | null> {
+  if (restoring || waking || pendingRestore || pendingSessionMoves.size > 0 || allCliSessions().length > 0) return null;
+  const drawn = await Promise.all(allSessions().map((s) => s.drawn()));
+  const screens = drawn.filter((screen) => screen !== null);
+  const layout = JSON.stringify(capture());
+  const active = document.activeElement;
+  const focused = !!active && allSessions().some((s) => s.host.contains(active));
+  // A tab that the layout leaves out could not come back.
+  const kept = decode(JSON.parse(layout))?.tabs.map((tab) => tab.terminalId);
+  if (kept?.length !== drawn.length || !screens.every((s) => kept.includes(s.id))) return null;
+  return screens.length === drawn.length ? { layout, screens, focused } : null;
 }
 
 function sessionSignature(s: TerminalState): string {
@@ -807,8 +825,11 @@ function remapLayout(node: GroupLayout, mapGroup: (group: string) => string): Gr
   };
 }
 
-/** Opens the saved tabs in fresh sessions (or reattaches live remote PTYs). Group ids are new. */
-function restore(saved: StoredTerminals, root: string, remote: boolean) {
+/**
+ * Opens the saved tabs in fresh sessions (or reattaches live remote PTYs, and those of `hibernated`, which
+ * it draws again). Group ids are new. Resolves once those attached are ready.
+ */
+function restore(saved: StoredTerminals, root: string, remote: boolean, hibernated?: HibernatedTerminals) {
   const groupOf = new Map<string, string>();
   const mapGroup = (group: string) => {
     let mapped = groupOf.get(group);
@@ -821,14 +842,15 @@ function restore(saved: StoredTerminals, root: string, remote: boolean) {
   const toAttach: TerminalSession[] = [];
   const snapshots: Record<string, SessionSnapshot> = {};
   for (const savedTab of saved.tabs) {
-    const attachId = remote ? (savedTab.terminalId ?? null) : null;
+    const screen = hibernated?.screens.find((s) => s.id === savedTab.terminalId);
+    const attachId = remote || screen ? (savedTab.terminalId ?? null) : null;
     const session = createSession(
       savedTab.cwd,
       savedTab.shell ? { program: savedTab.shell, args: [], shell: true } : undefined,
       // A saved directory may have been deleted since the last run: start in the project root then.
       root,
       attachId,
-      attachId !== null && savedTab.desktopPty,
+      { attachDesktopPty: attachId !== null && savedTab.desktopPty, onlyAttach: !!screen, screen },
     );
     if (attachId !== null) toAttach.push(session);
     const id = `t${seq}`;
@@ -854,7 +876,7 @@ function restore(saved: StoredTerminals, root: string, remote: boolean) {
   }
   const activeTab = (saved.activeTab && idOf.get(saved.activeTab)) || tabs[0]?.id || null;
   useTerminals.setState({ tabs, layout, selected, activeTab, sessions: snapshots });
-  for (const session of toAttach) void session.start();
+  return Promise.all(toAttach.map((session) => session.start()));
 }
 
 /** Terminal ids this window already shows: in a tab or in a CLI editor tab. */
@@ -876,9 +898,9 @@ function claimedTerminals(): Set<number> {
   return claimed;
 }
 
-/** Shows live PTY `info` of the project in a new tab, attached to it. */
+/** Shows live PTY `info` of the project in a new tab, attached to it. The tab goes when the PTY has gone by then. */
 function adopt(info: { id: number; title: string; cwd?: string }, root: string) {
-  const session = createSession(info.cwd || root, undefined, root, info.id);
+  const session = createSession(info.cwd || root, undefined, root, info.id, { onlyAttach: true });
   const { tabs, layout, activeTab } = useTerminals.getState();
   const tab: TerminalTab = {
     id: `t${seq}`,
@@ -894,7 +916,14 @@ function adopt(info: { id: number; title: string; cwd?: string }, root: string) 
     selected: { ...s.selected, [tab.group]: s.selected[tab.group] ?? tab.id },
     activeTab: s.activeTab ?? tab.id,
   }));
-  void session.start();
+  void session.start().then(() => {
+    if (session.state.status !== "exited") return;
+    const shown = tabOfSession(session.key);
+    if (shown) return closeTab(shown.id);
+    // Moved to the editor meanwhile.
+    const cli = cliEntryBySessionKey(session.key);
+    if (cli) void maybeEditorService()?.closeInput?.(cli.key);
+  });
 }
 
 /**
@@ -902,14 +931,16 @@ function adopt(info: { id: number; title: string; cwd?: string }, root: string) 
  * the project's other windows opened (a desktop's and a paired phone's share the project).
  */
 async function reconcileLiveTerminals(scope: string, root: string, remote: boolean) {
-  if (!isTauri()) return;
+  // A local project's list is not that of a host the window goes to: its numbers mean other shells there.
+  const elsewhere = () => !remote && !!commandSession();
+  if (!isTauri() || elsewhere()) return;
   let live: TerminalSessionInfo[];
   try {
     live = await commands.termList();
   } catch {
     return;
   }
-  if (boundScope !== scope || !live.length) return;
+  if (boundScope !== scope || elsewhere() || !live.length) return;
   const claimed = claimedTerminals();
   // A local window lists its own PTYs as shown: those it restores itself.
   for (const info of live) if (!claimed.has(info.id) && (remote || !info.shown)) adopt(info, root);
@@ -919,6 +950,37 @@ async function reconcileLiveTerminals(scope: string, root: string, remote: boole
 export function adoptTerminal(id: number, title: string) {
   if (!boundScope || !boundProject || claimedTerminals().has(id)) return;
   adopt({ id, title }, boundProject);
+}
+
+/** Brings back the terminals of the hibernated tab `token`, which this window was opened for. */
+async function wake(token: string, scope: string, root: string): Promise<void> {
+  // They are not this window's to show: the saved tabs open new shells.
+  const hibernated = await call(commands.windowGroupParked(token)).catch(() => null);
+  if (!waking || boundScope !== scope) return;
+  const saved = hibernated ? decode(JSON.parse(hibernated.layout)) : readStored(scope);
+  // A window that went to a host meanwhile opens no shell there for them.
+  if (saved?.tabs.length && (hibernated || !commandSession())) {
+    const drawn = restore(saved, root, false, hibernated ?? undefined);
+    if (wokenTerminalDue()) activeSession()?.focus();
+    await drawn;
+    if (!waking || boundScope !== scope) return;
+  }
+  waking = false;
+  rememberTerminals();
+  wokenTabDrawn();
+  if (!wokenTerminalDue()) {
+    for (const session of allSessions()) session.dropPendingFocus();
+    return endWokenTab();
+  }
+  const session = activeSession();
+  session?.focus();
+  // One that has no room yet takes the focus when it opens.
+  if (!session || session.term.textarea) wokenTerminalOpened();
+}
+
+/** Whether the terminals of a hibernated tab are not back yet, so no new one should be opened in their place. */
+export function isWaking(): boolean {
+  return waking;
 }
 
 let pendingRestore: Promise<void> | null = null;
@@ -933,7 +995,9 @@ export function waitForTerminalRestore(): Promise<void> {
  */
 export function syncTerminalProject(root: string | null, scope: string | null = projectLocation(root)) {
   if (scope === boundScope) return;
-  if (boundScope) writeStored(boundScope, capture());
+  rememberTerminals();
+  if (waking) endWokenTab();
+  waking = false;
   const wasRemote = boundRemote;
   const nextRemote = !!scope && (scope.startsWith("phone:") || isRemoteWindow() || parseRemoteLocation(scope) !== null);
   restoring = true;
@@ -941,25 +1005,36 @@ export function syncTerminalProject(root: string | null, scope: string | null = 
   boundScope = scope;
   boundRemote = nextRemote;
   pendingRestore = null;
+  let woken: string | null = null;
   try {
     closeAll(wasRemote ? false : "release");
     if (!root || !scope) return;
-    const saved = readStored(scope);
-    if (saved?.tabs.length) restore(saved, root, nextRemote);
+    woken = takeWokenTab();
+    // Its shells ended when the window went to a host.
+    if (nextRemote) woken = null;
+    if (woken === null) endWokenTab();
+    waking = woken !== null;
+    const saved = waking ? null : readStored(scope);
+    if (saved?.tabs.length) void restore(saved, root, nextRemote);
   } finally {
     restoring = false;
   }
   if (scope && root) {
-    const p = reconcileLiveTerminals(scope, root, nextRemote).finally(() => {
-      if (pendingRestore === p) pendingRestore = null;
-    });
+    const restored = woken ? wake(woken, scope, root) : Promise.resolve();
+    const p = restored
+      .then(() => reconcileLiveTerminals(scope, root, nextRemote))
+      .finally(() => {
+        if (pendingRestore === p) pendingRestore = null;
+      });
     pendingRestore = p;
   }
 }
 
 /** Drops the in-memory sessions without writing the empty layout over the project that owned them. */
 export function unbindTerminals() {
-  if (boundScope) writeStored(boundScope, capture());
+  rememberTerminals();
+  if (waking) endWokenTab();
+  waking = false;
   const wasRemote = boundRemote;
   restoring = true;
   boundProject = null;

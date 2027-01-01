@@ -99,7 +99,9 @@ const {
 const { installHibernationGuard } = await import("../editorWindowGuards");
 const { useProject, startupLaunchHandled, startupLaunchedProject, _resetStartupLaunchForTests, confirmLeaveProject } =
   await import("@/platform/project");
-const { provideEditorService, provideNotificationService } = await import("@/workbench/contributions");
+const { provideEditorService, provideNotificationService, provideToolWindowService } =
+  await import("@/workbench/contributions");
+const { endWokenTab, isWokenTab, watchForWokenTab } = await import("@/platform/wokenTab");
 const { notifyEditorDocumentChanged } = await import("@/workbench/contributions");
 const { _emitEditorEvent } = await import("@/editor/api");
 const { isRemoteWindow, connectRemote } = await import("@/platform/remote");
@@ -543,6 +545,25 @@ describe("launch", () => {
     windowTakeLaunch.mockResolvedValueOnce({ project: "/p", files: [] });
     await consumeLaunch();
     expect(startupLaunchedProject()).toBe(true);
+  });
+
+  it.each([
+    ["had the focus", { parkedFocus: true }, null, [["terminal", true]]],
+    ["did not have the focus", { parkedFocus: false }, null, []],
+    ["had it, when a key was pressed since", { parkedFocus: true }, "l", []],
+    ["had it, when files are opened", { parkedFocus: true, files: ["/p/a.txt"] }, null, []],
+  ])("shows the terminal of a hibernated tab that %s", async (_, launch, key, expected) => {
+    const show = vi.fn();
+    provideToolWindowService({ show } as never);
+    watchForWokenTab();
+    windowTakeLaunch.mockImplementationOnce(async () => {
+      if (key) window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+      return { project: "/p", files: [], parked: "dormant-1", ...launch };
+    });
+    await consumeLaunch();
+    expect(show.mock.calls).toEqual(expected);
+    expect(isWokenTab()).toBe(true);
+    endWokenTab();
   });
 
   it("does not mark a files-only launch as an explicit project launch", async () => {
@@ -1089,6 +1110,19 @@ describe("installHibernationGuard", () => {
       clearContext("unsavedAutomationPrompt");
       clearContext("unsentAgentImages");
       clearContext("unsentAgentComments");
+    }
+  });
+
+  it("counts a terminal that ended while the tab hibernated", async () => {
+    const { clearContext, setContext } = await import("@/platform/context");
+    const dispose = installHibernationGuard();
+    try {
+      setContext("endedTerminal", true);
+      setContext("endedTerminal", false);
+      expect(blockedCalls()).toEqual([false, true, false]);
+    } finally {
+      dispose();
+      clearContext("endedTerminal");
     }
   });
 
