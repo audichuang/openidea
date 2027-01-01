@@ -256,7 +256,7 @@ mkdir -p "$MAIN/.rebase-review" && git show fork/develop:.github/scripts/fork-ci
 
 1. 冷編（`target cache: no key; cold build` 等）撞到 `timeout-minutes` 被取消（`exceeded the maximum execution time`）→ **不重跑**，同一個 workflow 會再撞上限；照 FORK.md Merge gate 調高上限、看新 commit。
 2. 零個 step 且有 `The job was not acquired by Runner` → 容量問題，`gh run rerun <id> --failed` 到拿到 runner，最多 3 小時。不算第 5 項的一次。
-3. runner 失聯（lost communication）或 `openidea-mbp` 上測試連紅兩次 → 先在 hosted 跑一次再比上游（MacBook Pro 在家時 rerun 會落回同一台，照 FORK.md「The self-hosted macOS runner」用 `-f hosted=true` dispatch）；只有本機紅就開 issue，另用一般 PR 加進 self-hosted 排除。不算第 5 項的一次。
+3. runner 失聯（lost communication）或 `openidea-mbp` 上測試連紅兩次 → 先在 hosted 跑一次再比上游（MacBook Pro 在家時 rerun 會落回同一台，照 FORK.md「The self-hosted macOS runner」用 `-f hosted=true` dispatch）；只有本機紅就開 issue，另用一般 PR 處理、不在 `rebase/*` 上改：測試把機器設定（如 mise）算進比較值的，照 FORK.md 修測試（先送上游）；其他的加進 self-hosted 排除。不算第 5 項的一次。
 4. Rust 測試與 E2E 已在 job 內重試一次，同一測試連紅兩次 → 直接比上游。
 5. 其他紅（Frontend tests 沒有重試、開跑後才被取消、GitHub API 5xx、非冷編逾時、編譯或 setup 步驟紅）→ `gh run rerun <id> --failed` 一次，再紅就比上游。
 
