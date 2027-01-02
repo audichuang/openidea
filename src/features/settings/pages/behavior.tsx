@@ -1898,7 +1898,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "general.hibernateInactiveTabs",
             label: "Hibernate inactive project tabs",
-            hint: "Closes idle background project tabs and their backend services to free memory. Waking a sleeping tab reopens the project and reloads language servers (such as Java LSP), which can take a moment. Tabs with unsaved changes, open dialogs, database sessions, open terminals, or running tasks stay awake.",
+            hint: "Closes idle background project tabs and their backend services to free memory. Waking a sleeping tab reopens the project and reloads language servers (such as Java LSP), which can take a moment. Tabs with unsaved changes, open dialogs, database sessions, terminals in use (on Windows, any open terminal), or running tasks stay awake.",
             children: [
               {
                 kind: "number",

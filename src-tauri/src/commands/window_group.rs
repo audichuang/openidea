@@ -1,4 +1,7 @@
-use crate::{window_groups as groups, windows::WindowsState};
+use crate::{
+    window_groups as groups,
+    windows::{HibernatedTerminals, WindowsState},
+};
 use ide_command::desktop_command;
 use ide_core::IdeResult;
 use tauri::{Manager, WebviewWindow};
@@ -60,8 +63,30 @@ pub fn window_group_close(window: WebviewWindow, label: String) -> IdeResult<()>
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn window_group_hibernate(window: WebviewWindow, label: String) -> IdeResult<()> {
-    groups::hibernate(window.app_handle(), &label)
+pub async fn window_group_hibernate(window: WebviewWindow, label: String) -> IdeResult<()> {
+    groups::hibernate(window.app_handle(), &label).await
+}
+
+/// This page's terminals, for the next page of its project, once `hibernateAsk` asked for them; nothing
+/// when one cannot be handed over now.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn window_group_hibernate_ready(window: WebviewWindow, ticket: u64, terminals: Option<HibernatedTerminals>) {
+    window.state::<WindowsState>().answer_hibernate(window.label(), ticket, terminals);
+}
+
+/// The terminals of the dormant tab `token` this window was opened for (`Launch.parked`), to show with
+/// `term_attach`; nothing when they are gone. Without `opened` its project could not be opened: the tab comes back.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn window_group_parked(
+    window: WebviewWindow,
+    token: String,
+    opened: bool,
+) -> IdeResult<Option<HibernatedTerminals>> {
+    groups::claim_parked(window.app_handle(), window.label(), &token, opened).await
 }
 
 /// This window has unsaved page state or an open dialog, so idle hibernation must skip its tab.
@@ -122,9 +147,11 @@ ide_command::desktop_domain!(
     window_group_current,
     window_group_detach,
     window_group_hibernate,
+    window_group_hibernate_ready,
     window_group_join,
     window_group_keep_until_close,
     window_group_merge,
+    window_group_parked,
     window_group_reorder,
     window_group_restore,
     window_group_select,

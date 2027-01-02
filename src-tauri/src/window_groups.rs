@@ -1,15 +1,16 @@
 //! Desktop adapter for application-drawn project tabs. Each member retains its WebView and services.
 use crate::{
+    events::IDE_EVENT,
     state::AppState,
-    windows::{self, WindowsState},
+    windows::{self, HibernatedTerminals, ParkedClaim, WindowsState},
 };
-use ide_core::{IdeError, IdeEvent, IdeResult};
+use ide_core::{IdeError, IdeEvent, IdeResult, TerminalId};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 #[cfg(not(target_os = "macos"))]
 mod frames;
@@ -340,7 +341,8 @@ fn next_untried_dormant(state: &WindowsState, anchor: &str, tried: &HashSet<Stri
 }
 
 /// Wakes a dormant tab's window and puts it in the place of the dormant entry. Returns `None`
-/// if its project folder no longer exists; the dormant tab is left for the caller to clean up.
+/// if its project folder no longer exists; the dormant tab is left for the caller to clean up, unless
+/// it has terminals, which only closing the tab ends.
 fn wake_dormant_in_place(
     app: &AppHandle,
     target: &str,
@@ -349,10 +351,15 @@ fn wake_dormant_in_place(
 ) -> IdeResult<Option<WebviewWindow>> {
     let state = app.state::<WindowsState>();
     let Some(dormant) = state.dormant(target) else {
-        return Ok(app.get_webview_window(target));
+        return app.get_webview_window(target).map(Some).ok_or_else(|| IdeError::not_found("Window closed"));
     };
-    let Some(window) = windows::wake_dormant_window(app, &dormant.path, hidden)? else {
-        return Ok(None);
+    let parked = state.has_parked(target).then(|| target.to_owned());
+    let has_parked = parked.is_some();
+    if state.parked_folder_gone(target) {
+        return Err(IdeError::not_found("Project folder no longer exists"));
+    }
+    let Some((window, created)) = windows::wake_dormant_window(app, &dormant.path, hidden, parked)? else {
+        return if has_parked { Err(IdeError::not_found("Project folder no longer exists")) } else { Ok(None) };
     };
     if skip_auto_merge {
         state.mark_skip_auto_merge(window.label());
@@ -363,22 +370,23 @@ fn wake_dormant_in_place(
         if state.quitting() {
             (false, false)
         } else if groups.group(target).is_some() {
-            (groups.replace_member(target, &new_label), true)
+            (state.replace_dormant(&mut groups, target, &new_label), true)
         } else {
-            (state.take_dormant(target).is_some(), false)
+            (state.accept_dormant(target, &new_label), false)
         }
     };
     if accepted {
-        if grouped {
-            state.take_dormant(target);
-        }
         Ok(Some(window))
     } else {
         if skip_auto_merge {
             state.take_skip_auto_merge(window.label());
         }
+        // Another request woke the tab meanwhile: this is its window.
+        if !created {
+            return Ok(Some(window));
+        }
         let _ = window.close();
-        if grouped { Err(IdeError::not_found("This window is not grouped")) } else { Ok(None) }
+        Err(IdeError::not_found(if grouped { "This window is not grouped" } else { "Window closed" }))
     }
 }
 
@@ -527,11 +535,8 @@ pub(crate) fn wake_dormant_by_path(
     let Some(dormant_label) = state.find_dormant_by_path(path) else {
         return Ok(None);
     };
-    let Some(dormant) = state.dormant(&dormant_label) else {
-        return Ok(None);
-    };
     let group_selected = state.groups.lock().group(&dormant_label).map(|g| g.selected.clone());
-    if group_selected.is_none() {
+    if group_selected.is_none() && !state.has_parked(&dormant_label) {
         // Stale dormant entry outside any group: drop it so the caller opens normally.
         state.take_dormant(&dormant_label);
         return Ok(None);
@@ -545,17 +550,14 @@ pub(crate) fn wake_dormant_by_path(
         (select_returning_label(app, &caller, &dormant_label, false)?, true)
     } else {
         // No window of its group is open to show it: wake it as the group's window.
-        let Some(window) = windows::wake_dormant_window(app, &dormant.path, false)? else {
+        let Some(window) = wake_dormant_in_place(app, &dormant_label, false, false)? else {
             state.groups.lock().detach(&dormant_label);
             state.take_dormant(&dormant_label);
             changed(app);
             return Ok(None);
         };
-        let label = window.label().to_owned();
-        state.groups.lock().replace_member(&dormant_label, &label);
-        state.take_dormant(&dormant_label);
         changed(app);
-        (label, false)
+        (window.label().to_owned(), false)
     };
     let anchor = tab_anchor.map(str::to_owned).or_else(|| {
         open_in_tab_enabled(app).then(|| merge_anchor(app, Some(&live_label)).map(|a| a.label().to_owned())).flatten()
@@ -674,6 +676,9 @@ fn show_replacement(
                 return Err(error);
             }
             // Only tabs whose project is open in another window are left: no window would show them.
+            if group.members.iter().any(|m| state.has_parked(m)) {
+                return Err(IdeError::invalid("The project is already open in another window"));
+            }
             for stale in group.members.iter().filter(|m| state.is_dormant(m)) {
                 state.groups.lock().detach(stale);
                 state.take_dormant(stale);
@@ -853,8 +858,14 @@ pub fn detach(app: &AppHandle, caller: &str) -> IdeResult<()> {
     let err = |e: tauri::Error| IdeError::internal(e.to_string());
     let state = app.state::<WindowsState>();
     if let Some(dormant) = state.dormant(caller) {
-        let woken = windows::reopen_saved_window(app, &dormant.path)?;
-        let next = state.groups.lock().detach(caller);
+        let parked = state.has_parked(caller);
+        let woken = if parked {
+            wake_dormant_in_place(app, caller, false, false)?
+        } else {
+            windows::reopen_saved_window(app, &dormant.path)?
+        };
+        let leaving = woken.as_ref().filter(|_| parked).map_or(caller, |w| w.label());
+        let next = state.groups.lock().detach(leaving);
         state.take_dormant(caller);
         let next = match next {
             Some(next_label) if state.is_dormant(&next_label) => {
@@ -936,33 +947,12 @@ async fn wake_next_dormant(app: AppHandle, first: String, _guard: SuccessorWakeG
         if state.quitting() {
             return;
         }
-        let Some(dormant) = state.dormant(&current) else {
+        if !state.is_dormant(&current) {
             return;
-        };
+        }
         tried.insert(current.clone());
-        match windows::wake_dormant_window(&app, &dormant.path, false) {
+        match wake_dormant_in_place(&app, &current, false, true) {
             Ok(Some(window)) => {
-                state.mark_skip_auto_merge(window.label());
-                let accepted = {
-                    let mut groups = state.groups.lock();
-                    if state.quitting() || state.dormant(&current).is_none() {
-                        false
-                    } else if groups.group(&current).is_some() {
-                        if groups.replace_member(&current, window.label()) {
-                            state.take_dormant(&current);
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        state.take_dormant(&current).is_some()
-                    }
-                };
-                if !accepted {
-                    state.take_skip_auto_merge(window.label());
-                    let _ = window.close();
-                    return;
-                }
                 windows::focus(&window);
                 changed(&app);
                 let _ = persist(&app).await;
@@ -1129,9 +1119,8 @@ pub fn destroyed(app: &AppHandle, caller: &str) {
 /// Closes the project tab `label`, a dormant one included.
 pub fn close(app: &AppHandle, label: &str) -> IdeResult<()> {
     let state = app.state::<WindowsState>();
-    if state.is_dormant(label) {
-        state.groups.lock().detach(label);
-        state.take_dormant(label);
+    let closed = state.close_dormant(&mut state.groups.lock(), label);
+    if closed {
         changed(app);
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -1139,9 +1128,8 @@ pub fn close(app: &AppHandle, label: &str) -> IdeResult<()> {
         });
         return Ok(());
     }
-    let window = app.get_webview_window(label).ok_or_else(|| IdeError::not_found("Window closed"))?;
-    state.mark_single_tab_close(label);
-    let result = window.close().map_err(|err| IdeError::internal(err.to_string()));
+    let window = app.get_webview_window(label).ok_or_else(|| IdeError::not_found("Window closed"));
+    let result = window.and_then(|window| window.close().map_err(|err| IdeError::internal(err.to_string())));
     if result.is_err() {
         state.close_settled(label);
     }
@@ -1201,55 +1189,24 @@ pub fn close_tabs(app: &AppHandle, caller: &str, keep: &str, labels: Vec<String>
     } else {
         keep.to_owned()
     };
-    let members = state
-        .groups
-        .lock()
-        .group(caller)
-        .map(|g| g.members.clone())
-        .ok_or_else(|| IdeError::not_found("This window is not grouped"))?;
-    if !members.iter().any(|m| m == &live_keep) {
-        return Err(IdeError::invalid("The window is not in this group"));
-    }
-    let targets: Vec<String> = members.into_iter().filter(|m| m != &live_keep && labels.contains(m)).collect();
-    if targets.is_empty() {
-        if woken_keep && let Some(window) = app.get_webview_window(&live_keep) {
-            windows::focus(&window);
+    let live_targets = {
+        let mut groups = state.groups.lock();
+        if !groups.in_same_group(caller, &live_keep) {
+            return Err(IdeError::invalid("The window is not in this group"));
         }
-        return Ok(());
-    }
-    let mut dormant_targets = Vec::new();
-    let mut live_targets = Vec::new();
-    for label in targets {
-        if state.is_dormant(&label) {
-            dormant_targets.push(label);
-        } else {
-            live_targets.push(label);
-        }
-    }
+        state.begin_tab_closes(&mut groups, &live_keep, &labels)
+    };
+    let live_targets = live_targets.ok_or_else(|| IdeError::not_found("This window is not grouped"))?;
     if live_targets.is_empty() {
-        if !dormant_targets.is_empty() {
-            let mut groups = state.groups.lock();
-            for label in &dormant_targets {
-                groups.detach(label);
-                state.take_dormant(label);
-            }
-            drop(groups);
-            changed(app);
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let _ = persist(&app).await;
-            });
-        }
+        changed(app);
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = persist(&app_clone).await;
+        });
         if woken_keep && let Some(window) = app.get_webview_window(&live_keep) {
             windows::focus(&window);
         }
         return Ok(());
-    }
-    let pending: HashSet<String> = live_targets.iter().cloned().collect();
-    *state.tab_closes.lock() = Some(TabCloses { keep: live_keep.clone(), pending, dormant: dormant_targets });
-    // Pre-register every target before invoking `close()` so early responders see the full cohort.
-    for label in &live_targets {
-        state.close_requested(label);
     }
     let mut any_sent = false;
     for label in live_targets {
@@ -1689,7 +1646,8 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
 
 /// Whether the project tab `label` may be hibernated: a background tab of a group with a local
 /// project, and nothing in it that closing the window would lose or interrupt.
-pub fn can_hibernate(app: &AppHandle, label: &str) -> Result<(), &'static str> {
+/// The answer is how many times each of its terminals was written to.
+fn can_hibernate(app: &AppHandle, label: &str) -> Result<HashMap<TerminalId, u32>, &'static str> {
     let state = app.state::<WindowsState>();
     if state.quitting() || state.is_closing(label) {
         return Err("Window is closing");
@@ -1733,9 +1691,10 @@ pub fn can_hibernate(app: &AppHandle, label: &str) -> Result<(), &'static str> {
     if state.is_hibernation_blocked(label) {
         return Err("Project has unsaved page state or an open dialog");
     }
-    let term_key = host.terminal_key(label);
-    if !host.terminals.list_key(&term_key, label).is_empty() {
-        return Err("Project has an open terminal session");
+    let writes = host.terminals.at_rest(&[project.views.key()]);
+    let writes = writes.ok_or("A terminal of the project is in use")?;
+    if state.awaits_parked(label) || (!writes.is_empty() && state.find_dormant_by_path(&project.root).is_some()) {
+        return Err("The terminals of the project are still being restored");
     }
     if !host.processes.running_in(&project.root).is_empty() {
         return Err("Project has running tasks");
@@ -1746,13 +1705,27 @@ pub fn can_hibernate(app: &AppHandle, label: &str) -> Result<(), &'static str> {
     if project.agents.has_live_work() {
         return Err("Project has an active agent task");
     }
-    Ok(())
+    Ok(writes)
 }
 
-/// Closes the window of background tab `label` and keeps its project as a dormant tab of the group.
-pub fn hibernate(app: &AppHandle, label: &str) -> IdeResult<()> {
-    if let Err(reason) = can_hibernate(app, label) {
-        return Err(IdeError::invalid(reason));
+/// Closes the window of background tab `label` and keeps its project as a dormant tab of the group. Its
+/// terminals, when all are idle, go on without a window.
+pub async fn hibernate(app: &AppHandle, label: &str) -> IdeResult<()> {
+    let writes = can_hibernate(app, label).map_err(IdeError::invalid)?;
+    app.state::<WindowsState>().mark_backgrounded(label);
+    let since = app.state::<WindowsState>().backgrounded_since(label);
+    let busy = || IdeError::invalid("A terminal of the project is in use");
+    let page = if writes.is_empty() {
+        HibernatedTerminals::default()
+    } else {
+        let (ticket, answer) = app.state::<WindowsState>().ask_hibernate(label);
+        app.emit_to(label, IDE_EVENT, IdeEvent::HibernateAsk { id: ticket })
+            .map_err(|e| IdeError::internal(e.to_string()))?;
+        // No timeout: the page is asked again the next time, which ends this wait.
+        answer.await.ok().flatten().ok_or_else(busy)?
+    };
+    if can_hibernate(app, label).map_err(IdeError::invalid)? != writes {
+        return Err(busy());
     }
     let state = app.state::<WindowsState>();
     let host = app.state::<AppState>();
@@ -1763,14 +1736,40 @@ pub fn hibernate(app: &AppHandle, label: &str) -> IdeResult<()> {
         name: ide_host::ops::project::display_name(&project),
         remote_host: None,
     };
-    let dormant_label = state.insert_dormant(dormant);
-    if !state.groups.lock().replace_member(label, &dormant_label) {
-        state.take_dormant(&dormant_label);
-        return Err(IdeError::invalid("This tab is not in a window group"));
+    // Another one may be at its path since the project opened.
+    let folder = ide_host::folder_id(&project.root).filter(|now| project.folder == Some(*now));
+    if !writes.is_empty() && folder.is_none() {
+        return Err(IdeError::invalid("The project folder was replaced"));
     }
-    state.mark_hibernating(label);
+    let dormant_label = {
+        // Nothing selects, closes or wakes the tab in between.
+        let mut groups = state.groups.lock();
+        // The page may have changed since it answered, when the tab was shown in between.
+        if !state.is_background_tab(&groups, label) || state.backgrounded_since(label) != since {
+            return Err(IdeError::invalid("Cannot hibernate the active tab"));
+        }
+        // Another window that opened the project since may be about to show its terminals.
+        if project.views.windows().len() > 1 {
+            return Err(IdeError::invalid("Project is open in another view"));
+        }
+        let shells = host.park_terminals(&project, label, &writes, &page.screens).ok_or_else(busy)?;
+        let dormant_label = state.insert_dormant(dormant.clone());
+        if let Some(folder) = folder.filter(|_| !shells.is_empty()) {
+            state.park(&dormant_label, shells, dormant, folder, page);
+        }
+        groups.replace_member(label, &dormant_label);
+        state.mark_hibernating(label, &dormant_label);
+        dormant_label
+    };
+    // The window went to another project or host: `left_for` ends the shells, or this does.
+    if project.closed.is_cancelled() {
+        drop(state.unpark(&dormant_label));
+    }
     state.clear_backgrounded(label);
     if let Err(err) = window.destroy() {
+        if let Some(parked) = state.unpark(&dormant_label) {
+            host.terminals.unpark_back(parked.shells);
+        }
         state.take_hibernating(label);
         state.groups.lock().replace_member(&dormant_label, label);
         state.take_dormant(&dormant_label);
@@ -1783,6 +1782,41 @@ pub fn hibernate(app: &AppHandle, label: &str) -> IdeResult<()> {
         ide_core::memory::release_free_pages_soon();
     });
     Ok(())
+}
+
+/// Gives the page of `window` the terminals of the dormant tab `dormant` it was opened for; `None` when they
+/// are gone. The tab comes back when they are not for the project that is open, or none could be `opened`.
+pub async fn claim_parked(
+    app: &AppHandle,
+    window: &str,
+    dormant: &str,
+    opened: bool,
+) -> IdeResult<Option<HibernatedTerminals>> {
+    let state = app.state::<WindowsState>();
+    let host = app.state::<AppState>();
+    loop {
+        let notified = state.parked_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let give = |folder, shells| {
+            if opened { host.unpark_terminals(window, folder, shells) } else { Err(shells) }
+        };
+        match state.claim_parked(dormant, window, give) {
+            ParkedClaim::Wait => notified.await,
+            ParkedClaim::Gone => return Ok(None),
+            ParkedClaim::Refused => {
+                // Another folder came to the path while the window opened. Without a project the window is closing,
+                // unless its page says so.
+                let stays = !opened || host.project(window).is_ok();
+                if stays && state.return_parked(&mut state.groups.lock(), dormant, window) {
+                    changed(app);
+                    let _ = persist(app).await;
+                }
+                return Err(IdeError::invalid("No local project open"));
+            }
+            ParkedClaim::Given(page) => return Ok(Some(page)),
+        }
+    }
 }
 
 /// Hibernates background project tabs that were not focused for the configured idle time.
@@ -1807,10 +1841,14 @@ pub fn spawn_hibernation_loop(app: AppHandle) {
             }
             let min_idle = std::time::Duration::from_secs(u64::from(minutes.clamp(1, 1440)) * 60);
             for label in state.stale_background_tabs(min_idle) {
-                match hibernate(&app, &label) {
-                    Ok(()) => tracing::info!(label, "hibernated idle background project tab"),
-                    Err(err) => tracing::debug!(label, reason = %err.message, "skipped tab hibernation"),
-                }
+                // Each waits for its own page.
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    match hibernate(&app, &label).await {
+                        Ok(()) => tracing::info!(label, "hibernated idle background project tab"),
+                        Err(err) => tracing::debug!(label, reason = %err.message, "skipped tab hibernation"),
+                    }
+                });
             }
         }
     });
@@ -1984,7 +2022,7 @@ mod tests {
         state.clear_backgrounded("project-2");
         assert!(state.stale_background_tabs(Duration::ZERO).is_empty());
 
-        state.mark_hibernating("project-2");
+        state.mark_hibernating("project-2", "dormant-1");
         assert!(state.take_hibernating("project-2"));
         assert!(!state.take_hibernating("project-2"));
 
@@ -1997,7 +2035,7 @@ mod tests {
 
         // A removed window leaves none of the three behind.
         state.mark_backgrounded("project-3");
-        state.mark_hibernating("project-3");
+        state.mark_hibernating("project-3", "dormant-2");
         state.set_hibernation_blocked("project-3", true);
         state.forget("project-3");
         assert!(state.stale_background_tabs(Duration::ZERO).is_empty());

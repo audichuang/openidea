@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -169,6 +169,22 @@ pub struct TerminalSessionInfo {
 pub struct TerminalAttach {
     pub session: TerminalSessionInfo,
     pub buffered: String,
+    /// The shell ended while no window showed it, with `code` when there is one.
+    #[serde(default)]
+    pub exited: bool,
+    pub code: Option<i32>,
+}
+
+/// What a page drew, as escape sequences that draw it again.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalScreen {
+    pub id: TerminalId,
+    pub content: String,
+    pub cols: u16,
+    pub rows: u16,
+    /// How many chunks of output the page had drawn.
+    pub chunks: u32,
 }
 
 /// A terminal whose shell runs elsewhere (an SSH channel). Its output and exit
@@ -253,27 +269,48 @@ type OutputFn = Box<dyn Fn(String) + Send>;
 struct OutputState {
     scrollback: scrollback::Scrollback,
     /// Where the output goes, by viewer (a window showing the terminal).
-    viewers: Vec<(String, OutputFn)>,
+    viewers: Vec<Viewer>,
+    parked: Option<Parked>,
+}
+
+struct Viewer {
+    name: String,
+    show: OutputFn,
+    /// How many chunks it was sent.
+    sent: u32,
+}
+
+/// Since the page that drew the terminal hibernated, until the next one shows it.
+struct Parked {
+    since: scrollback::Scrollback,
+    /// The shell ended meanwhile, with this code.
+    exit: Option<Option<i32>>,
+    /// The window that shows it next.
+    next: Option<String>,
 }
 
 impl OutputState {
     fn new(cwd: String, viewer: String, on_output: OutputFn) -> Self {
-        Self { scrollback: scrollback::Scrollback::new(cwd), viewers: vec![(viewer, on_output)] }
+        Self {
+            scrollback: scrollback::Scrollback::new(cwd),
+            viewers: vec![Viewer { name: viewer, show: on_output, sent: 0 }],
+            parked: None,
+        }
     }
 
     fn show(&mut self, viewer: &str, on_output: OutputFn) {
-        self.viewers.retain(|(v, _)| v != viewer);
-        self.viewers.push((viewer.to_owned(), on_output));
+        self.viewers.retain(|v| v.name != viewer);
+        self.viewers.push(Viewer { name: viewer.to_owned(), show: on_output, sent: 0 });
     }
 
     fn shown_to(&self, viewer: &str) -> bool {
-        self.viewers.iter().any(|(v, _)| v == viewer)
+        self.viewers.iter().any(|v| v.name == viewer)
     }
 }
 
 struct Session {
     /// The project (or window without one) it belongs to: closing that project closes it.
-    key: String,
+    key: Mutex<String>,
     info: TerminalInfo,
     io: Io,
     output: Arc<Mutex<OutputState>>,
@@ -287,6 +324,13 @@ struct Session {
     launcher: bool,
     /// The fish that was started here, when the shell is fish.
     fish: Option<String>,
+    /// The interactive shell that was started, unless a program runs in the terminal.
+    #[cfg(unix)]
+    shell: Option<PathBuf>,
+    /// How many times it was written to or resized.
+    writes: AtomicU32,
+    /// The last lines written came several at once: the shell may still have some to run at its prompt.
+    many_lines: AtomicBool,
 }
 
 type Sessions = Arc<Mutex<HashMap<TerminalId, Arc<Session>>>>;
@@ -468,7 +512,7 @@ impl TerminalManager {
         let output = Arc::new(Mutex::new(OutputState::new(cwd.to_string_lossy().into_owned(), viewer, on_output)));
         let sink = Arc::new(Mutex::new(sink));
         let session = Arc::new(Session {
-            key,
+            key: Mutex::new(key),
             info: info.clone(),
             io: Io::Pty { writer, master: Mutex::new(pair.master), killer: Mutex::new(child.clone_killer()) },
             output: output.clone(),
@@ -478,6 +522,15 @@ impl TerminalManager {
             input_logged: AtomicBool::new(false),
             launcher: cfg!(windows) && is_git_launcher(&shell),
             fish: (Path::new(&shell).file_name() == Some("fish".as_ref())).then(|| shell.clone()),
+            #[cfg(unix)]
+            shell: (!exact)
+                .then(|| {
+                    let path = std::fs::canonicalize(&shell).ok();
+                    path.or_else(|| std::fs::canonicalize(find_in_path(&shell)?).ok())
+                })
+                .flatten(),
+            writes: AtomicU32::new(0),
+            many_lines: AtomicBool::new(false),
         });
         self.sessions.lock().insert(id, session);
 
@@ -541,7 +594,7 @@ impl TerminalManager {
         let output = Arc::new(Mutex::new(OutputState::new(String::new(), viewer, on_output)));
         let sink = Arc::new(Mutex::new(sink));
         let session = Arc::new(Session {
-            key,
+            key: Mutex::new(key),
             info: info.clone(),
             io: Io::Channel { channel, size: Mutex::new(size) },
             output: output.clone(),
@@ -551,6 +604,10 @@ impl TerminalManager {
             input_logged: AtomicBool::new(false),
             launcher: false,
             fish: None,
+            #[cfg(unix)]
+            shell: None,
+            writes: AtomicU32::new(0),
+            many_lines: AtomicBool::new(false),
         });
         self.sessions.lock().insert(id, session);
         let receiver = feed.into_parts();
@@ -567,7 +624,25 @@ impl TerminalManager {
     }
 
     pub fn write(&self, id: TerminalId, data: &str) -> IdeResult<()> {
-        let session = self.session(id)?;
+        let session = {
+            // Counted before `park` can look, or it finds no terminal.
+            let sessions = self.sessions.lock();
+            let session = sessions.get(&id).cloned().ok_or_else(|| not_found(id))?;
+            session.writes.fetch_add(1, Ordering::Relaxed);
+            if let Some(end) = data.find(['\r', '\n']) {
+                session.many_lines.store(end + 1 < data.len(), Ordering::Relaxed);
+            }
+            // Ctrl+O runs the line too, and Ctrl+X starts bindings that may. A bash that does not say when a
+            // command starts may have any key bound to run one.
+            if data.contains(|c: char| c.is_ascii_control()) {
+                let scrollback = &mut session.output.lock().scrollback;
+                let silent = session.info.title == "bash" && !scrollback.reports_start;
+                if silent || data.contains(['\r', '\n', '\x0f', '\x18']) {
+                    scrollback.at_prompt = false;
+                }
+            }
+            session
+        };
         if !session.input_logged.swap(true, Ordering::Relaxed) {
             let cursor_report = data.starts_with("\x1b[") && data.ends_with('R');
             let ms = session.started.elapsed().as_millis();
@@ -581,7 +656,13 @@ impl TerminalManager {
     }
 
     pub fn resize(&self, id: TerminalId, cols: u16, rows: u16) -> IdeResult<()> {
-        let session = self.session(id)?;
+        let session = {
+            // Counted before `park` can look, or it finds no terminal.
+            let sessions = self.sessions.lock();
+            let session = sessions.get(&id).cloned().ok_or_else(|| not_found(id))?;
+            session.writes.fetch_add(1, Ordering::Relaxed);
+            session
+        };
         match &session.io {
             Io::Pty { master, .. } => master
                 .lock()
@@ -599,8 +680,86 @@ impl TerminalManager {
     /// without blocking the caller or racing a new project opened in the same window.
     pub fn detach_key(&self, key: &str) -> DetachedTerminals {
         let mut sessions = self.sessions.lock();
-        let ids: Vec<TerminalId> = sessions.iter().filter(|(_, s)| s.key == key).map(|(id, _)| *id).collect();
+        let ids: Vec<TerminalId> = sessions.iter().filter(|(_, s)| *s.key.lock() == key).map(|(id, _)| *id).collect();
         DetachedTerminals(ids.into_iter().filter_map(|id| sessions.remove(&id)).collect())
+    }
+
+    /// How many times each terminal filed under `keys` was written to, when all of them are local shells
+    /// at their prompt with no job left, not even a stopped or disowned one. `None` also where that
+    /// cannot be told.
+    pub fn at_rest(&self, keys: &[&str]) -> Option<HashMap<TerminalId, u32>> {
+        // Looking at every process takes a while: other terminals go on meanwhile.
+        let sessions = of_keys(&self.sessions.lock(), keys);
+        at_rest(&sessions)
+    }
+
+    /// Takes the terminals filed under `keys` out of their project's reach, with the drawings of `viewer`,
+    /// the only page that shows them. `None`, changing nothing, unless there is a drawing of each that
+    /// lacks no output, and no input came since `writes` (see [`Self::at_rest`]).
+    pub fn park(
+        &self,
+        keys: &[&str],
+        viewer: &str,
+        writes: &HashMap<TerminalId, u32>,
+        screens: &[TerminalScreen],
+    ) -> Option<ParkedTerminals> {
+        let mut sessions = self.sessions.lock();
+        let parked = of_keys(&sessions, keys);
+        let written = |session: &Arc<Session>| Some(session.writes.load(Ordering::Relaxed));
+        if parked.len() != screens.len() || parked.iter().any(|s| writes.get(&s.info.id).copied() != written(s)) {
+            return None;
+        }
+        // All at once: none prints or ends in between.
+        let mut outputs: Vec<_> = parked.iter().map(|session| (session, session.output.lock())).collect();
+        let drawn = outputs.iter().all(|(session, out)| {
+            let drawn = screens.iter().find(|s| s.id == session.info.id).map(|s| s.chunks);
+            !session.exited.load(Ordering::Acquire)
+                && matches!(&out.viewers[..], [v] if v.name == viewer && Some(v.sent) == drawn)
+        });
+        if !drawn {
+            return None;
+        }
+        for (_, out) in &mut outputs {
+            out.parked = Some(Parked { since: scrollback::Scrollback::over_a_screen(), exit: None, next: None });
+        }
+        drop(outputs);
+        parked.iter().for_each(|session| drop(sessions.remove(&session.info.id)));
+        Some(ParkedTerminals(parked))
+    }
+
+    /// Files the terminals under `key`, for `viewer` to show with [`Self::reattach`].
+    pub fn unpark(&self, mut parked: ParkedTerminals, key: &str, viewer: &str, sink: &SharedSink) {
+        let mut sessions = self.sessions.lock();
+        for session in std::mem::take(&mut parked.0) {
+            key.clone_into(&mut session.key.lock());
+            *session.sink.lock() = sink.clone();
+            {
+                let mut out = session.output.lock();
+                out.viewers.clear();
+                if let Some(parked) = &mut out.parked {
+                    parked.next = Some(viewer.to_owned());
+                }
+            }
+            sessions.insert(session.info.id, session);
+        }
+    }
+
+    /// Whether the terminal waits for the window it was unparked for.
+    pub fn is_awaited(&self, id: TerminalId) -> bool {
+        self.session(id).is_ok_and(|session| session.output.lock().parked.is_some())
+    }
+
+    /// Undoes [`Self::park`]: the page that showed the terminals stays, and was sent all their output.
+    pub fn unpark_back(&self, mut parked: ParkedTerminals) {
+        let mut sessions = self.sessions.lock();
+        for session in std::mem::take(&mut parked.0) {
+            let ended = session.output.lock().parked.take().and_then(|parked| parked.exit);
+            if let Some(code) = ended {
+                session.sink.lock().emit(IdeEvent::TerminalExited { terminal: session.info.id, code });
+            } else {
+                sessions.insert(session.info.id, session);
+            }
+        }
     }
 
     /// Closes the terminals `key` opened: the project of that window is closing.
@@ -645,7 +804,7 @@ impl TerminalManager {
             .sessions
             .lock()
             .values()
-            .filter(|s| s.key == key && !s.exited.load(Ordering::Acquire))
+            .filter(|s| *s.key.lock() == key && !s.exited.load(Ordering::Acquire))
             .cloned()
             .collect();
         #[cfg(windows)]
@@ -669,7 +828,7 @@ impl TerminalManager {
 
     /// What terminal `id` is filed under ([`Self::list_key`]).
     pub fn key_of(&self, id: TerminalId) -> Option<String> {
-        self.sessions.lock().get(&id).map(|s| s.key.clone())
+        self.sessions.lock().get(&id).map(|s| s.key.lock().clone())
     }
 
     /// Whether a terminal session is still registered.
@@ -690,7 +849,9 @@ impl TerminalManager {
             .sessions
             .lock()
             .values()
-            .filter(|s| s.key == key && !s.exited.load(Ordering::Acquire))
+            .filter(|s| *s.key.lock() == key && !s.exited.load(Ordering::Acquire))
+            // Its window gets it first.
+            .filter(|s| s.output.lock().parked.is_none())
             .cloned()
             .collect();
         let busy = busy_sessions(&sessions);
@@ -702,7 +863,7 @@ impl TerminalManager {
 
     /// Sends `id`'s output to `viewer`'s `on_output` (instead of its earlier one), returning its
     /// buffered scrollback and current state without dropping or duplicating bytes between them.
-    /// Other viewers keep getting it.
+    /// Other viewers keep getting it. The window a terminal was unparked for gets what was printed since.
     #[allow(clippy::too_many_arguments)]
     pub fn reattach(
         &self,
@@ -715,20 +876,33 @@ impl TerminalManager {
         on_output: Box<dyn Fn(String) + Send>,
     ) -> IdeResult<TerminalAttach> {
         let session = self.session(id)?;
-        if session.key != key || session.exited.load(Ordering::Acquire) {
+        if *session.key.lock() != key {
             return Err(not_found(id));
         }
         *session.sink.lock() = sink;
-        let (buffered, cwd, app_title, osc_running, alt_screen) = {
+        let (buffered, exit, cwd, app_title, osc_running, alt_screen) = {
             let mut out = session.output.lock();
-            let buffered = out.scrollback.snapshot();
+            if out.parked.as_ref().is_some_and(|parked| parked.next.as_deref() != Some(viewer)) {
+                return Err(not_found(id));
+            }
+            let parked = out.parked.take();
+            let (buffered, exit) = match parked {
+                Some(parked) => (parked.since.snapshot(), parked.exit),
+                None => (out.scrollback.snapshot(), None),
+            };
+            if exit.is_none() && session.exited.load(Ordering::Acquire) {
+                return Err(not_found(id));
+            }
             let cwd = out.scrollback.cwd.clone();
             let app_title = out.scrollback.app_title.clone();
             let osc_running = out.scrollback.command_running;
             let alt_screen = out.scrollback.is_alt_screen();
             out.show(viewer, on_output);
-            (buffered, cwd, app_title, osc_running, alt_screen)
+            (buffered, exit, cwd, app_title, osc_running, alt_screen)
         };
+        if exit.is_some() {
+            self.sessions.lock().remove(&id);
+        }
         if cols > 0 && rows > 0 {
             let _ = self.resize(id, cols, rows);
         }
@@ -756,13 +930,15 @@ impl TerminalManager {
                 shown: true,
             },
             buffered,
+            exited: exit.is_some(),
+            code: exit.flatten(),
         })
     }
 
     /// Stops sending `id`'s output to `viewer`, keeping the session.
     pub fn drop_viewer_of(&self, id: TerminalId, viewer: &str) {
         if let Ok(session) = self.session(id) {
-            session.output.lock().viewers.retain(|(v, _)| v != viewer);
+            session.output.lock().viewers.retain(|v| v.name != viewer);
         }
     }
 
@@ -770,7 +946,7 @@ impl TerminalManager {
     pub fn drop_viewer(&self, viewer: &str) {
         let sessions: Vec<Arc<Session>> = self.sessions.lock().values().cloned().collect();
         for s in sessions {
-            s.output.lock().viewers.retain(|(v, _)| v != viewer);
+            s.output.lock().viewers.retain(|v| v.name != viewer);
         }
     }
 
@@ -846,6 +1022,105 @@ fn busy_sessions(sessions: &[Arc<Session>]) -> Vec<bool> {
         .collect()
 }
 
+fn of_keys(sessions: &HashMap<TerminalId, Arc<Session>>, keys: &[&str]) -> Vec<Arc<Session>> {
+    sessions.values().filter(|s| keys.contains(&s.key.lock().as_str())).cloned().collect()
+}
+
+/// See [`TerminalManager::at_rest`].
+fn at_rest(sessions: &[Arc<Session>]) -> Option<HashMap<TerminalId, u32>> {
+    if sessions.is_empty() {
+        return Some(HashMap::new());
+    }
+    let shells: Vec<u32> = sessions
+        .iter()
+        .filter(|s| !s.exited.load(Ordering::Acquire) && !s.many_lines.load(Ordering::Relaxed))
+        .filter(|s| s.output.lock().scrollback.at_prompt && edits_a_line(s))
+        .filter_map(|s| s.info.pid)
+        .collect();
+    let rest = shells.len() == sessions.len() && !busy_sessions(sessions).contains(&true) && only_shells(&shells);
+    rest.then(|| sessions.iter().map(|s| (s.info.id, s.writes.load(Ordering::Relaxed))).collect())
+}
+
+/// Whether the sessions led by `shells` hold no other process, and the shells have no child that
+/// left for a session of its own: no job, not even a disowned one. False where the OS does not tell.
+#[cfg(target_os = "linux")]
+fn only_shells(shells: &[u32]) -> bool {
+    if !std::fs::read_to_string("/proc/self/mountinfo").is_ok_and(|mounts| shows_every_process(&mounts)) {
+        return false;
+    }
+    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
+    let mut leaders = 0;
+    for entry in dir {
+        let Ok(entry) = entry else { return false };
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue };
+        // `pid (name) state parent group session …`, where the name may hold spaces and parentheses.
+        let stat = match std::fs::read(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat,
+            // It ended meanwhile.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => continue,
+            Err(_) => return false,
+        };
+        let stat = String::from_utf8_lossy(&stat);
+        let mut fields = stat.rsplit_once(')').map_or("", |(_, rest)| rest).split_whitespace();
+        // One that ended and waits for the shell to notice: fish does so for a disowned job at the next command.
+        if fields.next() == Some("Z") {
+            continue;
+        }
+        let mut next = || fields.next().and_then(|field| field.parse::<u32>().ok());
+        // A process that is just ending has -1 there.
+        let (parent, _, session) = (next(), next(), next());
+        if shells.contains(&pid) {
+            leaders += usize::from(session == Some(pid));
+        } else if [parent, session].into_iter().flatten().any(|of| shells.contains(&of)) {
+            return false;
+        }
+    }
+    leaders == shells.len()
+}
+
+/// Whether `/proc` lists other users' processes too, such as a `sudo` job's: it is mounted without `hidepid`.
+#[cfg(target_os = "linux")]
+fn shows_every_process(mountinfo: &str) -> bool {
+    // The last one mounted there covers the others.
+    let proc = mountinfo.lines().rev().filter_map(|line| line.split_once(" - ")).find(|(mount, _)| {
+        // `id parent major:minor root mount-point options …`
+        mount.split(' ').nth(4) == Some("/proc")
+    });
+    proc.is_some_and(|(_, source)| {
+        let hidden = source.rsplit(' ').next().unwrap_or_default().split(',').find_map(|o| o.strip_prefix("hidepid="));
+        source.starts_with("proc ") && matches!(hidden, None | Some("0" | "off"))
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn only_shells(shells: &[u32]) -> bool {
+    /// Calls `list` with a null buffer for the number of pids, then with room for them.
+    fn pids(list: impl Fn(*mut libc::c_void, libc::c_int) -> libc::c_int) -> Option<Vec<libc::pid_t>> {
+        let room = usize::try_from(list(std::ptr::null_mut(), 0)).ok().filter(|room| *room > 0)? + 64;
+        let mut pids: Vec<libc::pid_t> = vec![0; room];
+        let count = list(pids.as_mut_ptr().cast(), std::mem::size_of_val(&pids[..]) as libc::c_int);
+        pids.truncate(usize::try_from(count).ok()?);
+        Some(pids)
+    }
+    // SAFETY: `pids` passes a null buffer or one of the size given.
+    let Some(all) = pids(|buffer, size| unsafe { libc::proc_listallpids(buffer, size) }) else { return false };
+    // SAFETY: plain libc call; a dead pid returns -1.
+    let session = |pid: libc::pid_t| u32::try_from(unsafe { libc::getsid(pid) }).ok();
+    let in_sessions = all.into_iter().filter(|&pid| session(pid).is_some_and(|s| shells.contains(&s))).count();
+    in_sessions == shells.len()
+        && shells.iter().all(|&shell| {
+            session(shell as libc::pid_t) == Some(shell)
+                // SAFETY: as above.
+                && pids(|buffer, size| unsafe { libc::proc_listchildpids(shell as libc::pid_t, buffer, size) })
+                    .is_some_and(|children| children.is_empty())
+        })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn only_shells(shells: &[u32]) -> bool {
+    shells.is_empty()
+}
+
 /// The processes in the foreground of one terminal ([`TerminalManager::foreground_jobs`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForegroundJob {
@@ -855,17 +1130,58 @@ pub struct ForegroundJob {
     pub pids: Vec<u32>,
 }
 
+/// Whether the shell reads a line at its prompt: it is still a shell (not `exec top`, which
+/// macOS's bash does not report) and has the line mode off, unlike one that runs a loop.
+#[cfg(unix)]
+fn edits_a_line(session: &Session) -> bool {
+    let (Some(shell), Some(pid), Io::Pty { master, .. }) = (&session.shell, session.info.pid, &session.io) else {
+        return false;
+    };
+    // A startup file may hand over to another shell: `exec fish`.
+    let is_shell = |program: &PathBuf| {
+        program == shell || available_shells().iter().any(|s| std::fs::canonicalize(s).is_ok_and(|s| s == *program))
+    };
+    let master = master.lock();
+    process_program(pid).as_ref().is_some_and(is_shell)
+        && master.process_group_leader().and_then(|group| u32::try_from(group).ok()) == Some(pid)
+        && master.as_raw_fd().is_some_and(|fd| !line_mode(fd))
+}
+
+#[cfg(not(unix))]
+fn edits_a_line(_: &Session) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn process_program(pid: u32) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: `path` is a writable buffer of the size given.
+        let len = unsafe { libc::proc_pidpath(pid as libc::c_int, path.as_mut_ptr().cast(), path.len() as u32) };
+        path.truncate(usize::try_from(len).ok().filter(|len| *len > 0)?);
+        Some(std::ffi::OsString::from_vec(path).into())
+    }
+    #[cfg(not(target_os = "macos"))]
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+#[cfg(unix)]
+fn line_mode(fd: std::os::fd::RawFd) -> bool {
+    // SAFETY: an all-zero termios is a valid value, filled in by the call; `fd` is the open PTY master.
+    unsafe {
+        let mut termios: libc::termios = std::mem::zeroed();
+        libc::tcgetattr(fd, &mut termios) != 0 || termios.c_lflag & libc::ICANON != 0
+    }
+}
+
 #[cfg(unix)]
 fn foreground_of(session: &Session, pids: &[u32]) -> Vec<u32> {
     let Io::Pty { master, .. } = &session.io else { return Vec::new() };
     let master = master.lock();
     let (Some(group), Some(fd)) = (master.process_group_leader(), master.as_raw_fd()) else { return Vec::new() };
-    // SAFETY: an all-zero termios is a valid value, filled in by the call; `fd` is the open PTY master.
-    let line_mode = unsafe {
-        let mut termios: libc::termios = std::mem::zeroed();
-        libc::tcgetattr(fd, &mut termios) != 0 || termios.c_lflag & libc::ICANON != 0
-    };
-    if line_mode {
+    if line_mode(fd) {
         return Vec::new();
     }
     // SAFETY: plain libc call; a dead pid returns -1.
@@ -1006,6 +1322,21 @@ impl DetachedTerminals {
         for session in self.0 {
             terminate(&session);
         }
+    }
+}
+
+/// The shells of a hibernated project. They go on, and end when this is dropped.
+pub struct ParkedTerminals(Vec<Arc<Session>>);
+
+impl ParkedTerminals {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Drop for ParkedTerminals {
+    fn drop(&mut self) {
+        self.0.iter().for_each(|session| terminate(session));
     }
 }
 
@@ -1170,11 +1501,16 @@ fn spawn_pump(
             }
             let mut out = output.lock();
             out.scrollback.push(&text);
-            if let Some(((_, last), rest)) = out.viewers.split_last() {
-                for (_, show) in rest {
-                    show(text.clone());
+            if let Some(parked) = &mut out.parked {
+                parked.since.push(&text);
+            }
+            if let Some((last, rest)) = out.viewers.split_last_mut() {
+                for viewer in rest {
+                    viewer.sent += 1;
+                    (viewer.show)(text.clone());
                 }
-                last(text);
+                last.sent += 1;
+                (last.show)(text);
             }
         };
         let mut decoder = Utf8Decoder::new();
@@ -1231,16 +1567,25 @@ fn spawn_pump(
         }
         pending.push_str(&decoder.finish());
         flush(&mut pending, &mut batch_started);
-        exited.store(true, Ordering::Release);
-        receiver.budget.close();
-        sessions.lock().remove(&id);
         let code = exit.flatten();
+        // No page is there to tell: the next one learns it from `reattach`.
+        let parked = {
+            let mut out = output.lock();
+            exited.store(true, Ordering::Release);
+            out.parked.as_mut().map(|parked| parked.exit = Some(code)).is_some()
+        };
+        receiver.budget.close();
+        if !parked {
+            sessions.lock().remove(&id);
+        }
         tracing::debug!(%id, ?code, "terminal exited");
         let target_sink = sink.lock().clone();
         if let Some(on_exit) = on_exit {
             on_exit(code);
         }
-        target_sink.emit(IdeEvent::TerminalExited { terminal: id, code });
+        if !parked {
+            target_sink.emit(IdeEvent::TerminalExited { terminal: id, code });
+        }
     })?;
     Ok(())
 }
@@ -2018,6 +2363,407 @@ mod tests {
     #[test]
     fn zsh_integration_marks_the_prompt_and_clears_the_line() {
         check_prompt_integration("/bin/zsh", "bindkey -v");
+    }
+
+    /// An interactive `shell` with shell integration in an empty home, at its prompt. What it prints is
+    /// collected in the string; its questions to the terminal are answered as a page would.
+    #[cfg(unix)]
+    struct Prompt {
+        h: Harness,
+        info: TerminalInfo,
+        rx: Receiver<String>,
+        out: Mutex<String>,
+        home: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Prompt {
+        /// `None` when `shell` is not installed.
+        fn open(shell: &str, key: &str) -> Option<Self> {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let shell = find_in_path(shell)?;
+            let home = std::env::temp_dir().join(format!(
+                "openidea-rest-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(home.join("src")).unwrap();
+            let h = harness();
+            let mut opts = sh("");
+            opts.shell = Some(shell.to_string_lossy().into_owned());
+            opts.args = Vec::new();
+            opts.cwd = home.clone().into();
+            opts.shell_integration = true;
+            // A prompt with a long folder must not wrap what is typed.
+            opts.cols = 200;
+            for name in ["HOME", "ZDOTDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+                opts.env.insert(name.into(), home.to_string_lossy().into_owned());
+            }
+            let (tx, rx) = mpsc::channel();
+            let owner = (key.to_owned(), "w1".to_owned());
+            let show = Box::new(move |s| drop(tx.send(s)));
+            let info = h.manager.spawn(opts, owner, h.sink.clone(), show, None).unwrap();
+            let prompt = Self { h, info, rx, out: Mutex::default(), home };
+            prompt.rests(key, true, "the first prompt");
+            Some(prompt)
+        }
+
+        /// Everything printed so far.
+        fn out(&self) -> String {
+            for chunk in self.rx.try_iter() {
+                if chunk.contains("\x1b[c") || chunk.contains("\x1b[0c") {
+                    let _ = self.h.manager.write(self.info.id, "\x1b[?1;2c");
+                }
+                self.out.lock().push_str(&chunk);
+            }
+            self.out.lock().clone()
+        }
+
+        fn wait(&self, ms: u64) {
+            let deadline = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < deadline {
+                self.out();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn rests(&self, key: &str, want: bool, what: &str) {
+            let shell = &self.info.title;
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while self.h.manager.at_rest(&[key]).is_some() != want {
+                assert!(Instant::now() < deadline, "{shell}: {what}: at rest never became {want}: {}", self.out());
+                self.wait(20);
+            }
+        }
+
+        fn write(&self, data: &str) {
+            self.h.manager.write(self.info.id, data).unwrap();
+        }
+
+        fn sent(&self) -> u32 {
+            self.h.manager.session(self.info.id).unwrap().output.lock().viewers[0].sent
+        }
+
+        fn screen(&self) -> TerminalScreen {
+            TerminalScreen { id: self.info.id, content: "drawn".into(), cols: 80, rows: 24, chunks: self.sent() }
+        }
+
+        /// Parks it once nothing it printed is on its way.
+        fn park(&self, key: &str) -> ParkedTerminals {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                let parked = self.h.manager.at_rest(&[key]).and_then(|writes| {
+                    let screen = self.screen();
+                    self.wait(100);
+                    self.h.manager.park(&[key], "w1", &writes, &[screen])
+                });
+                if let Some(parked) = parked {
+                    return parked;
+                }
+                assert!(Instant::now() < deadline, "never parked: {}", self.out());
+            }
+        }
+
+        fn alive(&self) -> bool {
+            // SAFETY: signal 0 only checks that the process exists.
+            unsafe { libc::kill(self.info.pid.unwrap() as i32, 0) == 0 }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Prompt {
+        fn drop(&mut self) {
+            let _ = self.h.manager.kill(self.info.id);
+            let _ = std::fs::remove_dir_all(&self.home);
+        }
+    }
+
+    #[cfg(unix)]
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !done() {
+            assert!(Instant::now() < deadline, "never: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    fn until_printed(parked: &ParkedTerminals, text: &str) {
+        let session = &parked.0[0];
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let printed = session.output.lock().parked.as_ref().unwrap().since.snapshot();
+            if printed.contains(text) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{} never printed {text} while parked: {printed:?}", session.info.title);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_rests_at_its_prompt_and_not_while_anything_of_it_runs() {
+        for shell in ["zsh", "bash", "fish"] {
+            let Some(p) = Prompt::open(shell, "k") else { continue };
+            for command in ["ls\r", "cd src\r", "export KEEP=42\r", "false\r", "\r"] {
+                p.write(command);
+                p.rests("k", true, command);
+            }
+            let kill_last = if shell == "fish" { "kill $last_pid\r" } else { "kill $!\r" };
+            for (job, done) in [
+                ("sleep 30\r", "\u{3}"),
+                ("sleep 30 &\r", kill_last),
+                // Left for a session of its own, or for no job list.
+                ("nohup sleep 30 >/dev/null 2>&1 & disown\r", kill_last),
+            ] {
+                p.write(job);
+                p.wait(600);
+                p.rests("k", false, job);
+                p.write(done);
+                // A job that was told to end is reaped at the next prompt.
+                p.wait(600);
+                p.write("\r");
+                p.rests("k", true, done);
+            }
+            p.write("sleep 30\r");
+            p.wait(600);
+            p.write("\u{1a}");
+            p.wait(600);
+            p.rests("k", false, "a stopped job");
+            p.write("kill -9 %1\r");
+            p.wait(600);
+            p.write("\r");
+            p.rests("k", true, "the stopped job ended");
+
+            // Some of several lines may be left to run when the first prompt comes.
+            p.write("true\rtrue\r");
+            p.wait(600);
+            p.rests("k", false, "several lines at once");
+            p.write("\r");
+            p.rests("k", true, "one line");
+
+            p.write(if shell == "zsh" { "vared -c NAME\r" } else { "read NAME\r" });
+            p.wait(600);
+            p.rests("k", false, "a command that reads a line");
+            p.write("x\r");
+            p.rests("k", true, "the line was read");
+
+            // The program that took the shell's place has its pid.
+            p.write("exec sleep 30\r");
+            p.wait(600);
+            p.rests("k", false, "exec");
+        }
+        let h = harness();
+        let (_info, _rx) = spawn_collect(&h, sh("stty -icanon; read x"));
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(h.manager.at_rest(&["test"]).is_none(), "a script is no shell at its prompt");
+        assert!(h.manager.at_rest(&["other"]).is_some_and(|writes| writes.is_empty()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_is_parked_only_as_it_was_drawn() {
+        let p = Prompt::open("bash", "k").unwrap();
+        let m = &p.h.manager;
+        p.wait(300);
+        let writes = m.at_rest(&["k"]).unwrap();
+        let screen = p.screen();
+        let refused = |viewer: &str, writes: &HashMap<TerminalId, u32>, screens: &[TerminalScreen], why: &str| {
+            assert!(m.park(&["k"], viewer, writes, screens).is_none(), "{why}");
+            assert!(m.contains(p.info.id) && m.session(p.info.id).unwrap().output.lock().parked.is_none(), "{why}");
+        };
+        refused("w1", &writes, &[], "no drawing");
+        refused("w2", &writes, std::slice::from_ref(&screen), "drawn by another window");
+        refused("w1", &writes, &[TerminalScreen { chunks: screen.chunks - 1, ..screen.clone() }], "output on its way");
+        refused("w1", &writes, &[TerminalScreen { id: TerminalId::next(), ..screen.clone() }], "another terminal");
+        m.session(p.info.id).unwrap().output.lock().show("phone", Box::new(|_| {}));
+        refused("w1", &writes, std::slice::from_ref(&screen), "shown on a phone too");
+        m.drop_viewer_of(p.info.id, "phone");
+        p.write("x");
+        p.wait(300);
+        refused("w1", &writes, &[p.screen()], "input came");
+        let writes = m.at_rest(&["k"]).unwrap();
+        m.resize(p.info.id, 100, 30).unwrap();
+        p.wait(300);
+        refused("w1", &writes, &[p.screen()], "drawn at another size");
+
+        let other = Prompt::open("bash", "k").unwrap();
+        let second = TerminalScreen { chunks: 0, ..other.screen() };
+        let session = other.h.manager.sessions.lock().remove(&other.info.id).unwrap();
+        m.sessions.lock().insert(other.info.id, session.clone());
+        let writes = m.at_rest(&["k"]).unwrap();
+        refused("w1", &writes, &[p.screen()], "a second terminal");
+        refused("w1", &writes, &[p.screen(), second], "output of the second");
+        m.sessions.lock().remove(&other.info.id);
+        other.h.manager.sessions.lock().insert(other.info.id, session);
+    }
+
+    /// Nothing that names the shell or its project reaches it while it is parked. The next window gets what it
+    /// printed since, and the line that was being typed still runs with the shell's variables.
+    #[cfg(unix)]
+    #[test]
+    fn a_parked_shell_goes_on_for_the_next_window() {
+        for shell in ["zsh", "bash", "fish"] {
+            let Some(p) = Prompt::open(shell, "k") else { continue };
+            let (m, id) = (&p.h.manager, p.info.id);
+            p.write("export KEEP=42\r");
+            p.rests("k", true, "export");
+            p.write("echo DRAFT$KEEP");
+            p.wait(500);
+            let parked = p.park("k");
+            let noop = || Box::new(|_: String| {}) as OutputFn;
+            assert!(m.write(id, "exit\r").is_err() && m.resize(id, 10, 10).is_err() && m.kill(id).is_err());
+            assert!(m.is_busy(id).is_err() && m.key_of(id).is_none() && m.list_key("k", "w1").is_empty());
+            assert!(m.reattach(id, "k", "w1", 0, 0, p.h.sink.clone(), noop()).is_err());
+            m.kill_key("k");
+            m.drop_viewer("w1");
+            assert!(p.alive());
+
+            // What a hook of the shell would print on its own.
+            m.sessions.lock().insert(id, parked.0[0].clone());
+            p.write("-late");
+            m.sessions.lock().remove(&id);
+            until_printed(&parked, "late");
+            m.unpark(parked, "k2", "w2", &p.h.sink);
+            assert!(m.reattach(id, "k", "w2", 0, 0, p.h.sink.clone(), noop()).is_err(), "the closed project");
+            let (tx, rx) = mpsc::channel();
+            let show = Box::new(move |s| drop(tx.send(s)));
+            let attached = m.reattach(id, "k2", "w2", 0, 0, p.h.sink.clone(), show).unwrap();
+            assert!(attached.buffered.contains("late") && !attached.buffered.contains("DRAFT"), "{attached:?}");
+            assert!(!attached.exited && attached.session.pid == p.info.pid);
+            p.write("\r");
+            read_until(&rx, "DRAFT42-late");
+            m.kill_key("k2");
+            until("the shell ends with its project", || !p.alive());
+        }
+    }
+
+    /// Keys that may run the line, where bash does not say that a command started.
+    #[cfg(unix)]
+    #[test]
+    fn a_line_run_by_another_key_than_enter_keeps_the_shell_busy() {
+        let p = Prompt::open("bash", "k").unwrap();
+        p.write("bind '\"\\C-x\\C-g\":accept-line'\r");
+        p.rests("k", true, "bind");
+        p.write("read -e NAME");
+        p.rests("k", true, "typed");
+        p.write("\u{18}\u{7}");
+        p.wait(600);
+        p.rests("k", false, "read");
+        p.write("x\r");
+        p.rests("k", true, "the line was read");
+    }
+
+    /// The bash of macOS does not say when a command starts.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_does_not_report_commands_is_busy_after_any_bound_key() {
+        let p = Prompt::open("bash", "k").unwrap();
+        p.write("PS0=; bind '\"\\C-g\":accept-line'\r");
+        p.rests("k", true, "bind");
+        p.h.manager.sessions.lock()[&p.info.id].output.lock().scrollback.reports_start = false;
+        p.write("read -e NAME");
+        p.rests("k", true, "typed");
+        p.write("\u{7}");
+        p.wait(600);
+        p.rests("k", false, "read");
+        p.write("x\r");
+        p.rests("k", true, "the line was read");
+        for key in ["\t", "\u{7f}"] {
+            let at_prompt = || p.h.manager.sessions.lock()[&p.info.id].output.lock().scrollback.at_prompt;
+            assert!(at_prompt());
+            p.write(key);
+            assert!(!at_prompt(), "{key:?}");
+            p.write("\r");
+            p.rests("k", true, "another prompt");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_proc_that_hides_processes_tells_nothing() {
+        for (options, all) in [
+            ("rw", true),
+            ("rw,hidepid=0", true),
+            ("rw,gid=4,hidepid=off", true),
+            ("rw,hidepid=2", false),
+            ("rw,hidepid=invisible", false),
+            ("rw,hidepid=ptraceable,gid=4", false),
+        ] {
+            let mounts = format!(
+                "22 27 0:21 / /sys rw,nosuid - sysfs sysfs rw\n23 27 0:22 / /proc rw shared:5 - proc proc {options}\n"
+            );
+            assert_eq!(shows_every_process(&mounts), all, "{options}");
+        }
+        assert!(!shows_every_process(""));
+    }
+
+    /// The next window draws the old screen first: a clear has to reach it.
+    #[cfg(unix)]
+    #[test]
+    fn a_screen_cleared_while_parked_is_cleared_in_the_next_window() {
+        let p = Prompt::open("bash", "k").unwrap();
+        let (m, id) = (&p.h.manager, p.info.id);
+        let parked = p.park("k");
+        let Io::Pty { writer, .. } = &parked.0[0].io else { unreachable!() };
+        writer.write(b"printf '\\033[H\\033[2J\\033[3Jfre''sh\\n'\n").unwrap();
+        until_printed(&parked, "fresh");
+        m.unpark(parked, "k", "w2", &p.h.sink);
+        // Another window of the project gets it after the one it waits for.
+        let other = || m.reattach(id, "k", "w3", 0, 0, p.h.sink.clone(), Box::new(|_| {}));
+        assert!(m.is_awaited(id) && m.list_key("k", "w3").is_empty() && other().is_err());
+        let attached = m.reattach(id, "k", "w2", 0, 0, p.h.sink.clone(), Box::new(|_| {})).unwrap();
+        assert!(attached.buffered.contains("\x1b[2J\x1b[3Jfresh"), "{attached:?}");
+        assert!(!m.is_awaited(id) && m.list_key("k", "w3").len() == 1 && other().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_next_window_learns_how_a_parked_shell_ended() {
+        for (script, code) in [("seq 1 400000; exit 3\n", Some(3)), ("kill -KILL $$\n", None)] {
+            let p = Prompt::open("bash", "k").unwrap();
+            let (m, id) = (&p.h.manager, p.info.id);
+            let parked = p.park("k");
+            let session = parked.0[0].clone();
+            let Io::Pty { writer, .. } = &session.io else { unreachable!() };
+            writer.write(script.as_bytes()).unwrap();
+            until("the shell ended", || session.output.lock().parked.as_ref().unwrap().exit.is_some());
+            assert!(p.h.events.try_iter().all(|e| !matches!(e, IdeEvent::TerminalExited { .. })));
+            m.unpark(parked, "k2", "w2", &p.h.sink);
+            let attached = m.reattach(id, "k2", "w2", 0, 0, p.h.sink.clone(), Box::new(|_| {})).unwrap();
+            assert_eq!((attached.exited, attached.code.filter(|_| code.is_some())), (true, code));
+            if code.is_some() {
+                let printed = &attached.buffered;
+                assert!(printed.contains("400000\r\n") && printed.len() <= 384 * 1024, "{}", printed.len());
+            }
+            assert!(!m.contains(id));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_goes_back_to_the_page_that_stays_or_ends_with_its_owner() {
+        let (p, other) = (Prompt::open("bash", "k").unwrap(), Prompt::open("bash", "other").unwrap());
+        let parked = p.park("k");
+        let Io::Pty { writer, .. } = &parked.0[0].io else { unreachable!() };
+        writer.write(b"echo mean''while\n").unwrap();
+        until("printed while parked", || p.out().contains("meanwhile"));
+        p.h.manager.unpark_back(parked);
+        p.write("echo af''ter\n");
+        until("still shown", || p.out().contains("after"));
+        assert_eq!(p.out().matches("meanwhile").count(), 1);
+
+        let parked = p.park("k");
+        let Io::Pty { writer, .. } = &parked.0[0].io else { unreachable!() };
+        writer.write(b"exit 4\n").unwrap();
+        until("the shell ended", || parked.0[0].output.lock().parked.as_ref().unwrap().exit.is_some());
+        p.h.manager.unpark_back(parked);
+        assert_eq!(wait_exit(&p.h, p.info.id), Some(4));
+        assert!(!p.h.manager.contains(p.info.id));
+
+        drop(other.park("other"));
+        until("the shell ends with its owner", || !other.alive());
     }
 
     #[test]

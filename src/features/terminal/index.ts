@@ -8,6 +8,7 @@ import { registerActions } from "@/platform/actions";
 import { commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow, parseRemoteLocation, projectLocation } from "@/platform/remote";
+import { askForWokenTerminal, endWokenTab, isWokenTab, wokenTerminalHidden } from "@/platform/wokenTab";
 import { useSystemFontStore } from "@/platform/systemFonts";
 import { onWorkflowSettingsChange } from "@/platform/workflowSettings";
 import { useContributedSchemes } from "@/platform/themes";
@@ -24,6 +25,7 @@ import {
   registerToolWindow,
   toolWindowService,
 } from "@/workbench/contributions";
+import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import { lazyComponent } from "@/ui";
 import { terminalAgentService } from "./agentSessions";
 import {
@@ -40,7 +42,7 @@ import {
   useClis,
 } from "./cli";
 import { installTerminalKeys } from "./keys";
-import { loadTerminalRuntime, terminalRuntime } from "./loader";
+import { loadTerminalRuntime, runtimeForNewTab, terminalRuntime } from "./loader";
 import { SAMPLE_TUI_END, SAMPLE_TUI_START, sampleTuiFrame } from "./sampleTui";
 import { notifyTerminalVisibility } from "./outputGate";
 import type { SessionOptions } from "./session";
@@ -52,6 +54,8 @@ import type { SessionOptions } from "./session";
 function loadForLiveTerminals(root: string) {
   if (!isTauri()) return;
   const remote = isRemoteWindow();
+  // The shells of a hibernated tab are here: none come back once the window went to a host.
+  if (isWokenTab()) return void (remote ? endWokenTab() : loadTerminalRuntime().catch(endWokenTab));
   void commands
     .termList()
     .then(async (list) => {
@@ -86,7 +90,8 @@ async function openNewTab(dir?: string) {
   const root = projectRoot();
   const cwd = dir || root;
   if (!cwd) return;
-  const rt = await loadTerminalRuntime();
+  const rt = await runtimeForNewTab();
+  if (!rt) return;
   if (dir) rt.newTabAt(dir);
   else rt.newTab(rt.startDirectory(cwd));
   toolWindowService().show(WINDOW, true);
@@ -95,7 +100,8 @@ async function openNewTab(dir?: string) {
 
 /** Split Right / Split Down of tab `arg` (from its context menu), else of the active tab. */
 async function split(arg: unknown, orientation: "horizontal" | "vertical", move = false) {
-  const rt = await loadTerminalRuntime();
+  const rt = await runtimeForNewTab();
+  if (!rt) return;
   const id = typeof arg === "string" && arg ? arg : rt.useTerminals.getState().activeTab;
   if (!id) return move ? undefined : openNewTab();
   rt.splitTab(id, orientation, move);
@@ -266,7 +272,8 @@ export function activate(): () => void {
         run: async ({ arg }) => {
           const root = projectRoot();
           if (typeof arg !== "string" || !arg || !root) return;
-          const rt = await loadTerminalRuntime();
+          const rt = await runtimeForNewTab();
+          if (!rt) return;
           rt.newTab(rt.startDirectory(root), shellName(arg), { program: arg, args: [], shell: true });
           toolWindowService().show(WINDOW, true);
           focusActiveSoon();
@@ -288,7 +295,8 @@ export function activate(): () => void {
         hidden: true,
         when: "projectOpen",
         run: async ({ arg }) => {
-          const rt = await loadTerminalRuntime();
+          const rt = await runtimeForNewTab();
+          if (!rt) return;
           const host = await rt.pluginSession(arg as Parameters<typeof rt.pluginSession>[0]);
           if (host === "terminal") {
             toolWindowService().show(WINDOW, true);
@@ -309,7 +317,8 @@ export function activate(): () => void {
           const lines = Array.isArray(a?.lines) ? a.lines.filter((x): x is string => typeof x === "string") : [];
           const cwd = (typeof a?.cwd === "string" && a.cwd) || projectRoot();
           if (!lines.length || !cwd) return;
-          const rt = await loadTerminalRuntime();
+          const rt = await runtimeForNewTab();
+          if (!rt) return;
           rt.newTabRunning(cwd, typeof a?.name === "string" && a.name ? a.name : undefined, lines);
           toolWindowService().show(WINDOW, true);
           focusActiveSoon();
@@ -344,7 +353,8 @@ export function activate(): () => void {
           const args = Array.isArray(a.args) ? a.args.filter((x): x is string => typeof x === "string") : [];
           const cwd = (typeof a.cwd === "string" && a.cwd) || projectRoot();
           if (!cwd) return;
-          const rt = await loadTerminalRuntime();
+          const rt = await runtimeForNewTab();
+          if (!rt) return;
           const program = typeof a.program === "string" ? a.program : "";
           rt.newTab(cwd, typeof a.name === "string" && a.name ? a.name : undefined, {
             program,
@@ -488,6 +498,12 @@ export function activate(): () => void {
       },
     ]),
     installTerminalKeys(),
+    useToolWindowLayout.subscribe((layout, prev) => {
+      const { focusRequest } = layout;
+      const shows = (s: typeof layout) => s.detached.includes(WINDOW) || Object.values(s.visible).includes(WINDOW);
+      if (focusRequest !== prev.focusRequest && focusRequest?.id === WINDOW) askForWokenTerminal();
+      else if (shows(prev) && !shows(layout)) wokenTerminalHidden();
+    }),
     onWorkflowSettingsChange(
       (s) => s.terminal,
       () => {
@@ -523,6 +539,14 @@ export function activate(): () => void {
       if (rt) rt.adoptTerminal(e.terminal, e.title);
       // Loading binds the project, which adopts the project's live terminals.
       else if (useProject.getState().project) void loadTerminalRuntime();
+    }),
+    // This window's tab is about to hibernate. Without the runtime no terminal is shown here.
+    onIdeEvent("hibernateAsk", async (e) => {
+      const terminals =
+        (await terminalRuntime()
+          ?.terminalsForHibernate()
+          .catch(() => null)) ?? null;
+      await commands.windowGroupHibernateReady(e.id, terminals);
     }),
     onIdeEvent("terminalExited", (e) => {
       const rt = terminalRuntime();

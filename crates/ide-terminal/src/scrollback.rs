@@ -25,6 +25,12 @@ pub(crate) struct Scrollback {
     buf: String,
     /// Whether text evicted before `buf` left the terminal on the alternate screen.
     evicted_alt_screen: bool,
+    /// Replayed over a screen that is drawn already: a clear is replayed too, not applied here.
+    over_a_screen: bool,
+    /// Whether text evicted before `buf` cleared that screen.
+    evicted_clear: bool,
+    /// Whether `buf` starts at a line of its own, after evicted ones.
+    evicted_lines: bool,
     /// Whether the current terminal state (evicted + `buf`) is on the alternate screen.
     alt_screen: bool,
     osc_tail: String,
@@ -33,6 +39,10 @@ pub(crate) struct Scrollback {
     pub cwd: String,
     pub app_title: Option<String>,
     pub command_running: bool,
+    /// The shell has said when a command starts (OSC 133 C): bash does since 4.4.
+    pub reports_start: bool,
+    /// The shell marked a prompt (OSC 133 A or B) and was sent no line since.
+    pub at_prompt: bool,
 }
 
 impl Scrollback {
@@ -40,13 +50,23 @@ impl Scrollback {
         Self {
             buf: String::new(),
             evicted_alt_screen: false,
+            over_a_screen: false,
+            evicted_clear: false,
+            evicted_lines: false,
             alt_screen: false,
             osc_tail: String::new(),
             alt_tail: String::new(),
             cwd: initial_cwd,
             app_title: None,
             command_running: false,
+            reports_start: false,
+            at_prompt: false,
         }
+    }
+
+    /// For what a terminal prints from now on, to replay over what it shows.
+    pub fn over_a_screen() -> Self {
+        Self { over_a_screen: true, ..Self::new(String::new()) }
     }
 
     pub fn is_alt_screen(&self) -> bool {
@@ -70,11 +90,11 @@ impl Scrollback {
 
         // Honour explicit scrollback clears so `clear` / Cmd+K doesn't replay cleared history.
         let mut slice = chunk;
-        if let Some(idx) = last_clear_end(slice) {
+        if let Some(idx) = last_clear_end(slice).filter(|_| !self.over_a_screen) {
             self.buf.clear();
             self.evicted_alt_screen = false;
             slice = &slice[idx..];
-        } else if !self.buf.is_empty() {
+        } else if !self.buf.is_empty() && !self.over_a_screen {
             // A clear marker split across `self.buf` and `chunk` (one wholly in `chunk` was
             // handled above): only the marker's length on each side can hold it.
             let span = CLEAR_MARKER.len() - 1;
@@ -109,8 +129,16 @@ impl Scrollback {
             }
             // Avoid slicing inside a short CSI/ESC sequence near `cut`.
             cut = avoid_mid_escape(&self.buf, cut);
+            // Over a screen the rest of a line would go on from where its cursor is.
+            if self.over_a_screen
+                && let Some(line) = self.buf[..cut].rfind('\n').filter(|at| *at >= cut / 2)
+            {
+                cut = line + 1;
+                self.evicted_lines = true;
+            }
             if cut > 0 {
                 self.evicted_alt_screen = scan_alt_screen(self.evicted_alt_screen, &self.buf[..cut]);
+                self.evicted_clear |= self.over_a_screen && last_clear_end(&self.buf[..cut]).is_some();
                 self.buf.drain(..cut);
             }
         }
@@ -118,18 +146,17 @@ impl Scrollback {
 
     /// Buffered output to replay into a freshly attached xterm.js instance.
     pub fn snapshot(&self) -> String {
-        if self.evicted_alt_screen {
-            let mut out = String::with_capacity("\x1b[?1049h".len() + self.buf.len());
-            out.push_str("\x1b[?1049h");
-            out.push_str(&self.buf);
-            out
-        } else {
-            self.buf.clone()
-        }
+        let clear = match (self.evicted_clear, self.evicted_lines) {
+            (true, _) => "\x1b[H\x1b[2J\x1b[3J",
+            (false, true) => "\r\n",
+            _ => "",
+        };
+        let alt = if self.evicted_alt_screen { "\x1b[?1049h" } else { "" };
+        [clear, alt, &self.buf].concat()
     }
 
     fn scan_osc(&mut self, chunk: &str) {
-        if self.osc_tail.is_empty() && !chunk.contains("\x1b]") {
+        if self.osc_tail.is_empty() && !chunk.contains("\x1b]") && !chunk.ends_with('\x1b') {
             return;
         }
         let mut combined = std::mem::take(&mut self.osc_tail);
@@ -172,6 +199,11 @@ impl Scrollback {
         } else if let Some(rest) = body.strip_prefix("133;") {
             if rest == "C" {
                 self.command_running = true;
+                self.reports_start = true;
+                self.at_prompt = false;
+            } else if matches!(rest.split(';').next(), Some("A" | "B")) {
+                // zsh's `vared` and fish's `read` mark the line they read too.
+                self.at_prompt = !self.command_running;
             } else if rest == "D" || rest.starts_with("D;") {
                 self.command_running = false;
             }
@@ -231,22 +263,12 @@ fn avoid_mid_escape(s: &str, cut: usize) -> usize {
         return cut;
     };
     let esc = lookback + esc_rel;
-    // Check whether the escape sequence already ended before `cut`.
-    let bytes = &s.as_bytes()[esc + 1..cut];
-    if bytes.first() == Some(&b'[') {
-        if bytes[1..].iter().any(|&b| (0x40..=0x7e).contains(&b)) {
-            return cut;
-        }
-        // Advance to end of CSI sequence (bounded to 32 bytes).
-        let max = (cut + 32).min(s.len());
-        for idx in cut..max {
-            let b = s.as_bytes()[idx];
-            if (0x40..=0x7e).contains(&b) {
-                return idx + 1;
-            }
-        }
+    // What kind of sequence it is, or its end, comes after `cut`.
+    match &s.as_bytes()[esc + 1..cut] {
+        [] => esc,
+        [b'[', rest @ ..] if !rest.iter().any(|b| (0x40..=0x7e).contains(b)) => esc,
+        _ => cut,
     }
-    cut
 }
 
 fn find_osc_start(bytes: &[u8]) -> Option<usize> {
@@ -324,6 +346,46 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_right_after_an_escape_keeps_its_sequence_whole() {
+        let s = "ab\x1b[2Jcd";
+        assert_eq!(avoid_mid_escape(s, 3), 2);
+        assert_eq!(avoid_mid_escape(s, 4), 2);
+        assert_eq!(avoid_mid_escape(s, 5), 2);
+        assert_eq!(avoid_mid_escape(s, 6), 6);
+        assert_eq!(avoid_mid_escape(s, 2), 2);
+    }
+
+    #[test]
+    fn a_clear_is_replayed_over_a_screen_also_once_it_was_evicted() {
+        let clear = "\x1b[H\x1b[2J\x1b[3J";
+        let mut sb = Scrollback::over_a_screen();
+        sb.push("old");
+        sb.push("\x1b[H\x1b[2J\x1b[");
+        sb.push("3Jfresh");
+        assert_eq!(sb.snapshot(), format!("old{clear}fresh"));
+        for _ in 0..8 {
+            sb.push(&"line\n".repeat(MAX_SCROLLBACK_BYTES / 20));
+        }
+        let snapshot = sb.snapshot();
+        assert!(snapshot.starts_with(clear) && !snapshot.contains("fresh"));
+    }
+
+    #[test]
+    fn what_is_left_of_evicted_lines_starts_with_a_whole_one() {
+        let line = format!("{}中文\r\n", "x".repeat(70));
+        let mut sb = Scrollback::over_a_screen();
+        sb.push(&line.repeat(3));
+        assert_eq!(sb.snapshot(), line.repeat(3));
+        for _ in 0..30 {
+            sb.push(&line.repeat(401));
+        }
+        let snapshot = sb.snapshot();
+        let lines = snapshot.strip_prefix("\r\n").unwrap();
+        assert!(lines.len() >= MAX_SCROLLBACK_BYTES && lines.len() <= MAX_SCROLLBACK_BYTES + 2 * TRIM_SLACK);
+        assert_eq!(lines, line.repeat(lines.len() / line.len()));
+    }
+
+    #[test]
     fn directory_names_keep_url_characters() {
         let mut sb = Scrollback::new("/initial".into());
         for (url, cwd) in [
@@ -357,6 +419,33 @@ mod tests {
 
         sb.push("\x1b]133;D;0\x07");
         assert!(!sb.command_running);
+    }
+
+    #[test]
+    fn a_mark_counts_wherever_its_output_is_split() {
+        let marks = "\x1b]133;C\x07NAME> \x1b]133;B\x07";
+        for at in 1..marks.len() {
+            let mut sb = Scrollback::new("/".into());
+            sb.push("\x1b]133;B\x07");
+            sb.push(&marks[..at]);
+            sb.push(&marks[at..]);
+            assert!(!sb.at_prompt && sb.command_running, "split at {at}");
+        }
+    }
+
+    #[test]
+    fn a_mark_inside_a_command_is_no_prompt() {
+        let mut sb = Scrollback::new("/".into());
+        for (chunk, at_prompt) in [
+            ("\x1b]133;D;0\x07$ \x1b]133;B\x07", true),
+            ("\x1b]133;C\x07", false),
+            ("NAME> \x1b]133;B\x07", false),
+            ("\x1b]133;D;0\x07", false),
+            ("\x1b]133;A;click_events=1\x07$ ", true),
+        ] {
+            sb.push(chunk);
+            assert_eq!(sb.at_prompt, at_prompt, "{chunk:?}");
+        }
     }
 
     #[test]

@@ -68,10 +68,12 @@ pub struct Project {
     pub(crate) trusted: Arc<AtomicBool>,
     pub(crate) files_events_active: Arc<AtomicBool>,
     /// Cancelled synchronously when this project incarnation begins closing.
-    pub(crate) closed: CancellationToken,
+    pub closed: CancellationToken,
     /// Stops the background unwatched-document sync loop; cancelled with `closed`.
     unwatched_sync: CancellationToken,
     pub root: PathBuf,
+    /// Which folder was at `root` when the project opened ([`crate::folder_id`]).
+    pub folder: Option<(u64, u64)>,
     /// The project's event sink: every window it is open in ([`Self::views`]), recording
     /// diagnostics once.
     pub sink: SharedSink,
@@ -840,6 +842,7 @@ impl Host {
             lap = std::time::Instant::now();
         };
         let root = ide_core::canonicalize(root)?;
+        let folder = crate::folder_id(&root);
         let opening = self.opening(window);
         let _opening = opening.lock();
         let mut carried = Vec::new();
@@ -1636,6 +1639,7 @@ impl Host {
             trusted,
             unwatched_sync: closed.child_token(),
             closed,
+            folder,
             flutter: ide_flutter::FlutterDaemon::new(
                 root.clone(),
                 sink.clone(),
@@ -2225,6 +2229,7 @@ impl Host {
             trusted,
             unwatched_sync: closed.child_token(),
             closed,
+            folder: None,
             flutter: ide_flutter::FlutterDaemon::new(
                 dir.clone(),
                 sink.clone(),

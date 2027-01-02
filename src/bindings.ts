@@ -4431,6 +4431,17 @@ export const commands = {
 	/**  Hibernates project tab `label`: closes its window and keeps the tab as a dormant one. */
 	windowGroupHibernate: (label: string) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_hibernate", { label })),
 	/**
+	 *  This page's terminals, for the next page of its project, once `hibernateAsk` asked for them; nothing
+	 *  when one cannot be handed over now.
+	 */
+	windowGroupHibernateReady: (ticket: number, terminals: {
+	/**  The page's own record of its tabs. */
+	layout: string,
+	screens: TerminalScreen[],
+	/**  One of them had the focus in its window. */
+	focused: boolean,
+} | null) => __TAURI_INVOKE<void>("window_group_hibernate_ready", { ticket, terminals }),
+	/**
 	 *  Adds window `label` to this window's group as a new project tab and selects it. Unlike
 	 *  [`window_group_merge`], unrelated windows keep their own group.
 	 */
@@ -4441,6 +4452,17 @@ export const commands = {
 	 */
 	windowGroupKeepUntilClose: () => __TAURI_INVOKE<void>("window_group_keep_until_close"),
 	windowGroupMerge: () => typedError<null, IdeError>(__TAURI_INVOKE("window_group_merge")),
+	/**
+	 *  The terminals of the dormant tab `token` this window was opened for (`Launch.parked`), to show with
+	 *  `term_attach`; nothing when they are gone. Without `opened` its project could not be opened: the tab comes back.
+	 */
+	windowGroupParked: (token: string, opened: boolean) => typedError<{
+	/**  The page's own record of its tabs. */
+	layout: string,
+	screens: TerminalScreen[],
+	/**  One of them had the focus in its window. */
+	focused: boolean,
+} | null, IdeError>(__TAURI_INVOKE("window_group_parked", { token, opened })),
 	windowGroupReorder: (labels: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_reorder", { labels })),
 	windowGroupRestore: () => typedError<null, IdeError>(__TAURI_INVOKE("window_group_restore")),
 	windowGroupSelect: (label: string) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_select", { label })),
@@ -4587,6 +4609,10 @@ export const commands = {
 	cloneUrl: string | null,
 	/**  Run/Debug Configurations windows: initial selection, pending dirty flag, or import request. */
 	runConfigs: RunConfigsLaunch_Serialize | null,
+	/**  The dormant tab whose terminals this window shows again (`window_group_parked`). */
+	parked: string | null,
+	/**  One of them had the focus. */
+	parkedFocus: boolean,
 } | null>("window_take_launch"),
 	/**
 	 *  Local bootstrap snapshot for a `settings-<parent>` window, avoiding a sequential
@@ -15281,6 +15307,15 @@ export type HermesProfile = {
 	label: string,
 };
 
+/**  The terminals a page hands to the next one of its project. */
+export type HibernatedTerminals = {
+	/**  The page's own record of its tabs. */
+	layout: string,
+	screens: TerminalScreen[],
+	/**  One of them had the focus in its window. */
+	focused: boolean,
+};
+
 export type HierarchyChoice = {
 	id: string,
 	makeAbstract: boolean,
@@ -16010,6 +16045,11 @@ remember: boolean }) & { actions?: never; animation?: never; animationId?: never
 /**  Choose one (project root, handler) pair for this link, or cancel. */
 ({ type: "urlApiConfirm"; id: number; url: string; choices: ([IpcPath, string])[] }) & { actions?: never; animation?: never; animationId?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; conflicts?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; maxDurationMs?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; pluginId?: never; program?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; subscribed?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | ({ type: "urlApiConfirmDone"; id: number }) & { actions?: never; animation?: never; animationId?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; choices?: never; code?: never; conflicts?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; maxDurationMs?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; pluginId?: never; program?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; subscribed?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; url?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**
+ *  The tab of this window is about to hibernate: its page hands over its terminals with
+ *  `window_group_hibernate_ready`.
+ */
+({ type: "hibernateAsk"; id: number }) & { actions?: never; animation?: never; animationId?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; choices?: never; code?: never; conflicts?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; maxDurationMs?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; pluginId?: never; program?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; subscribed?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; url?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**
  *  An external `/api/file` request asks the target project window to confirm opening a file;
  *  answered with `web_file_api_confirm`.
  */
@@ -16206,6 +16246,11 @@ remember: boolean }) & { actions?: never; animation?: never; animationId?: never
 ({ type: "urlApiProbe"; id: number; root: IpcPath; url: string }) & { actions?: never; animation?: never; animationId?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; choices?: never; code?: never; conflicts?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; maxDurationMs?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; pluginId?: never; program?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; subscribed?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  Choose one (project root, handler) pair for this link, or cancel. */
 ({ type: "urlApiConfirm"; id: number; url: string; choices: ([IpcPath, string])[] }) & { actions?: never; animation?: never; animationId?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; conflicts?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; maxDurationMs?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; pluginId?: never; program?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; subscribed?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | ({ type: "urlApiConfirmDone"; id: number }) & { actions?: never; animation?: never; animationId?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; choices?: never; code?: never; conflicts?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; maxDurationMs?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; pluginId?: never; program?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; subscribed?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; url?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**
+ *  The tab of this window is about to hibernate: its page hands over its terminals with
+ *  `window_group_hibernate_ready`.
+ */
+({ type: "hibernateAsk"; id: number }) & { actions?: never; animation?: never; animationId?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; choices?: never; code?: never; conflicts?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; maxDurationMs?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; pluginId?: never; program?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; subscribed?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; url?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**
  *  An external `/api/file` request asks the target project window to confirm opening a file;
  *  answered with `web_file_api_confirm`.
@@ -17827,6 +17872,10 @@ export type Launch_Deserialize = {
 	cloneUrl?: string | null,
 	/**  Run/Debug Configurations windows: initial selection, pending dirty flag, or import request. */
 	runConfigs?: RunConfigsLaunch_Deserialize | null,
+	/**  The dormant tab whose terminals this window shows again (`window_group_parked`). */
+	parked?: string | null,
+	/**  One of them had the focus. */
+	parkedFocus?: boolean,
 };
 
 /**  What a freshly opened window should do once its frontend is up. */
@@ -17862,6 +17911,10 @@ export type Launch_Serialize = {
 	cloneUrl: string | null,
 	/**  Run/Debug Configurations windows: initial selection, pending dirty flag, or import request. */
 	runConfigs: RunConfigsLaunch_Serialize | null,
+	/**  The dormant tab whose terminals this window shows again (`window_group_parked`). */
+	parked: string | null,
+	/**  One of them had the focus. */
+	parkedFocus: boolean,
 };
 
 export type LegacyPasswordAction = "check" | "retry" | "removePlaintext";
@@ -25804,6 +25857,9 @@ export type TerminalAgent = {
 export type TerminalAttach = {
 	session: TerminalSessionInfo,
 	buffered: string,
+	/**  The shell ended while no window showed it, with `code` when there is one. */
+	exited?: boolean,
+	code: number | null,
 };
 
 /**  The word before the cursor, without its quotes. */
@@ -25850,6 +25906,16 @@ export type TerminalOptions = {
 	shellIntegration?: boolean,
 	/**  Only interactive project shells opt into the selected local SDKs. */
 	useProjectSdks?: boolean,
+};
+
+/**  What a page drew, as escape sequences that draw it again. */
+export type TerminalScreen = {
+	id: TerminalId,
+	content: string,
+	cols: number,
+	rows: number,
+	/**  How many chunks of output the page had drawn. */
+	chunks: number,
 };
 
 /**  Live terminal session state for reattaching across window reconnects. */

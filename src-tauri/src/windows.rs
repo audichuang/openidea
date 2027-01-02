@@ -98,6 +98,12 @@ pub struct Launch {
     /// Run/Debug Configurations windows: initial selection, pending dirty flag, or import request.
     #[serde(default)]
     pub run_configs: Option<RunConfigsLaunch>,
+    /// The dormant tab whose terminals this window shows again (`window_group_parked`).
+    #[serde(default)]
+    pub parked: Option<String>,
+    /// One of them had the focus.
+    #[serde(default)]
+    pub parked_focus: bool,
 }
 
 /// Run/Debug Configurations window: which configuration to select, whether it has unsaved
@@ -324,12 +330,19 @@ pub(crate) fn window_project_path(app: &AppHandle, label: &str) -> Option<PathBu
 /// Reopens a project saved at quit. Remote locations become a remote launch; a missing
 /// local folder is skipped. An already connected window is focused instead of duplicated.
 pub(crate) fn reopen_saved_window(app: &AppHandle, path: &Path) -> IdeResult<Option<WebviewWindow>> {
-    reopen_saved_window_with(app, path, false)
+    Ok(reopen_saved_window_with(app, path, false, None)?.map(|(window, _)| window))
 }
 
 /// Wakes a dormant tab's project window, optionally hidden so it can join a tab group without flashing.
-pub(crate) fn wake_dormant_window(app: &AppHandle, path: &Path, hidden: bool) -> IdeResult<Option<WebviewWindow>> {
-    reopen_saved_window_with(app, path, hidden)
+/// `parked`: the tab, when it has terminals, which wait for a window of their own. Also tells whether the
+/// window is new.
+pub(crate) fn wake_dormant_window(
+    app: &AppHandle,
+    path: &Path,
+    hidden: bool,
+    parked: Option<String>,
+) -> IdeResult<Option<(WebviewWindow, bool)>> {
+    reopen_saved_window_with(app, path, hidden, parked)
 }
 
 /// The window that has the project saved at `path` open.
@@ -339,13 +352,23 @@ pub(crate) fn saved_project_window(app: &AppHandle, path: &Path) -> Option<Webvi
     app.get_webview_window(&label)
 }
 
-fn reopen_saved_window_with(app: &AppHandle, path: &Path, hidden: bool) -> IdeResult<Option<WebviewWindow>> {
+fn reopen_saved_window_with(
+    app: &AppHandle,
+    path: &Path,
+    hidden: bool,
+    parked: Option<String>,
+) -> IdeResult<Option<(WebviewWindow, bool)>> {
     let Some(launch) = saved_project_launch(path) else {
         return Ok(None);
     };
     if let Some(w) = saved_project_window(app, path) {
-        return Ok(Some(w));
+        if parked.is_some() {
+            focus(&w);
+            return Err(IdeError::invalid("The project is already open in another window"));
+        }
+        return Ok(Some((w, false)));
     }
+    let launch = Launch { parked, ..launch };
     let placement = if hidden { TabPlacement::RestoreHidden } else { TabPlacement::Restore };
     if let Some(remote) = launch.remote.clone() {
         let title = remote
@@ -355,14 +378,10 @@ fn reopen_saved_window_with(app: &AppHandle, path: &Path, hidden: bool) -> IdeRe
             .next()
             .filter(|n| !n.is_empty() && *n != "~")
             .map(str::to_owned);
-        return Ok(Some(create_window_for(app, title, launch, placement)?));
+        return Ok(Some((create_window_for(app, title, launch, placement)?, true)));
     }
-    if hidden {
-        let title = path.file_name().map(|n| n.to_string_lossy().into_owned());
-        Ok(Some(create_window_for(app, title, launch, placement)?))
-    } else {
-        Ok(Some(create_restored_window(app, path.to_path_buf())?))
-    }
+    let title = path.file_name().map(|n| n.to_string_lossy().into_owned());
+    Ok(Some((create_window_for(app, title, launch, placement)?, true)))
 }
 
 /// A project tab of a window group whose window is not open: it is woken in place when selected.
@@ -371,6 +390,42 @@ pub struct DormantTab {
     pub path: PathBuf,
     pub name: String,
     pub remote_host: Option<String>,
+}
+
+/// The terminals of a hibernated tab, and what its page drew of them.
+pub struct Parked {
+    pub shells: ide_terminal::ParkedTerminals,
+    tab: DormantTab,
+    /// The folder they are of: another one may be at the tab's path since.
+    folder: (u64, u64),
+    pub page: HibernatedTerminals,
+    /// The window opened for the tab, which takes them once its project is open.
+    window: Option<String>,
+    /// That window has replaced the tab.
+    accepted: bool,
+}
+
+/// The terminals a page hands to the next one of its project.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HibernatedTerminals {
+    /// The page's own record of its tabs.
+    pub layout: String,
+    pub screens: Vec<ide_terminal::TerminalScreen>,
+    /// One of them had the focus in its window.
+    pub focused: bool,
+}
+
+/// The number of a question to a page, and where its answer goes.
+type HibernateAsk = (u64, tokio::sync::oneshot::Sender<Option<HibernatedTerminals>>);
+
+/// What [`WindowsState::claim_parked`] finds.
+pub enum ParkedClaim {
+    /// The window is still being put in the tab's place.
+    Wait,
+    Gone,
+    Refused,
+    Given(HibernatedTerminals),
 }
 
 #[derive(Default)]
@@ -382,14 +437,19 @@ pub struct WindowsState {
     pub groups_persist: tokio::sync::Mutex<Option<Vec<ide_workspace::window_groups::SavedWindows>>>,
     dormant_tabs: Mutex<HashMap<String, DormantTab>>,
     dormant_serial: AtomicU64,
+    /// By dormant tab. Dropping one ends its shells.
+    parked: Mutex<HashMap<String, Parked>>,
+    pub parked_notify: tokio::sync::Notify,
+    /// The pages asked to hand over their terminals, by window: the latest question of each.
+    hibernate_asks: Mutex<HashMap<String, HibernateAsk>>,
     /// Windows woken as the successor of a closing tab skip auto-merge into another window.
     skip_auto_merge: Mutex<HashSet<String>>,
     /// Windows closed via single-tab actions (`Close Tab`); whole-window closes are not marked.
     single_tab_closes: Mutex<HashSet<String>>,
     /// Successor wakes currently in progress; keeps the app alive until the replacement window exists.
     waking_successor: AtomicUsize,
-    /// Live project windows being closed for hibernation: their destruction leaves the tab dormant.
-    hibernating: Mutex<HashSet<String>>,
+    /// Live project windows being closed for hibernation, with the dormant tab each became.
+    hibernating: Mutex<HashMap<String, String>>,
     /// When each background tab of a group was last left, for idle hibernation.
     backgrounded_at: Mutex<HashMap<String, std::time::Instant>>,
     /// Windows whose frontend has state a hibernated tab could not restore (page state, an open dialog).
@@ -617,7 +677,13 @@ impl WindowsState {
         self.close.lock().prompt_holder.is_some()
     }
 
-    pub fn set_launch(&self, label: &str, launch: Launch) {
+    pub fn set_launch(&self, label: &str, mut launch: Launch) {
+        if let Some(tab) = &launch.parked
+            && let Some(parked) = self.parked.lock().get_mut(tab).filter(|p| !p.accepted)
+        {
+            parked.window = Some(label.to_owned());
+            launch.parked_focus = parked.page.focused && launch.files.is_empty();
+        }
         self.launches.lock().insert(label.to_owned(), launch);
     }
 
@@ -684,6 +750,8 @@ impl WindowsState {
         self.clear_backgrounded(label);
         self.hibernating.lock().remove(label);
         self.hibernation_blocked.lock().remove(label);
+        self.hibernate_asks.lock().remove(label);
+        self.leave_parked(label, None);
         {
             let mut launches = self.launches.lock();
             let mut opening = self.opening.lock();
@@ -773,8 +841,166 @@ impl WindowsState {
         self.dormant_tabs.lock().get(label).cloned()
     }
 
+    /// The tab is closed: its shells end. One that cannot be woken keeps them (`has_parked`).
     pub fn take_dormant(&self, label: &str) -> Option<DormantTab> {
-        self.dormant_tabs.lock().remove(label)
+        let tab = self.dormant_tabs.lock().remove(label)?;
+        drop(self.unpark(label));
+        Some(tab)
+    }
+
+    /// The tab became `window`, which takes its shells. Not when that closed already: the tab keeps them.
+    pub fn accept_dormant(&self, label: &str, window: &str) -> bool {
+        let mut tabs = self.dormant_tabs.lock();
+        if let Some(parked) = self.parked.lock().get_mut(label) {
+            if parked.window.as_deref() != Some(window) {
+                return false;
+            }
+            parked.accepted = true;
+        }
+        self.parked_notify.notify_waiters();
+        tabs.remove(label).is_some()
+    }
+
+    /// Puts `window` in the place of the dormant tab. Nothing changes when that fails.
+    pub fn replace_dormant(
+        &self,
+        groups: &mut ide_workspace::window_groups::WindowGroups,
+        dormant: &str,
+        window: &str,
+    ) -> bool {
+        if !groups.replace_member(dormant, window) {
+            return false;
+        }
+        let accepted = self.accept_dormant(dormant, window);
+        if !accepted {
+            groups.replace_member(window, dormant);
+        }
+        accepted
+    }
+
+    /// Puts the tab back beside `window`, which shows another folder than the one its shells are of.
+    pub fn return_parked(
+        &self,
+        groups: &mut ide_workspace::window_groups::WindowGroups,
+        dormant: &str,
+        window: &str,
+    ) -> bool {
+        let mut tabs = self.dormant_tabs.lock();
+        let mut all = self.parked.lock();
+        let of_window = |p: &&mut Parked| p.accepted && p.window.as_deref() == Some(window);
+        let Some(parked) = all.get_mut(dormant).filter(of_window) else { return false };
+        let shown = groups.group(window).map(|group| group.selected.clone());
+        if groups.join(window, dormant).is_err() {
+            return false;
+        }
+        // The user may be on another tab by now.
+        if let Some(shown) = shown {
+            let _ = groups.select(window, &shown);
+        }
+        (parked.accepted, parked.window) = (false, None);
+        tabs.insert(dormant.to_owned(), parked.tab.clone());
+        true
+    }
+
+    /// `window` closed, or was asked to open `root` or no project: the shells it did not take yet end, unless
+    /// that is their tab's path. Whether their folder is still there is for `claim_parked` to tell.
+    pub fn leave_parked(&self, window: &str, root: Option<&Path>) {
+        let mut all = self.parked.lock();
+        let of_window = |p: &Parked| p.window.as_deref() == Some(window) && root != Some(&*p.tab.path);
+        let left: Vec<Parked> = all.extract_if(|_, p| p.accepted && of_window(p)).map(|(_, p)| p).collect();
+        for parked in all.values_mut().filter(|p| of_window(p)) {
+            parked.window = None;
+        }
+        drop(all);
+        drop(left);
+    }
+
+    /// `window` shows `root` or a host now. As [`Self::leave_parked`], also for the tab it just became.
+    pub fn left_for(&self, window: &str, root: Option<&Path>) {
+        let tab = self.tab_now(window);
+        let mut all = self.parked.lock();
+        let left = all.extract_if(|label, p| *label == tab && root != Some(&*p.tab.path)).next();
+        drop(all);
+        drop(left);
+        self.leave_parked(window, root);
+    }
+
+    pub fn park(
+        &self,
+        dormant: &str,
+        shells: ide_terminal::ParkedTerminals,
+        tab: DormantTab,
+        folder: (u64, u64),
+        page: HibernatedTerminals,
+    ) {
+        let parked = Parked { shells, tab, folder, page, window: None, accepted: false };
+        self.parked.lock().insert(dormant.to_owned(), parked);
+    }
+
+    /// The shells of `dormant` are of a folder that is not at its path any more.
+    pub fn parked_folder_gone(&self, dormant: &str) -> bool {
+        let all = self.parked.lock();
+        all.get(dormant).is_some_and(|parked| ide_host::folder_id(&parked.tab.path) != Some(parked.folder))
+    }
+
+    pub fn has_parked(&self, dormant: &str) -> bool {
+        self.parked.lock().contains_key(dormant)
+    }
+
+    /// Its page has not taken the shells of the tab it was opened for yet.
+    pub fn awaits_parked(&self, window: &str) -> bool {
+        self.parked.lock().values().any(|parked| parked.accepted && parked.window.as_deref() == Some(window))
+    }
+
+    /// Hands the shells of `dormant` to `give`, which may return them, for the page of `window`. Closing the
+    /// window waits, and ends those that are left.
+    pub fn claim_parked(
+        &self,
+        dormant: &str,
+        window: &str,
+        give: impl FnOnce((u64, u64), ide_terminal::ParkedTerminals) -> Result<(), ide_terminal::ParkedTerminals>,
+    ) -> ParkedClaim {
+        let mut all = self.parked.lock();
+        let Some(parked) = all.remove(dormant) else { return ParkedClaim::Gone };
+        if !parked.accepted || parked.window.as_deref() != Some(window) {
+            let waits = !parked.accepted;
+            all.insert(dormant.to_owned(), parked);
+            return if waits { ParkedClaim::Wait } else { ParkedClaim::Gone };
+        }
+        match give(parked.folder, parked.shells) {
+            Ok(()) => ParkedClaim::Given(parked.page),
+            Err(shells) => {
+                all.insert(dormant.to_owned(), Parked { shells, ..parked });
+                ParkedClaim::Refused
+            }
+        }
+    }
+
+    /// Takes the shells of `dormant` back: its window stays.
+    pub fn unpark(&self, dormant: &str) -> Option<Parked> {
+        self.parked.lock().remove(dormant)
+    }
+
+    /// Ends the shells of every hibernated tab (the app exits).
+    pub fn end_parked(&self) {
+        self.parked.lock().clear();
+    }
+
+    /// A question to the page of `window`, in place of an earlier one: its number and its answer.
+    pub fn ask_hibernate(&self, window: &str) -> (u64, tokio::sync::oneshot::Receiver<Option<HibernatedTerminals>>) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let (ticket, (tx, rx)) = (NEXT.fetch_add(1, Ordering::Relaxed), tokio::sync::oneshot::channel());
+        self.hibernate_asks.lock().insert(window.to_owned(), (ticket, tx));
+        (ticket, rx)
+    }
+
+    pub fn answer_hibernate(&self, window: &str, ticket: u64, answer: Option<HibernatedTerminals>) {
+        let mut asks = self.hibernate_asks.lock();
+        if asks.get(window).is_some_and(|(of, _)| *of == ticket)
+            && let Some((_, tx)) = asks.remove(window)
+        {
+            let _ = tx.send(answer);
+        }
     }
 
     pub fn is_dormant(&self, label: &str) -> bool {
@@ -789,20 +1015,78 @@ impl WindowsState {
         self.dormant_tabs.lock().iter().map(|(label, tab)| (label.clone(), tab.clone())).collect()
     }
 
+    /// The one with terminals, if several are of that project.
     pub fn find_dormant_by_path(&self, path: &Path) -> Option<String> {
-        self.dormant_tabs
+        let found: Vec<String> = self
+            .dormant_tabs
             .lock()
             .iter()
-            .find_map(|(label, tab)| same_saved_project(&tab.path, path).then(|| label.clone()))
+            .filter(|(_, tab)| same_saved_project(&tab.path, path))
+            .map(|(label, _)| label.clone())
+            .collect();
+        found.iter().find(|label| self.has_parked(label)).or(found.first()).cloned()
     }
 
-    pub fn mark_hibernating(&self, label: &str) {
-        self.hibernating.lock().insert(label.to_owned());
+    pub fn mark_hibernating(&self, label: &str, dormant: &str) {
+        self.hibernating.lock().insert(label.to_owned(), dormant.to_owned());
+    }
+
+    /// The tab `label` was before it just hibernated.
+    fn tab_now(&self, label: &str) -> String {
+        self.hibernating.lock().get(label).cloned().unwrap_or_else(|| label.to_owned())
+    }
+
+    /// Closes the tab `label` when it is a dormant one, or just became one, before a window can take its place.
+    /// Otherwise notes that it is being closed, which keeps it from hibernating.
+    pub fn close_dormant(&self, groups: &mut ide_workspace::window_groups::WindowGroups, label: &str) -> bool {
+        let label = self.tab_now(label);
+        if self.is_dormant(&label) {
+            groups.detach(&label);
+            return self.take_dormant(&label).is_some();
+        }
+        self.mark_single_tab_close(&label);
+        false
+    }
+
+    /// Notes that those of `labels` in the group of `keep` are being closed, which keeps them from hibernating.
+    /// Returns the windows to close; the dormant ones go with the last of them, or now when there is none.
+    pub fn begin_tab_closes(
+        &self,
+        groups: &mut ide_workspace::window_groups::WindowGroups,
+        keep: &str,
+        labels: &[String],
+    ) -> Option<Vec<String>> {
+        let labels: Vec<String> = labels.iter().map(|label| self.tab_now(label)).collect();
+        let members = groups.group(keep)?.members.iter();
+        let targets: Vec<String> = members.filter(|m| *m != keep && labels.contains(m)).cloned().collect();
+        let (dormant, live): (Vec<_>, Vec<_>) = targets.into_iter().partition(|label| self.is_dormant(label));
+        if live.is_empty() {
+            for label in &dormant {
+                groups.detach(label);
+                self.take_dormant(label);
+            }
+            return Some(live);
+        }
+        let pending = live.iter().cloned().collect();
+        *self.tab_closes.lock() = Some(crate::window_groups::TabCloses { keep: keep.to_owned(), pending, dormant });
+        // Pre-register every target before invoking `close()` so early responders see the full cohort.
+        for label in &live {
+            self.close_requested(label);
+        }
+        Some(live)
+    }
+
+    /// Nothing selected or closes the tab `label` of `groups`.
+    pub fn is_background_tab(&self, groups: &ide_workspace::window_groups::WindowGroups, label: &str) -> bool {
+        !self.quitting()
+            && !self.is_closing(label)
+            && !self.is_single_tab_close(label)
+            && groups.group(label).is_some_and(|group| group.selected != label)
     }
 
     /// A hibernated window was destroyed; `false` for any other destruction.
     pub fn take_hibernating(&self, label: &str) -> bool {
-        self.hibernating.lock().remove(label)
+        self.hibernating.lock().remove(label).is_some()
     }
 
     /// Notes that `label` became a background tab, keeping the time it first went to the back.
@@ -812,6 +1096,10 @@ impl WindowsState {
 
     pub fn clear_backgrounded(&self, label: &str) {
         self.backgrounded_at.lock().remove(label);
+    }
+
+    pub fn backgrounded_since(&self, label: &str) -> Option<std::time::Instant> {
+        self.backgrounded_at.lock().get(label).copied()
     }
 
     /// Background tabs left untouched for at least `min_idle`.
@@ -1542,8 +1830,15 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
     let dev_origin = dev_url_origin(app);
     #[cfg(windows)]
     let reveal_on_load = deferred_reveal.clone();
+    let launch = app.try_state::<WindowsState>().and_then(|windows| windows.pending(&config.label));
+    let woken = launch.filter(|launch| launch.parked.is_some()).map(|launch| launch.parked_focus);
     let window = WebviewWindowBuilder::from_config(app, &config)
         .and_then(|b| {
+            // Keys pressed before the page reads its launch are for its terminals too (`wokenTab.ts`).
+            let b = match woken {
+                Some(focus) => b.initialization_script(format!("window.__wokenTab = {focus};")),
+                None => b,
+            };
             let b = macos_webview_configuration(app, webview_profile(app, b))
                 .on_navigation(move |next| workbench_navigation(dev_origin.as_deref(), next))
                 .on_new_window(move |url, features| project_popup(&handle, &owner, url, features));
@@ -1691,11 +1986,6 @@ fn create_window_with(
     let title = title.map(|n| n.to_string_lossy().into_owned());
     let files = files.into_iter().map(Into::into).collect();
     create_window_for(app, title, Launch { project: project.map(Into::into), files, ..Default::default() }, placement)
-}
-
-/// Restoring a saved group preserves its membership and selected tab.
-pub fn create_restored_window(app: &AppHandle, project: PathBuf) -> IdeResult<WebviewWindow> {
-    create_window_with(app, Some(project), Vec::new(), TabPlacement::Restore)
 }
 
 fn create_window_for(
@@ -3982,6 +4272,358 @@ mod tests {
     }
 
     use super::*;
+
+    /// A hibernated tab of `/p` with a real shell, running until it ends.
+    #[cfg(unix)]
+    struct Hibernated {
+        state: WindowsState,
+        tab: String,
+        pid: u32,
+        home: tempfile::TempDir,
+    }
+
+    #[cfg(unix)]
+    impl Hibernated {
+        fn new() -> Self {
+            let (state, home) = (WindowsState::default(), tempfile::tempdir().unwrap());
+            let (terminals, sent) = (ide_terminal::TerminalManager::new(), Arc::new(AtomicU64::new(0)));
+            let options = serde_json::from_value(serde_json::json!({
+                "cwd": home.path(), "shell": "/bin/bash", "args": [], "cols": 80, "rows": 24,
+                "env": { "HOME": home.path() }, "shellIntegration": true,
+            }))
+            .unwrap();
+            let count = sent.clone();
+            let show = Box::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+            });
+            let owner = ("p".to_owned(), "main".to_owned());
+            let info = terminals.spawn_shell(options, None, owner, Arc::new(ide_core::NullSink), show).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let shells = loop {
+                assert!(std::time::Instant::now() < deadline, "the shell never came to rest");
+                let screen = serde_json::from_value(serde_json::json!({
+                    "id": info.id, "content": "", "cols": 80, "rows": 24, "chunks": sent.load(Ordering::SeqCst),
+                }))
+                .unwrap();
+                let parked = terminals.at_rest(&["p"]).and_then(|w| terminals.park(&["p"], "main", &w, &[screen]));
+                if let Some(parked) = parked {
+                    break parked;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
+            let dormant = dormant_of(home.path().to_str().unwrap());
+            let folder = ide_host::folder_id(home.path()).unwrap();
+            let tab = state.insert_dormant(dormant.clone());
+            state.park(&tab, shells, dormant, folder, HibernatedTerminals::default());
+            Self { state, tab, pid: info.pid.unwrap(), home }
+        }
+
+        /// A window is created for the tab.
+        fn wake(&self, window: &str) {
+            self.state.set_launch(window, Launch { parked: Some(self.tab.clone()), ..Default::default() });
+        }
+
+        fn woken() -> Self {
+            let h = Self::new();
+            h.wake("woken");
+            assert!(h.state.accept_dormant(&h.tab, "woken"));
+            h
+        }
+
+        fn alive(&self) -> bool {
+            let found = std::process::Command::new("ps").args(["-p", &self.pid.to_string(), "-o", "stat="]).output();
+            let found = String::from_utf8(found.unwrap().stdout).unwrap();
+            !found.trim().is_empty() && !found.starts_with('Z')
+        }
+
+        fn ends(&self) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while self.alive() {
+                assert!(std::time::Instant::now() < deadline, "the shell goes on");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(self.home.path().exists());
+        }
+    }
+
+    #[cfg(unix)]
+    fn dormant_of(path: &str) -> DormantTab {
+        DormantTab { path: path.into(), name: "p".into(), remote_host: None }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_hibernated_tab_or_the_app_ends_its_shells() {
+        let closed = Hibernated::new();
+        assert!(closed.state.has_parked(&closed.tab));
+        assert!(closed.alive());
+        assert!(closed.state.take_dormant(&closed.tab).is_some());
+        closed.ends();
+
+        let quit = Hibernated::new();
+        quit.state.end_parked();
+        quit.ends();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_window_that_replaced_a_hibernated_tab_gets_its_shells_once() {
+        let h = Hibernated::new();
+        let claim = |window: &str| h.state.claim_parked(&h.tab, window, |_, shells| Err(shells));
+        assert!(matches!(claim("woken"), ParkedClaim::Wait));
+        h.wake("woken");
+        assert!(matches!(claim("woken"), ParkedClaim::Wait));
+        assert!(!h.state.awaits_parked("woken"));
+        assert!(h.state.accept_dormant(&h.tab, "woken"));
+        assert!(!h.state.accept_dormant(&h.tab, "late"), "the tab is woken once");
+        // The second try must not have moved them on.
+        assert!(h.state.awaits_parked("woken"));
+        assert!(matches!(claim("late"), ParkedClaim::Gone));
+        h.state.forget("late");
+        // Its project is not open yet: the next try gets them.
+        assert!(matches!(claim("woken"), ParkedClaim::Refused));
+        assert!(h.state.awaits_parked("woken"));
+        let mut given = None;
+        let taken = h.state.claim_parked(&h.tab, "woken", |_, shells| {
+            given = Some(shells);
+            Ok(())
+        });
+        assert!(matches!(taken, ParkedClaim::Given(_)) && given.is_some());
+        assert!(matches!(claim("woken"), ParkedClaim::Gone));
+        h.state.forget("woken");
+        assert!(h.alive(), "they are no longer the tab's");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_window_closed_before_its_page_took_the_shells_ends_them() {
+        let h = Hibernated::woken();
+        h.state.forget("woken");
+        h.ends();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tab_keeps_its_shells_when_its_window_closes_before_it_is_in_place() {
+        let h = Hibernated::new();
+        h.wake("gone");
+        h.state.forget("gone");
+        assert!(!h.state.accept_dormant(&h.tab, "gone"));
+        assert!(h.state.is_dormant(&h.tab) && h.state.has_parked(&h.tab) && h.alive());
+        h.wake("woken");
+        assert!(h.state.accept_dormant(&h.tab, "woken") && h.state.awaits_parked("woken"));
+        h.state.end_parked();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tab_keeps_its_place_and_its_shells_when_it_cannot_be_replaced() {
+        let h = Hibernated::new();
+        let members = vec!["a".to_owned(), h.tab.clone(), "b".to_owned()];
+        let mut groups = ide_workspace::window_groups::WindowGroups::default();
+        groups.merge(members.clone(), "a").unwrap();
+        // Its number is still that of a member.
+        h.wake("b");
+        assert!(!h.state.replace_dormant(&mut groups, &h.tab, "b"));
+        h.state.forget("b");
+        // It closed already.
+        h.wake("gone");
+        h.state.forget("gone");
+        assert!(!h.state.replace_dormant(&mut groups, &h.tab, "gone"));
+        assert_eq!(groups.group("a").unwrap().members, members);
+        assert!(h.state.is_dormant(&h.tab) && h.alive());
+
+        h.wake("woken");
+        assert!(h.state.replace_dormant(&mut groups, &h.tab, "woken"));
+        assert_eq!(groups.group("a").unwrap().members, ["a", "woken", "b"]);
+        assert!(h.state.awaits_parked("woken"));
+        h.state.end_parked();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leaving_the_project_ends_the_shells_the_page_did_not_take() {
+        for root in [None, Some(Path::new("/"))] {
+            let h = Hibernated::woken();
+            h.state.leave_parked("other", None);
+            h.state.leave_parked("woken", Some(h.home.path()));
+            assert!(h.state.awaits_parked("woken") && h.alive());
+            h.state.leave_parked("woken", root);
+            assert!(!h.state.awaits_parked("woken"));
+            h.ends();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_window_that_opens_something_else_as_it_hibernates_ends_its_shells() {
+        for root in [None, Some(Path::new("/"))] {
+            let h = Hibernated::new();
+            h.state.mark_hibernating("late", &h.tab);
+            h.state.left_for("other", None);
+            h.state.left_for("late", Some(h.home.path()));
+            // Destroyed, as every hibernated window is.
+            h.state.leave_parked("late", None);
+            assert!(h.state.has_parked(&h.tab) && h.alive());
+            h.state.left_for("late", root);
+            assert!(!h.state.has_parked(&h.tab));
+            h.ends();
+        }
+    }
+
+    #[test]
+    fn a_tab_shown_and_left_again_is_not_the_one_that_was_asked() {
+        let state = WindowsState::default();
+        state.mark_backgrounded("a");
+        let since = state.backgrounded_since("a");
+        state.mark_backgrounded("a");
+        assert!(since.is_some() && state.backgrounded_since("a") == since);
+        state.clear_backgrounded("a");
+        state.mark_backgrounded("a");
+        assert!(state.backgrounded_since("a") > since);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_shells_of_a_folder_wait_for_it_while_another_is_in_its_place() {
+        let h = Hibernated::new();
+        let dir = tempfile::tempdir().unwrap();
+        let [project, moved, other] = ["project", "moved", "other"].map(|name| dir.path().join(name));
+        for folder in [&project, &other] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        {
+            let mut all = h.state.parked.lock();
+            let parked = all.get_mut(&h.tab).unwrap();
+            parked.tab.path = project.clone();
+            parked.folder = ide_host::folder_id(&project).unwrap();
+        }
+        let link_to = |folder: &Path| {
+            let _ = std::fs::remove_file(&project);
+            std::os::unix::fs::symlink(folder, &project).unwrap();
+        };
+        assert!(!h.state.parked_folder_gone(&h.tab));
+        std::fs::rename(&project, &moved).unwrap();
+        assert!(h.state.parked_folder_gone(&h.tab));
+        link_to(&other);
+        assert!(h.state.parked_folder_gone(&h.tab));
+
+        // It came there while the window of the tab opened.
+        let mut groups = ide_workspace::window_groups::WindowGroups::default();
+        groups.merge(vec!["a".to_owned(), h.tab.clone()], "a").unwrap();
+        h.wake("woken");
+        assert!(h.state.replace_dormant(&mut groups, &h.tab, "woken"));
+        // The page asks for the tab's path, wherever that leads by now.
+        h.state.leave_parked("woken", Some(&project));
+        let give = |folder, shells| if ide_host::folder_id(&project) == Some(folder) { Ok(()) } else { Err(shells) };
+        assert!(matches!(h.state.claim_parked(&h.tab, "woken", give), ParkedClaim::Refused));
+        assert!(!h.state.return_parked(&mut groups, &h.tab, "other"));
+        assert!(h.state.return_parked(&mut groups, &h.tab, "woken"));
+        assert_eq!(groups.group("a").unwrap().members, ["a", "woken", &h.tab]);
+        assert_eq!(groups.group("a").unwrap().selected, "a", "the tab shown stays");
+        h.state.forget("woken");
+        assert!(h.state.is_dormant(&h.tab) && h.alive());
+
+        // It is back, behind a link.
+        link_to(&moved);
+        assert!(!h.state.parked_folder_gone(&h.tab));
+        h.wake("again");
+        assert!(h.state.replace_dormant(&mut groups, &h.tab, "again"));
+        h.state.leave_parked("again", Some(&project));
+        assert!(matches!(
+            h.state.claim_parked(&h.tab, "again", |_, shells| {
+                drop(shells);
+                Ok(())
+            }),
+            ParkedClaim::Given(_)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tab_closed_as_it_hibernates_does_not_stay() {
+        let h = Hibernated::new();
+        let mut groups = ide_workspace::window_groups::WindowGroups::default();
+        groups.merge(vec!["a".to_owned(), "b".to_owned(), h.tab.clone()], "a").unwrap();
+        assert!(h.state.is_background_tab(&groups, "b") && !h.state.is_background_tab(&groups, "a"));
+        // First the close: until it is settled, as when the user cancels it, the tab stays awake.
+        assert!(!h.state.close_dormant(&mut groups, "b"));
+        assert!(!h.state.is_background_tab(&groups, "b"));
+        h.state.close_settled("b");
+        assert!(h.state.is_background_tab(&groups, "b"));
+        // First the hibernation: the window that is still there is the dormant tab's.
+        h.state.mark_hibernating("late", &h.tab);
+        assert!(h.state.close_dormant(&mut groups, "late"));
+        assert_eq!(groups.group("a").unwrap().members, ["a", "b"]);
+        h.ends();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tab_closed_while_its_window_opens_ends_its_shells() {
+        let h = Hibernated::new();
+        let mut groups = ide_workspace::window_groups::WindowGroups::default();
+        groups.merge(vec!["a".to_owned(), h.tab.clone()], "a").unwrap();
+        h.wake("woken");
+        assert!(h.state.close_dormant(&mut groups, &h.tab));
+        // The window finds no tab to take the place of.
+        assert!(!h.state.replace_dormant(&mut groups, &h.tab, "woken") && !h.state.accept_dormant(&h.tab, "woken"));
+        assert!(!h.state.has_parked(&h.tab));
+        h.ends();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tab_in_a_batch_close_does_not_hibernate_and_one_that_did_is_closed() {
+        let h = Hibernated::new();
+        let mut groups = ide_workspace::window_groups::WindowGroups::default();
+        groups.merge(vec!["a".to_owned(), "b".to_owned(), h.tab.clone(), "c".to_owned()], "a").unwrap();
+        h.state.mark_hibernating("late", &h.tab);
+        let closed = ["b".to_owned(), "late".to_owned()];
+        assert_eq!(h.state.begin_tab_closes(&mut groups, "a", &closed), Some(vec!["b".to_owned()]));
+        assert!(!h.state.is_background_tab(&groups, "b") && h.state.is_background_tab(&groups, "c"));
+        assert_eq!(h.state.tab_closes.lock().take().unwrap().dormant, std::slice::from_ref(&h.tab));
+        // Without a window to wait for it goes at once.
+        assert_eq!(h.state.begin_tab_closes(&mut groups, "a", &closed[1..]), Some(vec![]));
+        assert_eq!(groups.group("a").unwrap().members, ["a", "b", "c"]);
+        h.ends();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_the_tab_late_leaves_the_shells_to_its_window() {
+        let h = Hibernated::woken();
+        assert!(h.state.take_dormant(&h.tab).is_none());
+        assert!(h.state.awaits_parked("woken") && h.alive());
+        h.state.end_parked();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_is_woken_from_the_tab_that_has_its_shells() {
+        let h = Hibernated::new();
+        for _ in 0..20 {
+            h.state.insert_dormant(dormant_of(h.home.path().to_str().unwrap()));
+        }
+        assert_eq!(h.state.find_dormant_by_path(h.home.path()), Some(h.tab.clone()));
+        assert_eq!(h.state.find_dormant_by_path(Path::new("/q")), None);
+        h.state.end_parked();
+    }
+
+    #[tokio::test]
+    async fn a_page_answers_only_the_latest_question_about_its_terminals() {
+        let state = WindowsState::default();
+        let (old, unanswered) = state.ask_hibernate("main");
+        let (ticket, answer) = state.ask_hibernate("main");
+        assert!(unanswered.await.is_err(), "the earlier wait ends");
+        state.answer_hibernate("main", old, Some(HibernatedTerminals::default()));
+        state.answer_hibernate("other", ticket, Some(HibernatedTerminals::default()));
+        state.answer_hibernate("main", ticket, None);
+        assert!(answer.await.unwrap().is_none());
+        let (_, closed) = state.ask_hibernate("main");
+        state.forget("main");
+        assert!(closed.await.is_err());
+    }
 
     #[test]
     fn diff_window_identity_keeps_revisions_distinct_and_ignores_reveal_line() {

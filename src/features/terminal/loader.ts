@@ -4,7 +4,9 @@
  * exist before it has loaded.
  */
 import type * as Runtime from "./runtime";
+import { commandSession } from "@/platform/hostCommands";
 import { useProject } from "@/platform/project";
+import { leavesForHost, projectLocation } from "@/platform/remote";
 
 export type TerminalRuntime = typeof Runtime;
 
@@ -16,9 +18,25 @@ export function terminalRuntime(): TerminalRuntime | null {
   return loaded;
 }
 
+/**
+ * The runtime for opening a tab: a hibernated tab's terminals come back first. `null` when the window shows
+ * another project or host by then.
+ */
+export function runtimeForNewTab(): Promise<TerminalRuntime | null> {
+  if (loaded && !loaded.isWaking()) return loadTerminalRuntime();
+  const where = () => projectLocation(useProject.getState().project?.root);
+  const [before, host] = [where(), commandSession()];
+  return loadTerminalRuntime().then(async (rt) => {
+    if (!rt.isWaking()) return rt;
+    await rt.waitForTerminalRestore();
+    return where() === before && commandSession() === host ? rt : null;
+  });
+}
+
 export function loadTerminalRuntime(): Promise<TerminalRuntime> {
   return (pending ??= import("./runtime").then((m) => {
-    m.syncTerminalProject(useProject.getState().project?.root ?? null);
+    const root = useProject.getState().project?.root ?? null;
+    m.syncTerminalProject(leavesForHost(root) ? null : root);
     return (loaded = m);
   }));
 }

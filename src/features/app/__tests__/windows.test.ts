@@ -14,6 +14,7 @@ const windowGroupSelect = vi.fn();
 const windowGroupHibernate = vi.fn();
 const windowGroupSetHibernationBlocked = vi.fn();
 const windowTakeLaunch = vi.fn();
+const windowGroupParked = vi.fn(async (..._: unknown[]) => null);
 const windowCompleteLaunch = vi.fn();
 const wslResolve = vi.fn();
 const windowOpenRemote = vi.fn();
@@ -69,6 +70,7 @@ vi.mock("@/platform/ipc", async (orig) => {
       windowGroupSetHibernationBlocked: (...a: unknown[]) => windowGroupSetHibernationBlocked(...a),
       windowTakeLaunch: () => windowTakeLaunch(),
       windowCompleteLaunch: () => windowCompleteLaunch(),
+      windowGroupParked: (...a: unknown[]) => windowGroupParked(...a),
       wslResolve: (p: string) => wslResolve(p),
       windowOpenRemote: (...a: unknown[]) => windowOpenRemote(...a),
       openProject: (p: string) => phoneOpenProject(p),
@@ -99,7 +101,9 @@ const {
 const { installHibernationGuard } = await import("../editorWindowGuards");
 const { useProject, startupLaunchHandled, startupLaunchedProject, _resetStartupLaunchForTests, confirmLeaveProject } =
   await import("@/platform/project");
-const { provideEditorService, provideNotificationService } = await import("@/workbench/contributions");
+const { provideEditorService, provideNotificationService, provideToolWindowService } =
+  await import("@/workbench/contributions");
+const { endWokenTab, isWokenTab, watchForWokenTab } = await import("@/platform/wokenTab");
 const { notifyEditorDocumentChanged } = await import("@/workbench/contributions");
 const { _emitEditorEvent } = await import("@/editor/api");
 const { isRemoteWindow, connectRemote } = await import("@/platform/remote");
@@ -543,6 +547,33 @@ describe("launch", () => {
     windowTakeLaunch.mockResolvedValueOnce({ project: "/p", files: [] });
     await consumeLaunch();
     expect(startupLaunchedProject()).toBe(true);
+  });
+
+  it.each([
+    ["had the focus", { parkedFocus: true }, null, [["terminal", true]]],
+    ["did not have the focus", { parkedFocus: false }, null, []],
+    ["had it, when a key was pressed since", { parkedFocus: true }, "l", []],
+    ["had it, when files are opened", { parkedFocus: true, files: ["/p/a.txt"] }, null, []],
+  ])("shows the terminal of a hibernated tab that %s", async (_, launch, key, expected) => {
+    const show = vi.fn();
+    provideToolWindowService({ show } as never);
+    watchForWokenTab();
+    windowTakeLaunch.mockImplementationOnce(async () => {
+      if (key) window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+      return { project: "/p", files: [], parked: "dormant-1", ...launch };
+    });
+    await consumeLaunch();
+    expect(show.mock.calls).toEqual(expected);
+    expect(isWokenTab()).toBe(true);
+    endWokenTab();
+  });
+
+  it("gives the shells of a hibernated tab back when its project does not open", async () => {
+    windowTakeLaunch.mockResolvedValueOnce({ project: "/p", files: [], parked: "dormant-1", parkedFocus: true });
+    openProject.mockRejectedValueOnce(new IpcError({ kind: "notFound", message: "gone" }));
+    await consumeLaunch();
+    expect(windowGroupParked.mock.calls).toEqual([["dormant-1", false]]);
+    expect(isWokenTab()).toBe(false);
   });
 
   it("does not mark a files-only launch as an explicit project launch", async () => {
@@ -1089,6 +1120,19 @@ describe("installHibernationGuard", () => {
       clearContext("unsavedAutomationPrompt");
       clearContext("unsentAgentImages");
       clearContext("unsentAgentComments");
+    }
+  });
+
+  it("counts a terminal that ended while the tab hibernated", async () => {
+    const { clearContext, setContext } = await import("@/platform/context");
+    const dispose = installHibernationGuard();
+    try {
+      setContext("endedTerminal", true);
+      setContext("endedTerminal", false);
+      expect(blockedCalls()).toEqual([false, true, false]);
+    } finally {
+      dispose();
+      clearContext("endedTerminal");
     }
   });
 

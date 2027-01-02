@@ -79,16 +79,16 @@ pub async fn term_spawn(
             let _ = on_output.send(chunk);
         }),
     )?;
-    announce_terminal(host, window, &info);
+    announce_terminal(host, window, info.id, &info.title);
     Ok(info)
 }
 
 /// Tells the project's other windows about a terminal `window` opened, so they show it too.
-fn announce_terminal(host: &Host, window: &str, info: &TerminalInfo) {
+fn announce_terminal(host: &Host, window: &str, terminal: TerminalId, title: &str) {
     if let Ok(project) = host.project(window) {
         project.views.emit_except(
             host.owner_window(window),
-            ide_core::IdeEvent::TerminalOpened { terminal: info.id, title: info.title.clone() },
+            ide_core::IdeEvent::TerminalOpened { terminal, title: title.to_owned() },
         );
     }
 }
@@ -165,7 +165,7 @@ pub async fn spawn_ssh(
         host.window_sink(window),
         Box::new(move |chunk| on_output(chunk)),
     )?;
-    announce_terminal(host, window, &info);
+    announce_terminal(host, window, info.id, &info.title);
     Ok(info)
 }
 
@@ -258,7 +258,8 @@ pub async fn term_attach(
     rows: u16,
     on_output: Channel<String>,
 ) -> IdeResult<TerminalAttach> {
-    host.terminals.reattach(
+    let awaited = host.terminals.is_awaited(id);
+    let attached = host.terminals.reattach(
         id,
         &host.terminal_key(window),
         host.owner_window(window),
@@ -268,7 +269,12 @@ pub async fn term_attach(
         Box::new(move |chunk| {
             let _ = on_output.send(chunk);
         }),
-    )
+    )?;
+    // Other windows that opened the project meanwhile were not told of it.
+    if awaited && !attached.exited {
+        announce_terminal(host, window, id, &attached.session.title);
+    }
+    Ok(attached)
 }
 
 /// Whether the session is running a command (closing its tab asks first). A

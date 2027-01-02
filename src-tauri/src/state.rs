@@ -223,8 +223,16 @@ impl AppState {
         // Drop the remote connection only once the local project is actually open.
         // A failed open leaves the window on the host it is still routing to.
         self.remote_dev.disconnect(window);
+        // As asked for: a link put at the path since leads to another folder, which is no reason to end them.
+        self.left_for(window, Some(root));
         self.mobile.projects_changed();
         Ok(opened)
+    }
+
+    fn left_for(&self, window: &str, root: Option<&Path>) {
+        if let Some(windows) = self.app.try_state::<crate::windows::WindowsState>() {
+            windows.left_for(window, root);
+        }
     }
 
     /// Applies Settings › General › Project › recent projects limit (0 = the default cap),
@@ -245,6 +253,7 @@ impl AppState {
     pub fn open_light(&self, window: &str, file: Option<&Path>) -> IdeResult<OpenedProject> {
         let opened = self.host.open_light_with_untitled(window, file)?;
         self.remote_dev.disconnect(window);
+        self.left_for(window, None);
         self.mobile.projects_changed();
         Ok(opened)
     }
@@ -259,6 +268,9 @@ impl AppState {
         crate::system_notifications::clear_window(window);
         self.remote_dev.disconnect(window);
         self.host.close_project_detached_with(window, reason);
+        if let Some(windows) = self.app.try_state::<crate::windows::WindowsState>() {
+            windows.leave_parked(window, None);
+        }
         self.mobile.projects_changed();
     }
 }

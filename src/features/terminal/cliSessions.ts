@@ -32,7 +32,7 @@ export function cliEntryBySessionKey(sessionKey: string): { key: string; session
   return undefined;
 }
 
-function allCliSessions(): TerminalSession[] {
+export function allCliSessions(): TerminalSession[] {
   return [...sessions.values()];
 }
 

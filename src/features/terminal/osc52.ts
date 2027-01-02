@@ -41,9 +41,9 @@ export function osc52Text(data: string): string | null {
 }
 
 /** Lets programs in `term` set the clipboard, unless the setting is off. */
-export function installOsc52(term: Terminal, title: () => string): IDisposable {
+export function installOsc52(term: Terminal, title: () => string, allowed = () => true): IDisposable {
   return term.parser.registerOscHandler(52, (data) => {
-    if (!workflowSettings().terminal.osc52Clipboard) return true;
+    if (!workflowSettings().terminal.osc52Clipboard || !allowed()) return true;
     const text = osc52Text(data);
     if (text !== null) {
       noteCopySource(text, { kind: "terminal", title: title() });

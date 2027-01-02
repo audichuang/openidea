@@ -13,11 +13,18 @@
  * Registered on `window` in the capture phase during feature activation, i.e.
  * before `installKeyboardDispatcher`, so `stopImmediatePropagation` keeps the
  * dispatcher from seeing these strokes. Until the terminal runtime has loaded
- * there is no terminal, so there is nothing to handle.
+ * there is no terminal, so there is nothing to handle but the keys pressed for a
+ * hibernated one that is not back yet.
  */
 import { executeAction } from "@/platform/actions";
-import { setContext } from "@/platform/context";
+import { getContext, setContext } from "@/platform/context";
 import { effectiveBindings, isMacHost, letterOf, limitKeyActions, registerKeyClaim, strokeOf } from "@/platform/keymap";
+import {
+  askForWokenTerminal,
+  pressedForWokenTerminal,
+  wokenTabWaking,
+  wokenTerminalGivenUp,
+} from "@/platform/wokenTab";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { terminalRuntime } from "./loader";
 import { isImeKey } from "@/platform/ime";
@@ -169,6 +176,28 @@ export function isAllowedIdeShortcut(
   );
 }
 
+/**
+ * A key pressed while a hibernated terminal comes back goes nowhere, not to the editor behind it either. Only
+ * the shortcuts a terminal leaves to the IDE and those of windows and project tabs still work, and what the
+ * system takes (⌘H).
+ */
+function holdKey(e: KeyboardEvent) {
+  const stroke = strokeOf(e);
+  // Twice in a row is a shortcut too.
+  if (!stroke && ["Shift", "Control", "Alt", "Meta"].includes(e.key)) return e.stopImmediatePropagation();
+  const allowed = (id: string) => id.startsWith("window.") || (!!stroke && isAllowedIdeAction(id, stroke));
+  const bound = effectiveBindings().filter(([b]) => b === stroke || b.startsWith(`${stroke} `));
+  limitKeyActions(e, allowed);
+  if (bound.some(([, id]) => allowed(id)) || (e.metaKey && !bound.length)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}
+
+const showsTerminal = (e: KeyboardEvent) => {
+  const stroke = strokeOf(e);
+  return effectiveBindings().some(([binding, id]) => id === "toolwindow.terminal" && binding === stroke);
+};
+
 export function installTerminalKeys(target: Window = window): () => void {
   // Embedded terminals and sessions with shortcut overrides disabled still own copy/interrupt.
   const releaseCopyClaim = registerKeyClaim(
@@ -177,6 +206,17 @@ export function installTerminalKeys(target: Window = window): () => void {
       ["Ctrl+C", "Ctrl+Insert", "Ctrl+Shift+C", "Meta+C"].includes(stroke),
   );
   const onKeyDown = (e: KeyboardEvent) => {
+    // The terminal is shown once the project is open.
+    if (wokenTabWaking() && getContext().projectOpening && showsTerminal(e)) {
+      askForWokenTerminal();
+      e.preventDefault();
+      return e.stopImmediatePropagation();
+    }
+    if (pressedForWokenTerminal(e)) {
+      holdKey(e);
+      if (wokenTerminalGivenUp()) terminalRuntime()?.giveUpWokenFocus();
+      return;
+    }
     const rt = terminalRuntime();
     if (isImeKey(e) || !rt) return;
     // The terminal find bar: Escape closes it (instead of "focus editor"), ⌘F reselects the query.

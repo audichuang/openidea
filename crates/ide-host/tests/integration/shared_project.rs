@@ -119,6 +119,53 @@ fn a_second_window_on_the_same_folder_joins_its_project() {
 
 #[cfg(unix)]
 #[test]
+fn a_hibernated_terminal_goes_to_other_windows_after_the_one_it_waits_for() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = project_root(&tmp);
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    runtime.block_on(async {
+        let (host, seen) = host(tmp.path());
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project(DESKTOP, &root).unwrap();
+        let chunks = Arc::new(Mutex::new(0));
+        let count = chunks.clone();
+        let options = ide_terminal::TerminalOptions {
+            shell: Some("/bin/bash".into()),
+            env: std::iter::once(("HOME".to_owned(), tmp.path().to_string_lossy().into_owned())).collect(),
+            shell_integration: true,
+            ..shell(&root)
+        };
+        let info =
+            ops::term::term_spawn(&host, DESKTOP, options, ops::Channel::new(move |_: String| *count.lock() += 1));
+        let id = info.await.unwrap().id;
+        let (key, mut parked) = (host.terminal_key(DESKTOP), None);
+        until("the shell to rest", || host.terminals.at_rest(&[&key]).is_some());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while parked.is_none() && Instant::now() < deadline {
+            let screen =
+                ide_terminal::TerminalScreen { id, content: String::new(), cols: 80, rows: 24, chunks: *chunks.lock() };
+            let writes = host.terminals.at_rest(&[&key]).unwrap_or_default();
+            parked = host.terminals.park(&[&key], DESKTOP, &writes, &[screen]);
+        }
+        let folder = ide_host::folder_id(&root).unwrap();
+        assert!(host.unpark_terminals(DESKTOP, folder, parked.expect("parked")).is_ok());
+
+        host.open_project(PHONE, &root).unwrap();
+        let opened = |e: &IdeEvent| matches!(e, IdeEvent::TerminalOpened { terminal, .. } if *terminal == id);
+        let attach = |window| ops::term::term_attach(&host, window, id, 0, 0, ops::Channel::new(|_: String| {}));
+        assert!(ops::term::term_list(&host, PHONE).await.is_empty());
+        assert!(attach(PHONE).await.is_err());
+        assert!(!received(&seen, PHONE, opened));
+        attach(DESKTOP).await.unwrap();
+        assert!(received(&seen, PHONE, opened), "it can show it now");
+        assert!(attach(PHONE).await.is_ok());
+        host.close_project(PHONE);
+        host.close_project(DESKTOP);
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn terminals_belong_to_the_project_and_close_with_its_last_window() {
     let tmp = tempfile::tempdir().unwrap();
     let root = project_root(&tmp);

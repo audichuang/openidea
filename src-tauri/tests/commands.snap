@@ -1375,10 +1375,12 @@ window_group_close                           always             desktop      bin
 window_group_close_tabs                      always             desktop      bindings async
 window_group_current                         always             desktop      bindings async
 window_group_detach                          always             desktop      bindings async
-window_group_hibernate                       always             desktop      bindings sync
+window_group_hibernate                       always             desktop      bindings async
+window_group_hibernate_ready                 always             desktop      bindings sync
 window_group_join                            always             desktop      bindings async
 window_group_keep_until_close                always             desktop      bindings sync
 window_group_merge                           always             desktop      bindings async
+window_group_parked                          always             desktop      bindings async
 window_group_reorder                         always             desktop      bindings async
 window_group_restore                         always             desktop      bindings async
 window_group_select                          always             desktop      bindings async

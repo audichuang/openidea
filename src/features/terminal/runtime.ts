@@ -10,6 +10,8 @@ export {
   createDetachedSession,
   detachTab,
   getSession,
+  giveUpWokenFocus,
+  isWaking,
   newTab,
   newTabRunning,
   nextTabName,
@@ -17,6 +19,7 @@ export {
   rememberTerminals,
   syncTerminalProject,
   tabTitle,
+  terminalsForHibernate,
   unbindTerminals,
   newTabAt,
   requestCloseSession,
@@ -27,6 +30,7 @@ export {
   startDirectory,
   unsplit,
   useTerminals,
+  waitForTerminalRestore,
 } from "./store";
 export {
   adoptCli,

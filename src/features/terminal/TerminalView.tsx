@@ -5,7 +5,7 @@ import { shortcutLabel } from "@/platform/keymap";
 import { writeClipboardText } from "@/platform/clipboard";
 import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
-import { isRemoteWindow, projectLocation, useRemote } from "@/platform/remote";
+import { isRemoteWindow, leavesForHost, projectLocation, useRemote } from "@/platform/remote";
 import { EDITOR_TAB_MIME, toolWindowService } from "@/workbench/contributions";
 import { ToolWindowHeader, useOwnToolWindowHeader } from "@/workbench/toolwindows/ToolWindows";
 import { usePlatform } from "@/platform/platformInfo";
@@ -56,6 +56,7 @@ import {
   tabTitle,
   topRightGroup,
   useTerminals,
+  isWaking,
   waitForTerminalRestore,
   type GroupLayout,
   type TerminalTab,
@@ -356,15 +357,15 @@ export function TerminalView() {
     if (!root || !el) return;
     let alive = true;
     const ensureTab = () => {
-      if (!alive || el.clientHeight <= 0) return;
+      if (!alive || el.clientHeight <= 0 || leavesForHost(root)) return;
       // Restore this project's tabs once the pane is actually visible. A project
       // switch while the runtime is loaded restores from the project subscription.
       syncTerminalProject(root, scope);
       if (useTerminals.getState().tabs.length === 0) {
-        if (isRemoteWindow()) {
+        if (isRemoteWindow() || isWaking()) {
           void waitForTerminalRestore().then(() => {
             if (!alive || el.clientHeight <= 0 || useProject.getState().project?.root !== root) return;
-            if (useTerminals.getState().tabs.length === 0) newTab(startDirectory(root));
+            if (useTerminals.getState().tabs.length === 0 && !isWaking()) newTab(startDirectory(root));
             refitSessions();
           });
           return;

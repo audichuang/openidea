@@ -799,6 +799,11 @@ export function projectLocation(root: string | null | undefined): string | null 
   return session && session.root === root ? remoteLocation(session.target, root) : root;
 }
 
+/** Whether the window goes to a host while it still shows local project `root`: terminal numbers are the host's. */
+export function leavesForHost(root: string | null | undefined): boolean {
+  return !!root && isRemoteWindow() && projectLocation(root) === root;
+}
+
 export interface RecentRemote {
   target: RemoteTarget;
   path: string;

@@ -8,6 +8,8 @@ import { loadSettings, useProject } from "./platform/project";
 import { holdSplash } from "./platform/splash";
 import { logStartupAfterFirstPaint, markStartup } from "./platform/startupTiming";
 import { releaseStartupSplash, startupLaunchHandlingWasInstalled, startupSplashHold } from "./platform/startupSplash";
+import { featuresReadyNow } from "./platform/startupReadiness";
+import { expectsWokenTab, watchForWokenTab } from "./platform/wokenTab";
 import { mountWindowRoot } from "./windowBoot";
 import { activateWorkbench } from "./workbench/activate";
 import { Workbench } from "./workbench/Workbench";
@@ -15,6 +17,7 @@ import { setDeferredFeatures } from "./workbench/mobile/deferredFeatures";
 
 export async function initializeWorkbenchWindow(options: { phone?: boolean } = {}) {
   markStartup("script");
+  if (!options.phone && isTauri()) watchForWokenTab();
   // Queue shortcuts from the moment the window starts until features are in.
   const earlyKeys = options.phone || typeof window === "undefined" ? null : queueEarlyKeys();
   if (isTauri()) {
@@ -57,7 +60,10 @@ export async function initializeWorkbenchWindow(options: { phone?: boolean } = {
   // The dispatcher follows feature activation: it is installed once the first-interaction
   // features registered their key handlers and claims, and again behind those of every
   // feature that loads later.
-  dispatchAfterFeatureStages(() => earlyKeys?.release());
+  dispatchAfterFeatureStages(() => {
+    // What was typed for a hibernated terminal goes nowhere, which is for the terminal's key handler to see to.
+    if (!expectsWokenTab() || featuresReadyNow()) earlyKeys?.release();
+  });
   if (import.meta.env.DEV) await featuresReady();
   markStartup("features");
   return Workbench;
